@@ -1,4 +1,4 @@
-"""针对 .eprj3 V3 最终一致性日志解析器的正常与异常场景单元测试。"""
+"""针对 .eprj3 V3/V4 最终一致性日志解析器的正常、真实格式与异常场景单元测试。"""
 
 from __future__ import annotations
 
@@ -11,29 +11,57 @@ from pinbridge_eda.eprj3_parser import parse_eprj3_project, parse_log_document
 
 
 def _write_clean_project(root: Path, broken_lines: list[str] | None = None, include_deleted_page: bool = False) -> Path:
-    """在指定临时目录构造干净的合成 .eprj3 测试工程。"""
+    """在指定临时目录构造贴近官方真实 V4 容器规范的合成 .eprj3 测试工程。"""
     (root / "DemoBoard.eprj3").write_text(
-        json.dumps({"name": "DemoBoard", "format": "EPRJ3", "version": "4.1"}, ensure_ascii=False),
+        json.dumps({"name": "DemoBoard", "format": "folder", "version": "4.1"}, ensure_ascii=False),
         encoding="utf-8",
     )
 
     sch_dir = root / "sch" / "MainSch"
     sch_dir.mkdir(parents=True, exist_ok=True)
 
-    # 覆盖：无 id 的 DOCHEAD、高 ticket 覆盖低 ticket、||"" 删除语义、属性挂载与导线/网络标签
+    # 覆盖：内嵌 SYMBOL/DEVICE 多 DOCHEAD 容器隔离、合法 ||| 空占位行、图框/电源符号过滤、
+    # ={Key} 模板求值、Supplier Footprint、WIRE 挂载 NET 属性、高 ticket 覆盖与 ||"" 删除
     page_lines = [
-        '{"type":"DOCHEAD","ticket":1}||{"docType":"SCH_PAGE","client":1}|',
-        '{"type":"META","ticket":2,"id":"META"}||{"title":"Sheet1"}|',
-        '{"type":"COMPONENT","ticket":3,"id":"e1"}||{"designator":"U1","name":"STM32F103C8T6","footprint":"LQFP-48"}|',
-        '{"type":"COMPONENT","ticket":10,"id":"e2"}||{"designator":"D1","name":"LED_OLD"}|',
-        '{"type":"COMPONENT","ticket":25,"id":"e2"}||{"designator":"D1","name":"LED_GREEN","footprint":"LED_0603"}|',
-        '{"type":"COMPONENT","ticket":15,"id":"e2"}||{"designator":"D1","name":"LED_STALE"}|',
-        '{"type":"COMPONENT","ticket":5,"id":"e_del"}||{"designator":"R99","name":"TEMP_RES"}|',
-        '{"type":"COMPONENT","ticket":12,"id":"e_del"}||""|',
-        '{"type":"ATTR","ticket":30,"id":"attr-1"}||{"parentId":"e1","key":"LCSC","value":"C8734"}|',
-        '{"type":"WIRE","ticket":31,"id":"w1"}||{"net":"LED_PIN"}|',
-        '{"type":"NETLABEL","ticket":32,"id":"nl1"}||{"net":"LED_PIN"}|',
-        '{"type":"PORT","ticket":33,"id":"p1"}||{"net":"UART1_TX"}|',
+        # 内嵌器件库子文档（其 META 不应覆盖主图页 META）
+        '{"type":"DOCHEAD","ticket":1}||{"docType":"DEVICE","uuid":"dev_mcu"}|',
+        '{"type":"META","ticket":2,"id":"META"}||{"title":"EMBEDDED_DEVICE_TITLE"}|',
+        '{"type":"ATTR","ticket":3,"id":"stub1"}|||',
+        # 主原理图文档 SCH_PAGE
+        '{"type":"DOCHEAD","ticket":10}||{"docType":"SCH_PAGE","client":"abcd1234abcd1234"}|',
+        '{"type":"META","ticket":11,"id":"META"}||{"title":"Sheet1"}|',
+        # A4 图框（应被过滤，不计入真实电路元件）
+        '{"type":"COMPONENT","ticket":12,"id":"frame1"}||{"attrs":{"DeviceName":"{\\"name\\":\\"Drawing-Symbol_A4\\"}"},"x":0,"y":0}|',
+        '{"type":"ATTR","ticket":13,"id":"a_f1"}||{"parentId":"frame1","key":"Page Size","value":"A4"}|',
+        '{"type":"ATTR","ticket":14,"id":"a_f2"}||{"parentId":"frame1","key":"@Schematic Name","value":"MainSch"}|',
+        # 主控 MCU（使用 ={Manufacturer Part} 与 Supplier Footprint）
+        '{"type":"COMPONENT","ticket":20,"id":"e1"}||{"x":100,"y":100}|',
+        '{"type":"ATTR","ticket":21,"id":"a1"}||{"parentId":"e1","key":"Designator","value":"U1"}|',
+        '{"type":"ATTR","ticket":22,"id":"a2"}||{"parentId":"e1","key":"Name","value":"={Manufacturer Part}"}|',
+        '{"type":"ATTR","ticket":23,"id":"a3"}||{"parentId":"e1","key":"Manufacturer Part","value":"STM32F103C8T6"}|',
+        '{"type":"ATTR","ticket":24,"id":"a4"}||{"parentId":"e1","key":"Supplier Footprint","value":"LQFP-48"}|',
+        '{"type":"ATTR","ticket":25,"id":"a5"}||{"parentId":"e1","key":"Supplier Part","value":"C8734"}|',
+        '{"type":"ATTR","ticket":26,"id":"a6"}||{"parentId":"e1","key":"JLCPCB Part Class","value":"Extended Part"}|',
+        # 高 ticket 覆盖低 ticket 测试（以及 ={Value} 求值）
+        '{"type":"COMPONENT","ticket":30,"id":"e2"}||{"x":200,"y":100}|',
+        '{"type":"ATTR","ticket":31,"id":"b1"}||{"parentId":"e2","key":"Designator","value":"R1"}|',
+        '{"type":"ATTR","ticket":32,"id":"b2"}||{"parentId":"e2","key":"Name","value":"={Value}"}|',
+        '{"type":"ATTR","ticket":33,"id":"b3"}||{"parentId":"e2","key":"Value","value":"1k"}|',
+        '{"type":"ATTR","ticket":40,"id":"b3"}||{"parentId":"e2","key":"Value","value":"5.1k"}|',
+        '{"type":"ATTR","ticket":35,"id":"b3"}||{"parentId":"e2","key":"Value","value":"10k_stale"}|',
+        # 被 ||"" 删除的元件
+        '{"type":"COMPONENT","ticket":50,"id":"e_del"}||{"designator":"R99","name":"TEMP_RES"}|',
+        '{"type":"COMPONENT","ticket":51,"id":"e_del"}||""|',
+        # 电源网络标志（应进入 ports，不计入 BOM 器件）
+        '{"type":"COMPONENT","ticket":60,"id":"pwr1"}||{"attrs":{"DeviceName":null}}|',
+        '{"type":"ATTR","ticket":61,"id":"p_a1"}||{"parentId":"pwr1","key":"Name","value":"3V3"}|',
+        '{"type":"ATTR","ticket":62,"id":"p_a2"}||{"parentId":"pwr1","key":"Global Net Name","value":"3V3"}|',
+        # 导线与挂载 NET 属性（真实格式，字符串内包含 || 也不应误切分）
+        '{"type":"WIRE","ticket":70,"id":"w1"}||{"zIndex":99}|',
+        '{"type":"ATTR","ticket":71,"id":"w_a1"}||{"parentId":"w1","key":"NET","value":"LED_PIN"}|',
+        '{"type":"WIRE","ticket":72,"id":"w2"}||{"zIndex":99}|',
+        '{"type":"ATTR","ticket":73,"id":"w_a2"}||{"parentId":"w2","key":"NET","value":"UART1_TX"}|',
+        '{"type":"ATTR","ticket":74,"id":"stub2"}|||',
     ]
     if broken_lines:
         page_lines.extend(broken_lines)
@@ -58,11 +86,12 @@ def _write_clean_project(root: Path, broken_lines: list[str] | None = None, incl
 
 
 class TestEprj3Parser(unittest.TestCase):
-    def test_normal_project_and_eventual_consistency(self) -> None:
+    def test_normal_project_and_official_container_semantics(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             proj_dir = _write_clean_project(Path(tmp))
             result = parse_eprj3_project(proj_dir)
 
+            # 合法 ||| 空占位行绝不能产生误报警
             self.assertEqual(result["warnings"], [])
             self.assertEqual(result["project_meta"]["name"], "DemoBoard")
             self.assertEqual(len(result["schematics"]), 1)
@@ -70,19 +99,23 @@ class TestEprj3Parser(unittest.TestCase):
 
             sch = result["schematics"][0]
             self.assertEqual(sch["doc_type"], "SCH_PAGE")
+            # 内嵌 DEVICE 的 META 不能覆盖主 SCH_PAGE 的 title
             self.assertEqual(sch["title"], "Sheet1")
-            self.assertEqual(sch["wire_count"], 1)
-            self.assertEqual(sch["net_labels"], ["LED_PIN"])
-            self.assertEqual(sch["ports"], ["UART1_TX"])
+            self.assertEqual(sch["embedded_doc_count"], 1)
+            self.assertEqual(sch["wire_count"], 2)
+            self.assertEqual(sch["net_labels"], ["LED_PIN", "UART1_TX"])
+            self.assertEqual(sch["ports"], ["3V3"])
 
             comps = {c["id"]: c for c in sch["components"]}
-            # e_del 已被 ticket=12 的 ||"" 删除
+            # 图框 frame1、电源符号 pwr1、已删除 e_del 均不应在真实器件列表中
             self.assertEqual(set(comps.keys()), {"e1", "e2"})
-            # e1 挂载了 ATTR 属性中的 LCSC 编号
+            self.assertEqual(comps["e1"]["designator"], "U1")
+            self.assertEqual(comps["e1"]["name"], "STM32F103C8T6")
+            self.assertEqual(comps["e1"]["footprint"], "LQFP-48")
             self.assertEqual(comps["e1"]["lcsc_id"], "C8734")
-            # e2 必须保留最高 ticket=25 的版本，不被乱序的 ticket=15 覆盖
-            self.assertEqual(comps["e2"]["name"], "LED_GREEN")
-            self.assertEqual(comps["e2"]["footprint"], "LED_0603")
+            self.assertEqual(comps["e1"]["part_class"], "Extended Part")
+            # e2 必须保留最高 ticket=40 的 Value=5.1k，不被乱序的 ticket=35 覆盖
+            self.assertEqual(comps["e2"]["name"], "5.1k")
 
     def test_broken_lines_and_delete_doc_handling(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -90,15 +123,13 @@ class TestEprj3Parser(unittest.TestCase):
                 Path(tmp),
                 broken_lines=[
                     "NOT_A_VALID_LINE_WITHOUT_DELIMITER",
-                    '{"type":"COMPONENT","ticket":40,"id":"e_bad"}||{broken_json|',
+                    '{"type":"COMPONENT","ticket":90,"id":"e_bad"}||{broken_json|',
                 ],
                 include_deleted_page=True,
             )
             result = parse_eprj3_project(proj_dir)
 
-            # 带 DELETE_DOC 的图页应被剔除，仅保留有效图页
             self.assertEqual(len(result["schematics"]), 1)
-            # 遇到损坏行不能崩溃，且准确输出两条带行号的告警
             self.assertEqual(len(result["warnings"]), 2)
             self.assertIn("缺少 '||' 分隔符", result["warnings"][0]["message"])
             self.assertIn("内层载荷 JSON 解析失败", result["warnings"][1]["message"])
