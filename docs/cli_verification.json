@@ -1,0 +1,48 @@
+{
+  "probe_ok": true,
+  "version_header": "JLCEDA Pro 4.1.78.34f5b8d9",
+  "doctor": {
+    "ok": true,
+    "value": {
+      "endpoint": "JLCEDAPro6364a4ad",
+      "connected": true,
+      "bridgeVersion": "4.1.78.34f5b8d9",
+      "versionMatch": true,
+      "resultChannel": true
+    },
+    "logs": [],
+    "durationMs": 59
+  },
+  "sch_netlist_api": {
+    "ok": true,
+    "value": {
+      "title": "原理图 & 符号 / 网表类",
+      "remarks": "获取、更新网表",
+      "visibility": "public",
+      "methods": [
+        {
+          "name": "getNetlist",
+          "comment": "获取网表",
+          "visibility": "public"
+        },
+        {
+          "name": "setNetlist",
+          "comment": "更新网表",
+          "visibility": "beta"
+        }
+      ],
+      "callPath": "sch_Netlist"
+    },
+    "logs": [],
+    "durationMs": 195
+  },
+  "live_invoke_ok": true,
+  "active_session_count": 1,
+  "session_status": "alive",
+  "editor_environment": {
+    "isClient": true,
+    "isHalfOfflineMode": true,
+    "version": "4.1.78",
+    "projectDirsCount": 0
+  }
+}
