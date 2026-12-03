@@ -1,0 +1,282 @@
+"""零第三方依赖 OpenAI 兼容多厂商模型客户端与带门禁自修复评测闭环。"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+import urllib.error
+import urllib.request
+from typing import Any, Callable
+
+from pinbridge_eda.verifier import verify_generated_header
+
+_CODE_FENCE_RE = re.compile(r"```(?:c|h|cpp)?\s*\n([\s\S]*?)```", re.IGNORECASE)
+
+# 仅声明标准公开端点与环境变量名称，严禁包含任何真实 API Key
+PROVIDER_PRESETS: dict[str, dict[str, str]] = {
+    "aliyun_qwen": {
+        "vendor": "阿里云（通义千问）",
+        "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "env_key": "DASHSCOPE_API_KEY",
+        "default_model": "qwen-max",
+    },
+    "moonshot_kimi": {
+        "vendor": "月之暗面（Kimi）",
+        "base_url": "https://api.moonshot.cn/v1",
+        "env_key": "MOONSHOT_API_KEY",
+        "default_model": "moonshot-v1-32k",
+    },
+    "deepseek": {
+        "vendor": "DeepSeek（深度求索）",
+        "base_url": "https://api.deepseek.com/v1",
+        "env_key": "DEEPSEEK_API_KEY",
+        "default_model": "deepseek-chat",
+    },
+    "zhipu_glm": {
+        "vendor": "智谱AI（GLM）",
+        "base_url": "https://open.bigmodel.cn/api/paas/v4",
+        "env_key": "ZHIPU_API_KEY",
+        "default_model": "glm-4-plus",
+    },
+    "bytedance_doubao": {
+        "vendor": "字节跳动（豆包）",
+        "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+        "env_key": "ARK_API_KEY",
+        "default_model": "doubao-pro-32k",
+    },
+    "stepfun": {
+        "vendor": "阶跃星辰（StepFun）",
+        "base_url": "https://api.stepfun.com/v1",
+        "env_key": "STEPFUN_API_KEY",
+        "default_model": "step-2-16k",
+    },
+    "tencent_hunyuan": {
+        "vendor": "腾讯（混元）",
+        "base_url": "https://api.hunyuan.cloud.tencent.com/v1",
+        "env_key": "HUNYUAN_API_KEY",
+        "default_model": "hunyuan-turbos-latest",
+    },
+    "xiaomi_mimo": {
+        "vendor": "小米（MiMo）",
+        "base_url": "https://api.xiaomimimo.com/v1",
+        "env_key": "XIAOMI_MIMO_API_KEY",
+        "default_model": "mimo-v2",
+    },
+    "google_gemini": {
+        "vendor": "Google（Gemini）",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "env_key": "GEMINI_API_KEY",
+        "default_model": "gemini-2.5-pro",
+    },
+    "anthropic_claude": {
+        "vendor": "Anthropic（Claude）",
+        "base_url": "host-agent://antigravity-or-compatible",
+        "env_key": "ANTHROPIC_API_KEY",
+        "default_model": "claude-sonnet",
+    },
+}
+
+
+class LlmClientError(RuntimeError):
+    """大模型 HTTP 请求或响应解析异常。"""
+
+
+def chat_completion(
+    base_url: str,
+    api_key: str,
+    model: str,
+    messages: list[dict[str, str]],
+    timeout_sec: int = 60,
+    temperature: float = 0.1,
+    proxy_url: str | None = None,
+) -> dict[str, Any]:
+    """使用标准库 urllib 调用 OpenAI 兼容 /chat/completions 接口。"""
+    endpoint = base_url.rstrip("/")
+    if not endpoint.endswith("/chat/completions"):
+        endpoint = f"{endpoint}/chat/completions"
+
+    payload = json.dumps(
+        {
+            "model": model,
+            "messages": messages,
+            "temperature": temperature,
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+
+    req = urllib.request.Request(
+        endpoint,
+        data=payload,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        },
+    )
+
+    handlers: list[Any] = []
+    if proxy_url:
+        handlers.append(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
+    opener = urllib.request.build_opener(*handlers)
+
+    started = time.perf_counter()
+    try:
+        with opener.open(req, timeout=timeout_sec) as resp:
+            body_text = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="replace")
+        raise LlmClientError(f"HTTP {exc.code} 请求失败: {err_body[:300]}") from exc
+    except urllib.error.URLError as exc:
+        raise LlmClientError(f"网络连接失败: {exc.reason}") from exc
+
+    latency_ms = round((time.perf_counter() - started) * 1000, 1)
+    try:
+        data = json.loads(body_text)
+    except json.JSONDecodeError as exc:
+        raise LlmClientError(f"响应非有效 JSON: {exc.msg}") from exc
+
+    choices = data.get("choices") or []
+    content = ""
+    if choices and isinstance(choices[0], dict):
+        content = str((choices[0].get("message") or {}).get("content") or "")
+
+    return {
+        "content": content,
+        "model": data.get("model", model),
+        "usage": data.get("usage", {}),
+        "latency_ms": latency_ms,
+    }
+
+
+def build_compact_topology_prompt(analysis: dict[str, Any]) -> list[dict[str, str]]:
+    """将全板网表拓扑与体检压缩为低 Token 提示词，约束模型严禁编造引脚。"""
+    mcu = analysis.get("mcu") or {}
+    signal_pins = [
+        {
+            "pin_num": p["pin_num"],
+            "pin_name": p["pin_name"],
+            "net": p["net"],
+            "role": p["role"],
+            "peers": [f"{x['designator']}({x['name']})" for x in (p.get("peers") or [])[:3]],
+        }
+        for p in (mcu.get("pins") or [])
+        if p.get("net") is not None and p.get("role") != "POWER"
+    ]
+    compact_context = {
+        "project_name": analysis.get("project_name"),
+        "mcu": {
+            "designator": mcu.get("designator"),
+            "name": mcu.get("name"),
+            "footprint": mcu.get("footprint"),
+        },
+        "signal_pins": signal_pins,
+        "diagnostics": (analysis.get("diagnostics") or {}).get("issues", []),
+    }
+
+    system_msg = (
+        "你是嵌入式硬件协同专家。请严格依据给定的主控引脚拓扑 JSON 生成 C 语言 `board_pins.h` 头文件。\n"
+        "硬性约束：\n"
+        "1. 必须包含 `#ifndef ...` / `#define ...` / `#endif` 头文件守卫。\n"
+        "2. 每个已连信号引脚必须生成 `#define PIN_<NET>_NUM <pin> /* @pinbridge pin=<pin_num> net=<net> */`。\n"
+        "3. 严禁虚构任何不在 JSON 中的引脚号或网络名，必须覆盖全部 signal_pins。\n"
+        "4. 将完整头文件放在单个 ```c 代码块内输出。"
+    )
+    user_msg = "请根据以下确定性网表拓扑 JSON 生成 `board_pins.h`：\n" + json.dumps(
+        compact_context, ensure_ascii=False, indent=2
+    )
+    return [
+        {"role": "system", "content": system_msg},
+        {"role": "user", "content": user_msg},
+    ]
+
+
+def _extract_code_block(text: str) -> str:
+    match = _CODE_FENCE_RE.search(text)
+    return match.group(1).strip() if match else text.strip()
+
+
+def enhance_with_verification_loop(
+    analysis: dict[str, Any],
+    client_fn: Callable[[list[dict[str, str]]], dict[str, Any]],
+    max_retries: int = 1,
+) -> dict[str, Any]:
+    """调用大模型生成头文件并执行零幻觉校验，未通过时回传报错自动重试自修复。"""
+    mcu = analysis.get("mcu")
+    messages = build_compact_topology_prompt(analysis)
+    attempts: list[dict[str, Any]] = []
+
+    for attempt_idx in range(1, max_retries + 2):
+        resp = client_fn(messages)
+        raw_content = str(resp.get("content") or "")
+        header_code = _extract_code_block(raw_content)
+        verify_res = verify_generated_header(header_code, mcu)
+
+        attempts.append(
+            {
+                "attempt": attempt_idx,
+                "model": resp.get("model"),
+                "latency_ms": resp.get("latency_ms"),
+                "usage": resp.get("usage", {}),
+                "verification": verify_res,
+            }
+        )
+
+        if verify_res["ok"]:
+            return {
+                "ok": True,
+                "attempts_used": attempt_idx,
+                "header_code": header_code,
+                "verification": verify_res,
+                "attempts": attempts,
+            }
+
+        if attempt_idx <= max_retries:
+            err_summary = "\n".join(f"- {e}" for e in verify_res["errors"])
+            messages = [
+                *messages,
+                {"role": "assistant", "content": raw_content},
+                {
+                    "role": "user",
+                    "content": (
+                        "零幻觉网表一致性校验未通过，请严格修正以下错误并重新输出完整 ```c 代码块：\n"
+                        f"{err_summary}"
+                    ),
+                },
+            ]
+
+    return {
+        "ok": False,
+        "attempts_used": len(attempts),
+        "header_code": header_code if attempts else "",
+        "verification": attempts[-1]["verification"] if attempts else {"ok": False, "errors": []},
+        "attempts": attempts,
+    }
+
+
+def make_openai_client(
+    provider_id: str,
+    api_key: str | None = None,
+    model: str | None = None,
+    base_url: str | None = None,
+    proxy_url: str | None = None,
+) -> Callable[[list[dict[str, str]]], dict[str, Any]]:
+    """根据预设厂商或自定义端点构建 client_fn，默认从环境变量读取 API Key。"""
+    preset = PROVIDER_PRESETS.get(provider_id, {})
+    resolved_url = base_url or preset.get("base_url") or ""
+    resolved_model = model or preset.get("default_model") or ""
+    env_name = preset.get("env_key") or "OPENAI_API_KEY"
+    resolved_key = api_key or os.environ.get(env_name, "")
+    if not resolved_url or not resolved_model:
+        raise LlmClientError(f"缺少厂商 {provider_id} 的 base_url 或 model 配置")
+    if not resolved_key:
+        raise LlmClientError(f"未检测到环境变量 {env_name}，请先配置 API Key")
+
+    return lambda msgs: chat_completion(
+        base_url=resolved_url,
+        api_key=resolved_key,
+        model=resolved_model,
+        messages=msgs,
+        proxy_url=proxy_url,
+    )
