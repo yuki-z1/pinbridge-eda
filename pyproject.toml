@@ -14,6 +14,7 @@ dependencies = []
 llm = ["openai>=1.50.0"]
 
 [project.scripts]
+pinbridge = "pinbridge_eda.cli:main"
 pinbridge-probe = "pinbridge_eda.cli_probe:main"
 
 [tool.setuptools.packages.find]

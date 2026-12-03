@@ -44,5 +44,45 @@
     "isHalfOfflineMode": true,
     "version": "4.1.78",
     "projectDirsCount": 0
+  },
+  "live_schematic_verification": {
+    "ok": true,
+    "mode": "sandbox_eprj3_live_verification",
+    "editor_version": "4.1.78",
+    "schematic_page": {
+      "opened": true,
+      "pageName": "P1",
+      "pageCount": 1
+    },
+    "layer1_local_primitives": {
+      "online_component_count": 3,
+      "has_netlist": true,
+      "netlist_chars": 20,
+      "drc_result_type": "list",
+      "drc_violation_count": 6,
+      "errors": [],
+      "highlight_crossprobe": {
+        "requested_nets": [
+          "IMU_CS"
+        ],
+        "crossProbed": true
+      },
+      "highlight_primitive": {
+        "selected": true
+      }
+    },
+    "layer2_library_component": {
+      "attempted": true,
+      "ok": true,
+      "placed_component": "R1",
+      "component_count": 4,
+      "has_netlist": true,
+      "netlist_chars": 903,
+      "drc_violation_count": 7,
+      "highlight_comp": {
+        "crossProbed": true
+      },
+      "errors": []
+    }
   }
 }

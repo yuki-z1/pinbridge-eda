@@ -37,7 +37,7 @@ def list_sessions() -> list[dict[str, Any]]:
     return value if isinstance(value, list) else []
 
 
-def open_project(path: str | Path | None = None, headless: bool = False) -> dict[str, Any]:
+def open_project(path: str | Path | None = None, headless: bool = False, timeout_sec: int = 60) -> dict[str, Any]:
     """打开工程或空白编辑器窗口并返回会话信息（含 sessionId）。"""
     cli = _require_cli()
     args = ["open"]
@@ -45,7 +45,7 @@ def open_project(path: str | Path | None = None, headless: bool = False) -> dict
         args.extend(["--path", str(path).replace("\\", "/")])
     if headless:
         args.extend(["--headless", "true"])
-    resp = run_cli_command(cli, args, expect_json=True)
+    resp = run_cli_command(cli, args, expect_json=True, timeout_sec=timeout_sec)
     value = _unwrap_response(resp, "open")
     if not isinstance(value, dict) or "sessionId" not in value:
         raise LcedaBridgeError(f"open 未返回有效的 sessionId: {value}")
@@ -84,8 +84,54 @@ def invoke(
     if args is not None:
         cmd_args.extend(["--args", json.dumps(args, ensure_ascii=False)])
 
-    resp = run_cli_command(cli, cmd_args, expect_json=True)
+    resp = run_cli_command(
+        cli,
+        cmd_args,
+        expect_json=True,
+        timeout_sec=max(30, timeout_ms // 1000 + 15),
+    )
     return _unwrap_response(resp, "invoke")
+
+
+def ensure_schematic_open(session_id: str) -> dict[str, Any]:
+    """确保已激活至少一张原理图图页，仅在尚未加载出图页时短暂等待工程就绪。"""
+    js_code = """
+const out = { projectReady: null, alreadyOpen: false, opened: false, pageUuid: null, pageName: null, pageCount: 0 };
+let current = null;
+try {
+  current = await eda.dmt_Schematic.getCurrentSchematicPageInfo();
+} catch (e) {}
+if (current && current.uuid) {
+  out.alreadyOpen = true;
+  out.pageUuid = current.uuid;
+  out.pageName = current.name || null;
+}
+let pages = [];
+try {
+  pages = (await eda.dmt_Schematic.getAllSchematicPagesInfo()) || [];
+} catch (e) {}
+if (!out.alreadyOpen && (!Array.isArray(pages) || pages.length === 0)) {
+  try {
+    if (eda.dmt_Project && typeof eda.dmt_Project.waitForReady === 'function') {
+      out.projectReady = Boolean(await eda.dmt_Project.waitForReady(5000));
+    }
+  } catch (e) {}
+  try {
+    pages = (await eda.dmt_Schematic.getAllSchematicPagesInfo()) || [];
+  } catch (e) {}
+}
+out.pageCount = Array.isArray(pages) ? pages.length : 0;
+if (!out.alreadyOpen && out.pageCount > 0 && pages[0] && pages[0].uuid) {
+  const first = pages[0];
+  await eda.dmt_EditorControl.openDocument(first.uuid);
+  out.opened = true;
+  out.pageUuid = first.uuid;
+  out.pageName = first.name || null;
+}
+return out;
+""".strip()
+    result = invoke(session_id, js_code, timeout_ms=45000)
+    return result if isinstance(result, dict) else {}
 
 
 def get_editor_environment(session_id: str) -> dict[str, Any]:
@@ -109,7 +155,7 @@ def fetch_netlist_and_drc(session_id: str) -> dict[str, Any]:
 const out = { netlist: null, components: [], drcViolations: [], errors: [] };
 try {
   if (eda.sch_ManufactureData && typeof eda.sch_ManufactureData.getNetlistFile === 'function') {
-    const f = await eda.sch_ManufactureData.getNetlistFile();
+    const f = await eda.sch_ManufactureData.getNetlistFile('PinBridge_NET', 'Protel2');
     if (f && typeof f.text === 'function') {
       out.netlist = await f.text();
     }
@@ -151,16 +197,29 @@ def highlight_targets(
     pins: list[str] | None = None,
     nets: list[str] | None = None,
     primitive_ids: list[str] | None = None,
+    zoom: bool = True,
 ) -> dict[str, Any]:
-    """在原理图画布中按位号/引脚/网络进行交叉高亮，或按图元 ID 选中。"""
+    """在原理图画布中按位号/引脚/网络进行交叉高亮，或按图元 ID 选中并可自动缩放定位。"""
     js_code = """
 const a = __CLI__.args || {};
-const res = { crossProbed: false, selected: false };
+const res = { crossProbed: false, selected: false, selectedIds: [], selectedCount: 0, zoomed: false };
 if ((a.components && a.components.length) || (a.pins && a.pins.length) || (a.nets && a.nets.length)) {
   res.crossProbed = Boolean(eda.sch_SelectControl.doCrossProbeSelect(a.components, a.pins, a.nets, true, true));
 }
 if (a.primitiveIds && a.primitiveIds.length) {
   res.selected = Boolean(await eda.sch_SelectControl.doSelectPrimitives(a.primitiveIds));
+}
+try {
+  const ids = await eda.sch_SelectControl.getSelectedPrimitives_PrimitiveId();
+  if (Array.isArray(ids)) {
+    res.selectedIds = ids;
+    res.selectedCount = ids.length;
+  }
+} catch (e) {}
+if (a.zoom && res.selectedCount > 0) {
+  try {
+    res.zoomed = Boolean(await eda.dmt_EditorControl.zoomToSelectedPrimitives());
+  } catch (e) {}
 }
 return res;
 """.strip()
@@ -172,6 +231,7 @@ return res;
             "pins": pins,
             "nets": nets,
             "primitiveIds": primitive_ids,
+            "zoom": bool(zoom),
         },
     )
     return result if isinstance(result, dict) else {}

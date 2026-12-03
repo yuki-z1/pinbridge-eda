@@ -9,41 +9,45 @@
 ## 解决的核心痛点
 
 1. **手抄引脚极易出错**：对照原理图手动编写宏定义、查 LED 驱动极性、核对 I2C/SPI/UART 复用关系耗时且极易抄错。
-2. **缺乏一键上电自检**：硬件焊好后缺少与当前原理图严格一致的最小板级验证代码（点灯、按键、串口、I2C 扫描）。
-3. **改版后软硬件脱节**：原理图换了引脚或上下拉极性后，固件代码里的旧宏定义难以及时发现和同步更新。
+2. **缺乏一键上电自检**：硬件焊好后缺少与当前原理图严格一致的最小板级验证代码（点灯、按键、串口、I2C/SPI 探测）。
+3. **改版后软硬件脱节**：原理图换了引脚、封装或上下拉极性后，固件代码里的旧宏定义难以及时发现和同步更新。
 
-## 核心特性（规划与实现）
+## 核心特性
 
-- **`.eprj3` 最终一致性纯文本解析器**：严格遵循 V3 日志文档规范（`{"type","id","ticket"}||{...}|`、按 `ticket` 取最新、`||""` 与 `DELETE_DOC` 删除处理、损坏行安全容错）。
-- **`lceda-pro` CLI 实时桥接**：通过 `lceda-pro open / invoke --ext-uuid eda` 调用 `SCH_Netlist.getNetlist()`、`SCH_PrimitiveComponent`、`SCH_Drc.check()` 与 `SCH_SelectControl` / `PCB_SelectControl` 交叉高亮。
-- **确定性拓扑核验门禁**：生成的每一条引脚映射均对照真实网表做客观一致性校验，绝不允许模型凭空捏造不存在的引脚。
-- **多模型统一评测**：基于 OpenAI 兼容协议接入并横向对比 **通义千问（Qwen 3.8 Max）、Kimi（K2.6）、DeepSeek、GLM** 四家模型在相同测试集上的实测表现。
-- **双形态交付**：同时提供命令行工具与标准 `Agent Skill`（[SKILL.md](skills/pinbridge-eda/SKILL.md)），便于社区开发者直接复用。
+- **`.eprj3` 最终一致性纯文本解析器**：严格遵循 V3/V4 日志文档规范（按 `DOCHEAD` 隔离内嵌库与主文档、按最高 `ticket` 合并、`||""` 与 `DELETE_DOC` 删除处理、模板 `={Key}` 求值、损坏行安全容错）。
+- **`lceda-pro` CLI 实时桥接**：通过 `lceda-pro open / invoke --ext-uuid eda` 调用 `SCH_ManufactureData.getNetlistFile` / `SCH_Netlist.getNetlist`、`SCH_PrimitiveComponent`、`SCH_Drc.check` 与 `SCH_SelectControl.doCrossProbeSelect` / `doSelectPrimitives` 画布高亮缩放定位。
+- **确定性拓扑核验与零幻觉门禁**：存在解析告警或 `error` 级假连接/重复位号时主动阻断生成；生成的每一条引脚映射均对照真实网表做逐行 `@pinbridge` 一致性校验，并调用本机 C 编译器（`gcc`/`clang`/`sdcc`）执行编译核验。
+- **改版语义 Diff 引擎（`diff_engine.py`）**：彻底过滤器件/导线坐标移动、匿名网络编号抖动与 `ticket` 递增噪音，精准检出主控换脚、器件 BOM 增删改，输出标准 Unified Diff 补丁与画布联动高亮目标清单。
+- **统一总入口 CLI（`pinbridge`）与 `Agent Skill`**：支持 `probe / analyze / generate / diff / highlight / bench` 6 大子命令（全部支持 `--json`），同步提供 [SKILL.md](skills/pinbridge-eda/SKILL.md) 与 10 家全球模型 OpenAI 兼容模板。
 
 ## 目录结构
 
 ```text
 pinbridge-eda/
 ├── docs/
-│   ├── cli_verification.json  # 脱敏 CLI 与实时会话 invoke 验证存证
+│   ├── cli_verification.json  # 脱敏 CLI、在线网表/DRC 与画布高亮实测存证
 │   ├── proposal.md            # 官网报名立项申报完整文案
-│   ├── acceptance_matrix.md   # 目标验收表（正常/异常/改版用例）
+│   ├── acceptance_matrix.md   # 目标验收表（G1-G5）
 │   └── architecture.md        # 系统分层架构说明
 ├── skills/
 │   └── pinbridge-eda/
-│       └── SKILL.md           # Agent Skill 描述文件初稿
+│       └── SKILL.md           # Agent Skill 描述文件
 ├── src/
 │   └── pinbridge_eda/
 │       ├── __init__.py
+│       ├── __main__.py        # python -m pinbridge_eda 入口
+│       ├── cli.py             # 统一总入口 CLI（probe/analyze/generate/diff/highlight/bench）
 │       ├── cli_probe.py       # 本机 lceda-pro CLI 环境与 API 探测
-│       ├── eda_bridge.py      # lceda-pro 会话、网表、DRC 与高亮桥接
+│       ├── diff_engine.py     # 改版语义 Diff 引擎与 Unified Diff 补丁生成
+│       ├── eda_bridge.py      # lceda-pro 会话、在线网表、DRC 与画布高亮桥接
 │       ├── eprj3_parser.py    # .eprj3 多文档容器最终一致性解析器
 │       ├── firmware_gen.py    # board_pins.h / 自检代码生成与人话 DRC
-│       ├── llm_client.py      # 零依赖 OpenAI 兼容多厂商模型客户端
+│       ├── llm_client.py      # 零依赖 OpenAI 兼容多厂商模型客户端与自修复闭环
 │       ├── topology_engine.py # 确定性网表拓扑恢复与假连接体检引擎
 │       └── verifier.py        # 零幻觉校验门禁与 C 编译器语法检查
 ├── tests/
-│   ├── fixtures/              # 干净的合成 .eprj3 测试工程样例
+│   ├── test_cli.py            # 统一 CLI 6 个子命令单元测试
+│   ├── test_diff_engine.py    # 噪音过滤、信号换脚与补丁生成单元测试
 │   ├── test_eda_bridge.py     # CLI 会话桥接单元测试
 │   ├── test_eprj3_parser.py   # 正常与异常场景单元测试
 │   ├── test_firmware_gen_and_verifier.py # 固件生成、门禁与模型自修复单元测试
@@ -53,32 +57,49 @@ pinbridge-eda/
 └── README.md
 ```
 
-## 快速试跑（当前前置阶段）
+## 快速上手
 
 > 前置条件：Python >= 3.10，本机已安装嘉立创EDA专业版（`v4.1.60+`，内置 `lceda-pro` CLI）。
 
-### 1. 探测本机 `lceda-pro` CLI 与 API 元数据
-
-```powershell
-$env:PYTHONPATH = "src"
-python -m pinbridge_eda.cli_probe
-```
-
-### 2. 运行 `.eprj3` 解析器单元测试
+### 1. 运行全量单元测试
 
 ```powershell
 $env:PYTHONPATH = "src"
 python -m unittest discover -s tests -v
 ```
 
+### 2. 使用统一 CLI（或 `pinbridge` 命令）
+
+```powershell
+$env:PYTHONPATH = "src"
+
+# 1) 探测本机 lceda-pro CLI 与 API 环境
+python -m pinbridge_eda probe
+
+# 2) 解析 .eprj3 工程并执行假连接体检（加 --live 可同时拉取在线网表与 SCH_Drc）
+python -m pinbridge_eda analyze <project_dir>
+
+# 3) 生成 board_pins.h、bringup_test.c 与 report.md（含零幻觉校验与 C 编译检查）
+python -m pinbridge_eda generate <project_dir> --out <out_dir>
+
+# 4) 对比 V1/V2 工程改版语义差异，输出补丁并在编辑器中联动高亮
+python -m pinbridge_eda diff <v1_dir> <v2_dir> --out <diff_out>
+python -m pinbridge_eda diff <v1_dir> <v2_dir> --highlight
+
+# 5) 在运行中的嘉立创EDA原理图画布中按位号/网络高亮定位
+python -m pinbridge_eda highlight --components U1,U5 --nets IMU_CS
+
+# 6) 查看预置的 10 家全球模型或预览低 Token 拓扑 Prompt
+python -m pinbridge_eda bench --list-providers
+python -m pinbridge_eda bench <project_dir> --dry-run
+```
+
 ## 当前阶段进度
 
-- [x] 项目骨架、目录结构与隐私合规忽略规则
-- [x] 报名立项申报材料（[proposal.md](docs/proposal.md)）与《目标验收表》（[acceptance_matrix.md](docs/acceptance_matrix.md)）
+- [x] 项目骨架、报名立项申报材料（[proposal.md](docs/proposal.md)）与《目标验收表》（[acceptance_matrix.md](docs/acceptance_matrix.md)）
 - [x] `lceda-pro` CLI 环境探测器（`cli_probe.py`）与实时会话桥接层（`eda_bridge.py`）
-- [x] `JLCEDA Pro 4.1.78` 真实会话 `invoke --ext-uuid eda` 实测验证（[cli_verification.json](docs/cli_verification.json)）
-- [x] `.eprj3` 最终一致性日志解析器与确定性网表拓扑/假连接体检引擎（已在官方四层板 `rev3-4layer` 实测还原 `CH32V203C8T6` 全引脚拓扑与 0 误报）
-- [x] 引脚头文件 `board_pins.h`、Bring-up 自检代码生成、人话 DRC 与零幻觉校验门禁（15 项单元测试全绿，官方四层板实测信号引脚覆盖率 `100%` 且通过 `sdcc 4.5.0` 编译检查）
-- [x] 零外部依赖多厂商 OpenAI 兼容客户端与门禁纠错自修复闭环（`llm_client.py`）
-- [ ] 编辑器实时高亮定位与改版 Diff 补丁生成器
-- [ ] 多厂商全球大模型（≥ 6 家，冲刺 10 家）实测对比报告与演示视频
+- [x] `JLCEDA Pro 4.1.78` 真实会话 `invoke --ext-uuid eda`、在线网表（Protel2 903 chars）、`SCH_Drc.check` 与 `doCrossProbeSelect` / `doSelectPrimitives` 画布高亮实测存证（[cli_verification.json](docs/cli_verification.json)）
+- [x] `.eprj3` 最终一致性日志解析器与确定性网表拓扑/假连接体检引擎（已在官方四层板 `rev3-4layer` 实测还原 `CH32V203C8T6` 294 器件全引脚拓扑与 0 误报）
+- [x] 引脚头文件 `board_pins.h`、Bring-up 自检代码生成、人话 DRC 与零幻觉校验门禁（官方四层板信号引脚覆盖率 `100%` 且通过 `sdcc 4.5.0` 编译检查）
+- [x] 改版语义 Diff 引擎（`diff_engine.py`）、统一总入口 CLI（`cli.py`）与完善版 `Agent Skill`（20 项单元测试全绿）
+- [ ] 阶段 5：公开测试样例集（`examples/`）、10 家全球大模型横向实测跑分报告（`benchmarks/`）与演示视频

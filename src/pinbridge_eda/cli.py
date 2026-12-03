@@ -1,0 +1,377 @@
+"""PinBridge-EDA 统一命令行入口（probe / analyze / generate / diff / highlight / bench）。"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+from pinbridge_eda.cli_probe import probe_environment
+from pinbridge_eda.diff_engine import diff_projects, render_diff_markdown, write_diff_bundle
+from pinbridge_eda.eda_bridge import (
+    LcedaBridgeError,
+    close_session,
+    ensure_schematic_open,
+    fetch_netlist_and_drc,
+    highlight_targets,
+    list_sessions,
+    open_project,
+)
+from pinbridge_eda.firmware_gen import generate_firmware_bundle, translate_drc_violations
+from pinbridge_eda.llm_client import (
+    LlmClientError,
+    PROVIDER_PRESETS,
+    build_compact_topology_prompt,
+    enhance_with_verification_loop,
+    make_openai_client,
+)
+from pinbridge_eda.topology_engine import analyze_project
+
+
+def _split_csv(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    return [item.strip() for item in raw.split(",") if item.strip()]
+
+
+def _resolve_active_session(explicit_session: str | None) -> str:
+    if explicit_session:
+        return explicit_session
+    sessions = list_sessions()
+    for s in sessions:
+        sid = s.get("sessionId")
+        if sid and s.get("status") != "closed":
+            return str(sid)
+    raise LcedaBridgeError("未发现可用的 lceda-pro 活跃会话，请先打开工程或传入 --session / --project")
+
+
+def _cmd_probe(args: argparse.Namespace) -> int:
+    report = probe_environment()
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(f"CLI 探测状态: {'OK' if report.get('ok') else 'FAIL'}")
+        print(f"CLI 路径: {report.get('cli_path') or '未找到'}")
+        if report.get("version_header"):
+            print(f"编辑器版本: {report['version_header']}")
+        doctor_val = (report.get("doctor") or {}).get("value") or {}
+        if doctor_val:
+            print(f"桥接连通: {doctor_val.get('connected')} (endpoint={doctor_val.get('endpoint')})")
+    return 0 if report.get("ok") else 1
+
+
+def _cmd_analyze(args: argparse.Namespace) -> int:
+    analysis = analyze_project(args.project_dir)
+    live_data: dict[str, Any] | None = None
+    drc_items: list[Any] | None = None
+
+    if args.live:
+        sid = _resolve_active_session(args.session)
+        page_info = ensure_schematic_open(sid)
+        fetched = fetch_netlist_and_drc(sid)
+        drc_items = fetched.get("drcViolations") if isinstance(fetched.get("drcViolations"), list) else []
+        live_data = {
+            "session_id": sid,
+            "schematic_page": page_info,
+            "component_count": len(fetched.get("components") or []),
+            "has_netlist": bool(fetched.get("netlist")),
+            "drc_violation_count": len(drc_items),
+            "errors": fetched.get("errors") or [],
+        }
+
+    drc_zh = translate_drc_violations(drc_items=drc_items, diagnostics=analysis.get("diagnostics"))
+    payload = {
+        **analysis,
+        "drc_zh": drc_zh,
+    }
+    if live_data is not None:
+        payload["live"] = live_data
+
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+
+    print(
+        f"工程: {analysis['project_name'] or args.project_dir} | "
+        f"器件: {analysis['component_count']} | 网络: {analysis['net_count']} | "
+        f"未连引脚: {analysis['unconnected_pin_count']} | 解析告警: {len(analysis['parse_warnings'])}"
+    )
+    mcu = analysis.get("mcu")
+    if mcu:
+        print(
+            f"识别主控: {mcu['designator']} ({mcu['name']}, {mcu['footprint']}, {mcu['lcsc_id']}) "
+            f"— 已连 {mcu['connected_pins']}/{mcu['total_pins']} 脚"
+        )
+        for p in mcu["pins"]:
+            if p.get("net") and p.get("role") != "POWER":
+                peers = ", ".join(f"{x['designator']}.{x['pin_num']}({x['name']})" for x in (p.get("peers") or [])[:3])
+                print(f"  Pin {p['pin_num']:>2} ({p['pin_name']:<12}) [{p['role']:<10}] -> {p['net']} :: {peers}")
+    if live_data is not None:
+        print(
+            f"实时编辑器: session={live_data['session_id']} | 在线器件={live_data['component_count']} | "
+            f"在联网表={'有' if live_data['has_netlist'] else '无'} | 在线 DRC 条目={live_data['drc_violation_count']}"
+        )
+    print(f"人话诊断与体检 ({len(drc_zh)} 项):")
+    for item in drc_zh:
+        print(f"  [{item['severity'].upper()}] {item['code']}: {item['summary_zh']}")
+    return 0
+
+
+def _cmd_generate(args: argparse.Namespace) -> int:
+    result = generate_firmware_bundle(
+        args.project_dir,
+        args.out,
+        allow_warnings=args.allow_warnings,
+    )
+    compact = {k: v for k, v in result.items() if k != "analysis"}
+    compact["project_name"] = result["analysis"].get("project_name")
+
+    if args.json:
+        print(json.dumps(compact, ensure_ascii=False, indent=2))
+    else:
+        if result.get("blocked"):
+            print("安全门禁阻断：以下风险未消除前拒绝生成固件头文件：")
+            for reason in result.get("blocking_reasons") or []:
+                print(f"  - {reason}")
+            print(f"诊断报告已写出: {result['files'].get('report')}")
+        else:
+            ver = result.get("verification") or {}
+            syn = result.get("syntax_check") or {}
+            print(
+                f"固件生成完成: ok={result.get('ok')} | 信号引脚覆盖率={ver.get('signal_coverage', 0.0) * 100:.1f}% "
+                f"({ver.get('checked_pins', 0)}/{ver.get('expected_signal_pins', 0)})"
+            )
+            print(
+                f"C 语法核验: {'PASS' if syn.get('ok') else 'FAIL'} "
+                f"(compiler={syn.get('compiler') or 'static'}, compiled={syn.get('compiler_checked')})"
+            )
+            for label, fpath in (result.get("files") or {}).items():
+                print(f"  - {label}: {fpath}")
+    return 0 if result.get("ok") else 1
+
+
+def _cmd_diff(args: argparse.Namespace) -> int:
+    if args.out:
+        result = write_diff_bundle(args.v1_dir, args.v2_dir, args.out, v1_header_path=args.v1_header)
+    else:
+        result = diff_projects(args.v1_dir, args.v2_dir, v1_header_path=args.v1_header)
+
+    if args.highlight:
+        ht = result.get("highlight_targets") or {}
+        comps = ht.get("components") or []
+        nets = ht.get("nets") or []
+        if comps or nets:
+            sid = _resolve_active_session(args.session)
+            ensure_schematic_open(sid)
+            hl_res = highlight_targets(sid, components=comps or None, nets=nets or None, zoom=True)
+            result["live_highlight"] = {"session_id": sid, **hl_res}
+        else:
+            result["live_highlight"] = {"skipped": True, "reason": "无受影响器件或网络"}
+
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(render_diff_markdown(result))
+        if result.get("files"):
+            print("已写出 Diff 产物:")
+            for k, v in result["files"].items():
+                print(f"  - {k}: {v}")
+        if result.get("live_highlight"):
+            print(f"编辑器联动高亮结果: {json.dumps(result['live_highlight'], ensure_ascii=False)}")
+    return 0
+
+
+def _cmd_highlight(args: argparse.Namespace) -> int:
+    comps = _split_csv(args.components)
+    pins = _split_csv(args.pins)
+    nets = _split_csv(args.nets)
+    if not (comps or pins or nets):
+        raise ValueError("请至少通过 --components、--pins 或 --nets 指定一个高亮目标")
+
+    opened_sid: str | None = None
+    sid = args.session
+    try:
+        if not sid:
+            if args.project:
+                opened = open_project(args.project, headless=False)
+                sid = str(opened["sessionId"])
+                opened_sid = sid
+            else:
+                sid = _resolve_active_session(None)
+
+        page_info = ensure_schematic_open(sid)
+        hl_res = highlight_targets(
+            sid,
+            components=comps or None,
+            pins=pins or None,
+            nets=nets or None,
+            zoom=not args.no_zoom,
+        )
+        payload = {
+            "session_id": sid,
+            "schematic_page": page_info,
+            "targets": {"components": comps, "pins": pins, "nets": nets},
+            "highlight": hl_res,
+        }
+        if args.json:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            print(
+                f"画布高亮完成 (session={sid}): crossProbed={hl_res.get('crossProbed')}, "
+                f"selectedCount={hl_res.get('selectedCount')}, zoomed={hl_res.get('zoomed')}"
+            )
+        return 0 if (hl_res.get("crossProbed") or hl_res.get("selected")) else 1
+    finally:
+        if opened_sid and args.close_after:
+            close_session(opened_sid, destroy=True)
+
+
+def _cmd_bench(args: argparse.Namespace) -> int:
+    if args.list_providers:
+        providers = [
+            {
+                "id": pid,
+                "vendor": meta["vendor"],
+                "default_model": meta["default_model"],
+                "env_key": meta["env_key"],
+                "base_url": meta["base_url"],
+            }
+            for pid, meta in PROVIDER_PRESETS.items()
+        ]
+        if args.json:
+            print(json.dumps({"providers": providers}, ensure_ascii=False, indent=2))
+        else:
+            print("已预置多厂商模型模板:")
+            for item in providers:
+                print(
+                    f"  - {item['id']:<18} | {item['vendor']:<18} | model={item['default_model']} | env={item['env_key']}"
+                )
+        return 0
+
+    if not args.project_dir:
+        raise ValueError("请指定工程目录 <project_dir>，或使用 --list-providers 查看厂商列表")
+
+    analysis = analyze_project(args.project_dir)
+    if args.dry_run:
+        messages = build_compact_topology_prompt(analysis)
+        mcu = analysis.get("mcu") or {}
+        sig_count = sum(1 for p in (mcu.get("pins") or []) if p.get("net") and p.get("role") != "POWER")
+        payload = {
+            "dry_run": True,
+            "provider": args.provider,
+            "project_name": analysis.get("project_name"),
+            "signal_pin_count": sig_count,
+            "prompt_chars": sum(len(m["content"]) for m in messages),
+            "messages": messages,
+        }
+        if args.json:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            print(
+                f"[Dry-Run] 工程={payload['project_name']} | 信号脚={sig_count} | "
+                f"Prompt 总字符={payload['prompt_chars']}"
+            )
+        return 0
+
+    client_fn = make_openai_client(
+        provider_id=args.provider,
+        model=args.model,
+        base_url=args.base_url,
+        proxy_url=args.proxy,
+    )
+    res = enhance_with_verification_loop(analysis, client_fn, max_retries=args.max_retries)
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        ver = res.get("verification") or {}
+        print(
+            f"模型实测完成: ok={res.get('ok')} | attempts={res.get('attempts_used')} | "
+            f"coverage={ver.get('signal_coverage', 0.0) * 100:.1f}%"
+        )
+    return 0 if res.get("ok") else 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="pinbridge",
+        description="PinBridge-EDA：面向嘉立创EDA专业版的原理图网表提取、固件桥接、改版 Diff 与画布高亮 CLI",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_probe = sub.add_parser("probe", help="探测本机 lceda-pro CLI 与 API 元数据")
+    p_probe.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    p_probe.set_defaults(func=_cmd_probe)
+
+    p_analyze = sub.add_parser("analyze", help="解析 .eprj3 工程网表、识别主控引脚并执行假连接体检")
+    p_analyze.add_argument("project_dir", help=".eprj3 工程目录或索引文件路径")
+    p_analyze.add_argument("--live", action="store_true", help="同时连接活跃编辑器会话获取在线网表与 SCH_Drc")
+    p_analyze.add_argument("--session", help="指定 lceda-pro 会话 ID")
+    p_analyze.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    p_analyze.set_defaults(func=_cmd_analyze)
+
+    p_gen = sub.add_parser("generate", help="生成 board_pins.h、bringup_test.c、report.md 并执行零幻觉校验")
+    p_gen.add_argument("project_dir", help=".eprj3 工程目录或索引文件路径")
+    p_gen.add_argument("--out", required=True, help="输出目录")
+    p_gen.add_argument("--allow-warnings", action="store_true", help="忽略安全门禁阻断强制生成")
+    p_gen.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    p_gen.set_defaults(func=_cmd_generate)
+
+    p_diff = sub.add_parser("diff", help="对比 V1/V2 工程电气语义变更并生成 board_pins.h 更新补丁")
+    p_diff.add_argument("v1_dir", help="V1 工程目录或索引文件")
+    p_diff.add_argument("v2_dir", help="V2 工程目录或索引文件")
+    p_diff.add_argument("--v1-header", help="可选的 V1 已有 board_pins.h 文件路径")
+    p_diff.add_argument("--out", help="可选的报告与补丁输出目录")
+    p_diff.add_argument("--highlight", action="store_true", help="自动在活跃编辑器中交叉高亮受影响器件与网络")
+    p_diff.add_argument("--session", help="指定 lceda-pro 会话 ID")
+    p_diff.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    p_diff.set_defaults(func=_cmd_diff)
+
+    p_hl = sub.add_parser("highlight", help="在嘉立创EDA原理图画布中按位号/引脚/网络实时高亮定位")
+    p_hl.add_argument("--session", help="已有 lceda-pro 会话 ID")
+    p_hl.add_argument("--project", help="若无现成会话，临时打开指定 .eprj3 工程")
+    p_hl.add_argument("--components", help="逗号分隔位号列表，如 U1,U5")
+    p_hl.add_argument("--pins", help="逗号分隔引脚列表，如 U1.1,U1.2")
+    p_hl.add_argument("--nets", help="逗号分隔网络名列表，如 IMU_CS,LED_STATUS")
+    p_hl.add_argument("--no-zoom", action="store_true", help="高亮后不自动缩放居中")
+    p_hl.add_argument("--close-after", action="store_true", help="若由 --project 临时打开会话，高亮后自动销毁会话")
+    p_hl.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    p_hl.set_defaults(func=_cmd_highlight)
+
+    p_bench = sub.add_parser("bench", help="多厂商模型单工程调用与零幻觉门禁自修复验证")
+    p_bench.add_argument("project_dir", nargs="?", help=".eprj3 工程目录或索引文件路径")
+    p_bench.add_argument("--provider", default="aliyun_qwen", help="预置厂商 ID（默认 aliyun_qwen）")
+    p_bench.add_argument("--model", help="覆盖默认模型名")
+    p_bench.add_argument("--base-url", help="覆盖 API Base URL")
+    p_bench.add_argument("--proxy", help="可选 HTTP/HTTPS 代理，如 http://127.0.0.1:7897")
+    p_bench.add_argument("--max-retries", type=int, default=1, help="门禁失败后的最大自修复重试次数")
+    p_bench.add_argument("--list-providers", action="store_true", help="列出预置的 10 家厂商端点模板")
+    p_bench.add_argument("--dry-run", action="store_true", help="仅构造低 Token 拓扑 Prompt，不发起真实网络请求")
+    p_bench.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    p_bench.set_defaults(func=_cmd_bench)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI 总入口。"""
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8")
+
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return int(args.func(args))
+    except (LcedaBridgeError, LlmClientError, ValueError, FileNotFoundError) as exc:
+        if getattr(args, "json", False):
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2))
+        else:
+            print(f"错误: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

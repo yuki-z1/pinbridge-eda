@@ -65,9 +65,14 @@ def _run_cli_raw(cli_path: Path, args: list[str], timeout_sec: int = 15) -> tupl
     return fallback.returncode, fallback.stdout, fallback.stderr
 
 
-def run_cli_command(cli_path: Path, args: list[str], expect_json: bool = True) -> dict[str, Any]:
+def run_cli_command(
+    cli_path: Path,
+    args: list[str],
+    expect_json: bool = True,
+    timeout_sec: int = 30,
+) -> dict[str, Any]:
     """运行单条 CLI 命令并解析标准 JSON 响应。"""
-    code, stdout, stderr = _run_cli_raw(cli_path, args)
+    code, stdout, stderr = _run_cli_raw(cli_path, args, timeout_sec=timeout_sec)
     out_text = stdout.strip()
     err_text = stderr.strip()
 
