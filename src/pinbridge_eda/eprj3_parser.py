@@ -2,10 +2,9 @@
 
 格式依据本地官方文档及官方参考仓库 easyeda/easyeda-eprj3-skill/docs/format-reference.md：
 - 一个 .esch2 / .epcb2 / .epan2 容器由多个 DOCHEAD 子文档拼接组成，最后一个为主文档（SCH_PAGE / PCB / PANEL）
+- 前置内嵌 SYMBOL 子文档保留每个器件的引脚定义（编号、名称、电气类型、局部坐标、partId）
 - 每行格式：{"type","id","ticket"}||{...}|，切分只按第一个 '||' 进行
 - 空体行（如 {"type":"ATTR",...}|||）为合法占位记录；内层为 ""（即 ||""|）表示删除该 (type, id) 记录；DELETE_DOC 表示整文档删除
-- 同一子文档内同 (type, id) 保留 ticket 最大的记录
-- 器件名称支持 ={Value} / ={Manufacturer Part} 模板求值，封装回退 Supplier Footprint，导线网络来自 WIRE 挂载 ATTR(key='NET')
 """
 
 from __future__ import annotations
@@ -30,7 +29,7 @@ class ParseWarning:
 
 @dataclass
 class ComponentSummary:
-    """从原理图解析出的真实器件及挂载属性摘要。"""
+    """从原理图解析出的真实器件及几何与属性摘要。"""
 
     id: str
     designator: str = ""
@@ -39,6 +38,12 @@ class ComponentSummary:
     lcsc_id: str = ""
     part_class: str = ""
     datasheet: str = ""
+    x: float = 0.0
+    y: float = 0.0
+    rotation: float = 0.0
+    is_mirror: bool = False
+    symbol_uuid: str = ""
+    part_id: str = ""
     attributes: dict[str, Any] = field(default_factory=dict)
     raw: dict[str, Any] = field(default_factory=dict)
 
@@ -58,6 +63,10 @@ class ParsedLogDocument:
     net_labels: list[str] = field(default_factory=list)
     ports: list[str] = field(default_factory=list)
     wire_count: int = 0
+    embedded_symbols: dict[str, Any] = field(default_factory=dict)
+    wire_segments: list[dict[str, Any]] = field(default_factory=list)
+    floating_net_labels: list[dict[str, Any]] = field(default_factory=list)
+    net_flag_nodes: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[ParseWarning] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -134,6 +143,16 @@ def _unique_preserve_order(items: list[str]) -> list[str]:
     return result
 
 
+def _to_float(val: Any, default: float = 0.0) -> float:
+    """安全将坐标/角度转换为浮点数。"""
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return float(val)
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return default
+
+
 def _merge_subdoc_records(
     rows: list[tuple[dict[str, Any], Any]],
 ) -> tuple[bool, dict[tuple[str, str], tuple[int, dict[str, Any], Any]]]:
@@ -153,6 +172,77 @@ def _merge_subdoc_records(
         if prev is None or ticket >= prev[0]:
             latest_state[state_key] = (ticket, outer, inner)
     return deleted, latest_state
+
+
+def _extract_attr_map(records_by_type: dict[str, list[tuple[str, dict[str, Any]]]]) -> dict[str, dict[str, Any]]:
+    """按 parentId 聚合子文档内的 ATTR 键值对。"""
+    attr_map: dict[str, dict[str, Any]] = {}
+    for _, payload in records_by_type.get("ATTR", []):
+        parent_id = payload.get("parentId") or payload.get("componentId") or payload.get("belongTo")
+        key = payload.get("key") or payload.get("name")
+        if parent_id and key:
+            attr_map.setdefault(str(parent_id), {})[str(key)] = payload.get("value", payload.get("val", ""))
+    return attr_map
+
+
+def _parse_embedded_symbol(rows: list[tuple[dict[str, Any], Any]]) -> tuple[str, dict[str, Any]] | None:
+    """从内嵌 SYMBOL 子文档提取 UUID、文档子类型与全部引脚几何信息。"""
+    deleted, latest_state = _merge_subdoc_records(rows)
+    if deleted:
+        return None
+
+    records_by_type: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+    for (rec_type, norm_id), (_, _, inner) in latest_state.items():
+        if inner == "" or not isinstance(inner, dict):
+            continue
+        records_by_type.setdefault(rec_type, []).append((norm_id, inner))
+
+    head_data = records_by_type.get("DOCHEAD", [("", {})])[0][1]
+    if head_data.get("docType") != "SYMBOL" or not head_data.get("uuid"):
+        return None
+
+    sym_uuid = str(head_data["uuid"])
+    meta_list = records_by_type.get("META", [])
+    meta_doc_type = meta_list[0][1].get("docType") if meta_list else None
+    attr_map = _extract_attr_map(records_by_type)
+
+    pins: list[dict[str, Any]] = []
+    part_ids: set[str] = set()
+    for idx, (pin_id, pin_data) in enumerate(records_by_type.get("PIN", []), start=1):
+        p_attrs = attr_map.get(pin_id, {})
+        pin_num = str(p_attrs.get("Pin Number") or p_attrs.get("Pin Name") or idx).strip()
+        pin_name = str(p_attrs.get("Pin Name") or pin_num).strip()
+        pin_type = str(p_attrs.get("Pin Type") or "Undefined").strip()
+        part_id = str(pin_data.get("partId") or "")
+        if part_id:
+            part_ids.add(part_id)
+
+        # 兼容 x/y 与 dotX/dotY 两种坐标键名；Power(18)/Port(19) 符号以原点为连接点
+        if meta_doc_type in (18, 19):
+            px, py = 0.0, 0.0
+        else:
+            raw_x = pin_data.get("x") if "x" in pin_data else pin_data.get("dotX")
+            raw_y = pin_data.get("y") if "y" in pin_data else pin_data.get("dotY")
+            px, py = _to_float(raw_x), _to_float(raw_y)
+
+        pins.append(
+            {
+                "id": pin_id,
+                "num": pin_num,
+                "name": pin_name,
+                "pin_type": pin_type,
+                "x": px,
+                "y": py,
+                "part_id": part_id,
+            }
+        )
+
+    return sym_uuid, {
+        "uuid": sym_uuid,
+        "meta_doc_type": meta_doc_type,
+        "multipart": len(part_ids) > 1,
+        "pins": pins,
+    }
 
 
 def parse_log_document(path: str | Path) -> ParsedLogDocument:
@@ -223,6 +313,12 @@ def parse_log_document(path: str | Path) -> ParsedLogDocument:
         return doc
 
     doc.embedded_doc_count = max(0, len(sub_docs) - 1)
+    for sub_rows in sub_docs[:-1]:
+        sym_entry = _parse_embedded_symbol(sub_rows)
+        if sym_entry:
+            sym_uuid, sym_info = sym_entry
+            doc.embedded_symbols[sym_uuid] = sym_info
+
     # 最后一个子文档为该容器的主文档（如 SCH_PAGE / PCB / PANEL）
     main_deleted, latest_state = _merge_subdoc_records(sub_docs[-1])
     if main_deleted:
@@ -246,13 +342,7 @@ def parse_log_document(path: str | Path) -> ParsedLogDocument:
     for _, meta_data in records_by_type.get("META", []):
         doc.title = str(meta_data.get("title", doc.title))
 
-    attr_map: dict[str, dict[str, Any]] = {}
-    for _, payload in records_by_type.get("ATTR", []):
-        parent_id = payload.get("parentId") or payload.get("componentId") or payload.get("belongTo")
-        key = payload.get("key") or payload.get("name")
-        if parent_id and key:
-            attr_map.setdefault(str(parent_id), {})[str(key)] = payload.get("value", payload.get("val", ""))
-
+    attr_map = _extract_attr_map(records_by_type)
     raw_comps = records_by_type.get("COMPONENT", [])
     doc.raw_component_count = len(raw_comps)
 
@@ -264,6 +354,13 @@ def parse_log_document(path: str | Path) -> ParsedLogDocument:
             merged_attrs.update(inline_attrs)
         merged_attrs.update(attr_map.get(comp_id, {}))
 
+        cx = _to_float(comp_data.get("x"))
+        cy = _to_float(comp_data.get("y"))
+        rot = _to_float(comp_data.get("rotation"))
+        is_mirror = bool(comp_data.get("isMirror", False))
+        sym_uuid = str(merged_attrs.get("Symbol") or "")
+        part_id = str(comp_data.get("partId") or "")
+
         designator = str(comp_data.get("designator") or merged_attrs.get("Designator") or "").strip()
         device_name = _parse_device_name_json(merged_attrs.get("DeviceName"))
 
@@ -273,7 +370,9 @@ def parse_log_document(path: str | Path) -> ParsedLogDocument:
         # 电源/全局端口符号（无位号，挂载 Global Net Name）
         global_net = merged_attrs.get("Global Net Name")
         if not designator and global_net:
-            global_net_ports.append(str(global_net))
+            net_str = str(global_net).strip()
+            global_net_ports.append(net_str)
+            doc.net_flag_nodes.append({"id": comp_id, "net": net_str, "x": cx, "y": cy})
             continue
 
         raw_name = comp_data.get("name") or merged_attrs.get("Name") or merged_attrs.get("Device")
@@ -309,6 +408,12 @@ def parse_log_document(path: str | Path) -> ParsedLogDocument:
                 lcsc_id=lcsc_id,
                 part_class=part_class,
                 datasheet=datasheet,
+                x=cx,
+                y=cy,
+                rotation=rot,
+                is_mirror=is_mirror,
+                symbol_uuid=sym_uuid,
+                part_id=part_id,
                 attributes=merged_attrs,
                 raw=comp_data,
             )
@@ -317,12 +422,43 @@ def parse_log_document(path: str | Path) -> ParsedLogDocument:
     wires = records_by_type.get("WIRE", [])
     doc.wire_count = len(wires)
 
+    wire_net_by_id: dict[str, str] = {}
     wire_net_names: list[str] = []
     for wire_id, _ in wires:
         wire_attrs = attr_map.get(wire_id, {})
-        net_name = wire_attrs.get("NET")
+        net_name = str(wire_attrs.get("NET") or "").strip()
         if net_name:
-            wire_net_names.append(str(net_name))
+            wire_net_by_id[wire_id] = net_name
+            wire_net_names.append(net_name)
+
+    valid_wire_ids = {wire_id for wire_id, _ in wires}
+    for _, line_data in records_by_type.get("LINE", []):
+        group_id = str(line_data.get("lineGroup") or "")
+        if group_id in valid_wire_ids:
+            doc.wire_segments.append(
+                {
+                    "wire_id": group_id,
+                    "net": wire_net_by_id.get(group_id, ""),
+                    "start_x": _to_float(line_data.get("startX")),
+                    "start_y": _to_float(line_data.get("startY")),
+                    "end_x": _to_float(line_data.get("endX")),
+                    "end_y": _to_float(line_data.get("endY")),
+                }
+            )
+
+    for _, payload in records_by_type.get("ATTR", []):
+        if payload.get("key") == "_NETLABEL_" and payload.get("value"):
+            val = str(payload["value"]).strip()
+            if val:
+                wire_net_names.append(val)
+                doc.floating_net_labels.append(
+                    {
+                        "value": val,
+                        "x": _to_float(payload.get("x")),
+                        "y": _to_float(payload.get("y")),
+                    }
+                )
+
     for _, data in records_by_type.get("NETLABEL", []):
         net_val = data.get("net") or data.get("name") or data.get("text")
         if net_val:

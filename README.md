@@ -37,11 +37,13 @@ pinbridge-eda/
 │       ├── __init__.py
 │       ├── cli_probe.py       # 本机 lceda-pro CLI 环境与 API 探测
 │       ├── eda_bridge.py      # lceda-pro 会话、网表、DRC 与高亮桥接
-│       └── eprj3_parser.py    # .eprj3 V3 最终一致性日志解析器
+│       ├── eprj3_parser.py    # .eprj3 多文档容器最终一致性解析器
+│       └── topology_engine.py # 确定性网表拓扑恢复与假连接体检引擎
 ├── tests/
 │   ├── fixtures/              # 干净的合成 .eprj3 测试工程样例
 │   ├── test_eda_bridge.py     # CLI 会话桥接单元测试
-│   └── test_eprj3_parser.py   # 正常与异常场景单元测试
+│   ├── test_eprj3_parser.py   # 正常与异常场景单元测试
+│   └── test_topology_engine.py # 网表拓扑、MCU 识别与假连接单元测试
 ├── .gitignore
 ├── pyproject.toml
 └── README.md
@@ -71,7 +73,7 @@ python -m unittest discover -s tests -v
 - [x] 报名立项申报材料（[proposal.md](docs/proposal.md)）与《目标验收表》（[acceptance_matrix.md](docs/acceptance_matrix.md)）
 - [x] `lceda-pro` CLI 环境探测器（`cli_probe.py`）与实时会话桥接层（`eda_bridge.py`）
 - [x] `JLCEDA Pro 4.1.78` 真实会话 `invoke --ext-uuid eda` 实测验证（[cli_verification.json](docs/cli_verification.json)）
-- [x] `.eprj3` 最终一致性日志解析器与全部 7 项单元测试
-- [ ] 实时会话 `SCH_Netlist` 拓扑提取与引脚代码生成引擎
+- [x] `.eprj3` 最终一致性日志解析器与确定性网表拓扑/假连接体检引擎（10 项单元测试全绿，已在官方四层板 `rev3-4layer` 实测还原 `CH32V203C8T6` 全引脚拓扑与 0 误报）
+- [ ] 引脚头文件 `board_pins.h` 与 Bring-up 自检代码生成 + 零幻觉校验门禁
 - [ ] 编辑器实时高亮定位与改版 Diff 补丁生成器
-- [ ] 四大国产模型实测对比报告与演示视频
+- [ ] 多厂商全球大模型（≥ 6 家，冲刺 10 家）实测对比报告与演示视频
