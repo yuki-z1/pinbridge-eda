@@ -136,9 +136,9 @@ python benchmarks/run_benchmark.py --dry-run
 
 - [x] 项目骨架、项目立项方案（[proposal.md](docs/proposal.md)）、架构说明（[architecture.md](docs/architecture.md)）与《目标验收表》（[acceptance_matrix.md](docs/acceptance_matrix.md)）
 - [x] `lceda-pro` CLI 环境探测器（`cli_probe.py`）与实时会话桥接层（`eda_bridge.py`）
-- [x] `JLCEDA Pro 4.1.78` 真实会话 `invoke --ext-uuid eda`、在线网表（Protel2 903 chars）、`SCH_Drc.check` 与 `doCrossProbeSelect` / `doSelectPrimitives` 画布高亮实测存证（[cli_verification.json](docs/cli_verification.json)）
+- [x] `JLCEDA Pro 4.1.123` 真实会话 `invoke --ext-uuid eda`、官方四层板在联网表（`407,558` chars / `336` 在线图元）、`SCH_Drc.check` 与 `doCrossProbeSelect` / `doSelectPrimitives` 画布高亮实测存证（[cli_verification.json](docs/cli_verification.json)）
 - [x] `.eprj3` 最终一致性日志解析器与确定性网表拓扑/假连接体检引擎（已在官方四层板 `rev3-4layer` 实测还原 `CH32V203C8T6` 294 器件全引脚拓扑与 0 误报）
 - [x] 引脚头文件 `board_pins.h`、Bring-up 自检代码生成、人话 DRC 与零幻觉校验门禁（官方四层板信号引脚覆盖率 `100%` 且通过 `sdcc 4.5.0` 编译检查）
 - [x] 改版语义 Diff 引擎（`diff_engine.py`）、统一总入口 CLI（`cli.py`）与完善版 `Agent Skill`
 - [x] 3 套公开可复现 `.eprj3` 样例（[examples/](examples/README.md)）、嘉立创 BOM SMT 友好度报告与旗舰/平价模型分层跑分脚本（[benchmarks/](benchmarks/README.md)）
-- [ ] 多厂商真实 API 跑分数据归档、最新稳定版客户端上线复测与项目演示视频录制（[video_plan.md](docs/video_plan.md)）
+- [ ] 多厂商真实 API 跑分数据归档与项目演示视频录制（[video_plan.md](docs/video_plan.md)）

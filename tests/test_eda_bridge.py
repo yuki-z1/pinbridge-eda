@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from pinbridge_eda.eda_bridge import (
     LcedaBridgeError,
+    ensure_schematic_open,
     get_editor_environment,
     highlight_targets,
     invoke,
@@ -22,7 +23,7 @@ class TestEdaBridge(unittest.TestCase):
     def test_list_sessions_and_get_env(self, mock_run, _mock_find) -> None:
         mock_run.side_effect = [
             {"ok": True, "json": {"ok": True, "value": [{"sessionId": "s1", "status": "alive"}]}},
-            {"ok": True, "json": {"ok": True, "value": {"isClient": True, "version": "4.1.78"}}},
+            {"ok": True, "json": {"ok": True, "value": {"isClient": True, "version": "4.1.123"}}},
         ]
         sessions = list_sessions()
         self.assertEqual(len(sessions), 1)
@@ -30,7 +31,7 @@ class TestEdaBridge(unittest.TestCase):
 
         env = get_editor_environment("s1")
         self.assertTrue(env["isClient"])
-        self.assertEqual(env["version"], "4.1.78")
+        self.assertEqual(env["version"], "4.1.123")
 
         invoke_args = mock_run.call_args_list[1][0][1]
         self.assertIn("--ext-uuid", invoke_args)
@@ -57,6 +58,20 @@ class TestEdaBridge(unittest.TestCase):
         mock_run.return_value = {"ok": False, "json": {"ok": False, "error": "SESSION_NOT_FOUND"}}
         with self.assertRaises(LcedaBridgeError):
             invoke("bad-id", "return 1;")
+
+
+    @patch("pinbridge_eda.eda_bridge.time.sleep", return_value=None)
+    @patch("pinbridge_eda.eda_bridge.find_lceda_cli", return_value=Path("C:/mock/lceda-pro.exe"))
+    @patch("pinbridge_eda.eda_bridge.run_cli_command")
+    def test_ensure_schematic_open_polls_until_ready(self, mock_run, _mock_find, _mock_sleep) -> None:
+        mock_run.side_effect = [
+            {"ok": True, "json": {"ok": True, "value": {"readyState": "notLoaded", "alreadyOpen": False, "opened": False, "pageCount": 0}}},
+            {"ok": True, "json": {"ok": True, "value": {"readyState": "ready", "alreadyOpen": False, "opened": True, "docReady": True, "pageName": "P1", "pageCount": 1}}},
+        ]
+        res = ensure_schematic_open("s1", wait_timeout_sec=5.0)
+        self.assertTrue(res["opened"])
+        self.assertTrue(res["docReady"])
+        self.assertEqual(mock_run.call_count, 2)
 
 
 if __name__ == "__main__":

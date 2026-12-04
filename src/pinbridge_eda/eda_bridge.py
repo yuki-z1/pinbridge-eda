@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -93,45 +94,53 @@ def invoke(
     return _unwrap_response(resp, "invoke")
 
 
-def ensure_schematic_open(session_id: str) -> dict[str, Any]:
-    """确保已激活至少一张原理图图页，仅在尚未加载出图页时短暂等待工程就绪。"""
-    js_code = """
-const out = { projectReady: null, alreadyOpen: false, opened: false, pageUuid: null, pageName: null, pageCount: 0 };
-let current = null;
+def ensure_schematic_open(session_id: str, wait_timeout_sec: float = 25.0) -> dict[str, Any]:
+    """确保已激活至少一张原理图图页，以轻量 Python 轮询兼容 4.1.79+ 异步工程树建树窗口。"""
+    probe_js = """
+const out = { readyState: null, alreadyOpen: false, opened: false, docReady: null, pageUuid: null, pageName: null, pageCount: 0 };
 try {
-  current = await eda.dmt_Schematic.getCurrentSchematicPageInfo();
+  if (eda.dmt_Project && typeof eda.dmt_Project.getReadyState === 'function') {
+    out.readyState = await eda.dmt_Project.getReadyState();
+  }
 } catch (e) {}
-if (current && current.uuid) {
-  out.alreadyOpen = true;
-  out.pageUuid = current.uuid;
-  out.pageName = current.name || null;
-}
+try {
+  const cur = await eda.dmt_Schematic.getCurrentSchematicPageInfo();
+  if (cur && cur.uuid) {
+    out.alreadyOpen = true;
+    out.pageUuid = cur.uuid;
+    out.pageName = cur.name || null;
+  }
+} catch (e) {}
 let pages = [];
 try {
   pages = (await eda.dmt_Schematic.getAllSchematicPagesInfo()) || [];
 } catch (e) {}
-if (!out.alreadyOpen && (!Array.isArray(pages) || pages.length === 0)) {
-  try {
-    if (eda.dmt_Project && typeof eda.dmt_Project.waitForReady === 'function') {
-      out.projectReady = Boolean(await eda.dmt_Project.waitForReady(5000));
-    }
-  } catch (e) {}
-  try {
-    pages = (await eda.dmt_Schematic.getAllSchematicPagesInfo()) || [];
-  } catch (e) {}
-}
 out.pageCount = Array.isArray(pages) ? pages.length : 0;
 if (!out.alreadyOpen && out.pageCount > 0 && pages[0] && pages[0].uuid) {
   const first = pages[0];
-  await eda.dmt_EditorControl.openDocument(first.uuid);
+  const tabId = await eda.dmt_EditorControl.openDocument(first.uuid);
+  if (tabId && eda.dmt_EditorControl && typeof eda.dmt_EditorControl.waitForDocumentReady === 'function') {
+    try {
+      out.docReady = Boolean(await eda.dmt_EditorControl.waitForDocumentReady(tabId, 15000));
+    } catch (e) {}
+  }
   out.opened = true;
   out.pageUuid = first.uuid;
   out.pageName = first.name || null;
 }
 return out;
 """.strip()
-    result = invoke(session_id, js_code, timeout_ms=45000)
-    return result if isinstance(result, dict) else {}
+
+    deadline = time.monotonic() + max(1.0, wait_timeout_sec)
+    last_res: dict[str, Any] = {}
+    while True:
+        raw = invoke(session_id, probe_js, timeout_ms=30000)
+        last_res = raw if isinstance(raw, dict) else {}
+        if last_res.get("alreadyOpen") or last_res.get("opened"):
+            return last_res
+        if time.monotonic() >= deadline:
+            return last_res
+        time.sleep(0.8)
 
 
 def get_editor_environment(session_id: str) -> dict[str, Any]:
@@ -206,8 +215,22 @@ const res = { crossProbed: false, selected: false, selectedIds: [], selectedCoun
 if ((a.components && a.components.length) || (a.pins && a.pins.length) || (a.nets && a.nets.length)) {
   res.crossProbed = Boolean(eda.sch_SelectControl.doCrossProbeSelect(a.components, a.pins, a.nets, true, true));
 }
-if (a.primitiveIds && a.primitiveIds.length) {
-  res.selected = Boolean(await eda.sch_SelectControl.doSelectPrimitives(a.primitiveIds));
+let targetIds = Array.isArray(a.primitiveIds) ? [...a.primitiveIds] : [];
+if (targetIds.length === 0 && Array.isArray(a.components) && a.components.length > 0) {
+  try {
+    const want = new Set(a.components.map(x => String(x).trim()));
+    const allComps = (await eda.sch_PrimitiveComponent.getAll(undefined, true)) || [];
+    for (const c of allComps) {
+      const des = c.getState_Designator ? String(c.getState_Designator() || '').trim() : '';
+      const pid = c.getState_PrimitiveId ? c.getState_PrimitiveId() : null;
+      if (des && want.has(des) && pid) {
+        targetIds.push(pid);
+      }
+    }
+  } catch (e) {}
+}
+if (targetIds.length > 0) {
+  res.selected = Boolean(await eda.sch_SelectControl.doSelectPrimitives(targetIds));
 }
 try {
   const ids = await eda.sch_SelectControl.getSelectedPrimitives_PrimitiveId();

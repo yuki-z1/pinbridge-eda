@@ -1,18 +1,17 @@
 {
   "note": "本文件为在嘉立创EDA专业版桌面客户端真机实测的脱敏运行存证，已隐藏本地通信端点标识与任何本地路径信息。",
   "probe_ok": true,
-  "version_header": "JLCEDA Pro 4.1.78.34f5b8d9",
+  "version_header": "JLCEDA Pro 4.1.123.e61f456f",
+  "mode": "HALF_OFFLINE",
   "doctor": {
     "ok": true,
     "value": {
       "endpoint": "JLCEDAPro<redacted>",
       "connected": true,
-      "bridgeVersion": "4.1.78.34f5b8d9",
+      "bridgeVersion": "4.1.123.e61f456f",
       "versionMatch": true,
       "resultChannel": true
-    },
-    "logs": [],
-    "durationMs": 59
+    }
   },
   "sch_netlist_api": {
     "ok": true,
@@ -24,66 +23,55 @@
         {
           "name": "getNetlist",
           "comment": "获取网表",
-          "visibility": "public"
+          "visibility": "public",
+          "hasRemarks": true
         },
         {
           "name": "setNetlist",
           "comment": "更新网表",
-          "visibility": "beta"
+          "visibility": "beta",
+          "hasRemarks": true
         }
       ],
       "callPath": "sch_Netlist"
     },
     "logs": [],
-    "durationMs": 195
+    "durationMs": 309
   },
   "live_invoke_ok": true,
-  "active_session_count": 1,
-  "session_status": "alive",
   "editor_environment": {
     "isClient": true,
     "isHalfOfflineMode": true,
-    "version": "4.1.78",
-    "projectDirsCount": 0
+    "version": "4.1.123",
+    "projectDirsCount": 2
   },
-  "live_schematic_verification": {
+  "live_rev3_4layer_verification": {
     "ok": true,
-    "mode": "sandbox_eprj3_live_verification",
-    "editor_version": "4.1.78",
+    "editor_version": "4.1.123",
+    "mode": "rev3_4layer_live_verification",
     "schematic_page": {
       "opened": true,
+      "readyState": "ready",
+      "docReady": true,
       "pageName": "P1",
       "pageCount": 1
     },
-    "layer1_local_primitives": {
-      "online_component_count": 3,
-      "has_netlist": true,
-      "netlist_chars": 20,
-      "drc_result_type": "list",
-      "drc_violation_count": 6,
-      "errors": [],
-      "highlight_crossprobe": {
-        "requested_nets": [
-          "IMU_CS"
-        ],
-        "crossProbed": true
-      },
-      "highlight_primitive": {
-        "selected": true
-      }
-    },
-    "layer2_library_component": {
-      "attempted": true,
-      "ok": true,
-      "placed_component": "R1",
-      "component_count": 4,
-      "has_netlist": true,
-      "netlist_chars": 903,
-      "drc_violation_count": 7,
-      "highlight_comp": {
-        "crossProbed": true
-      },
-      "errors": []
+    "online_component_count": 336,
+    "has_netlist": true,
+    "netlist_chars": 407558,
+    "drc_result_type": "list",
+    "drc_violation_count": 2,
+    "errors": [],
+    "highlight_crossprobe_and_select": {
+      "requested_components": [
+        "U1",
+        "U5"
+      ],
+      "requested_nets": [
+        "IMU_CS"
+      ],
+      "crossProbed": true,
+      "selected": true
     }
   }
 }

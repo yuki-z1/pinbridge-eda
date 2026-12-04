@@ -10,7 +10,7 @@
 - **项目名称**：`PinBridge-EDA`
 - **开源仓库地址**：<https://github.com/yuki-z1/pinbridge-eda>
 - **一句话简介**：面向嘉立创EDA `.eprj3` 工程的「硬件验收体检 + 软硬件零幻觉引脚桥梁」AI Agent——与 AI 画板工具互补，专治“画完不敢用、手抄易出错、改版脱节”，打通真实网表提取、固件生成验证与编辑器实时高亮定位闭环。
-- **当前实测与工程进展**：已完成核心架构与统一 CLI（`pinbridge probe / analyze / generate / diff / highlight / bench`）开发，在 `JLCEDA Pro 4.1.78` 跑通 `lceda-pro doctor`、`invoke --ext-uuid eda`、在线 Protel2 网表导出、`SCH_Drc.check` 与 `SCH_SelectControl` 原理图画布高亮（脱敏日志见 [cli_verification.json](cli_verification.json)）；并在官方四层板 `rev3-4layer` 上实测还原 `CH32V203C8T6` 294 器件全引脚拓扑、100% 信号覆盖校验及本机 `sdcc` 编译通过（20 项单元测试全部通过）。
+- **当前实测与工程进展**：已完成核心架构与统一 CLI（`pinbridge probe / analyze / generate / diff / highlight / bench`）开发，在最新稳定版 `JLCEDA Pro 4.1.123` 跑通 `lceda-pro doctor`、`invoke --ext-uuid eda`、四层板在线 Protel2 网表导出（`407,558` chars / `336` 在线图元）、`SCH_Drc.check` 与 `SCH_SelectControl` 原理图画布高亮选中（脱敏日志见 [cli_verification.json](cli_verification.json)）；并在官方四层板 `rev3-4layer` 上实测还原 `CH32V203C8T6` 294 器件全引脚拓扑、100% 信号覆盖校验及本机 `sdcc` 编译通过（25 项单元测试全部通过）。
 
 ---
 
