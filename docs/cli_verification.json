@@ -4,7 +4,7 @@
   "doctor": {
     "ok": true,
     "value": {
-      "endpoint": "JLCEDAPro6364a4ad",
+      "endpoint": "JLCEDAPro<redacted>",
       "connected": true,
       "bridgeVersion": "4.1.78.34f5b8d9",
       "versionMatch": true,

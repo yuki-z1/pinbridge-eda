@@ -1,6 +1,6 @@
-# 官网“报名立项”申报文案（可直接复制使用）
+# PinBridge-EDA 项目立项方案与技术规划
 
-> 说明：以下内容严格对照嘉立创EDA「AI驱动硬件开发 工具生态热身赛」官方立项审核标准编写，覆盖用户任务、CLI/API 与 `.eprj3` 接入方式、核心量化目标、正常与异常验收样例及多模型实测计划。
+> 说明：以下内容为 PinBridge-EDA 参与嘉立创EDA「AI驱动硬件开发 工具生态热身赛」（AI Agent 赛道）的项目立项方案与技术实现规划，覆盖用户痛点、CLI/API 与 `.eprj3` 实质接入方式、量化验收标准、测试样例及多厂商全球大模型实测矩阵。
 
 ---
 
@@ -10,7 +10,7 @@
 - **项目名称**：`PinBridge-EDA`
 - **开源仓库地址**：<https://github.com/yuki-z1/pinbridge-eda>
 - **一句话简介**：面向嘉立创EDA `.eprj3` 工程的「原理图 → 嵌入式引脚定义、板级自检代码与改版同步」AI Agent，打通真实网表提取、固件生成验证与编辑器实时高亮定位闭环。
-- **前置环境实测状态**：已在本地 `JLCEDA Pro 4.1.78` 桌面客户端跑通 `lceda-pro doctor` 与真实编辑器会话 `invoke --ext-uuid eda` 权限调用（脱敏验证日志见仓库内 `docs/cli_verification.json`）。
+- **当前实测与工程进展**：已完成核心架构与统一 CLI（`pinbridge probe / analyze / generate / diff / highlight / bench`）开发，在 `JLCEDA Pro 4.1.78` 跑通 `lceda-pro doctor`、`invoke --ext-uuid eda`、在线 Protel2 网表导出、`SCH_Drc.check` 与 `SCH_SelectControl` 原理图画布高亮（脱敏日志见 [cli_verification.json](cli_verification.json)）；并在官方四层板 `rev3-4layer` 上实测还原 `CH32V203C8T6` 294 器件全引脚拓扑、100% 信号覆盖校验及本机 `sdcc` 编译通过（20 项单元测试全部通过）。
 
 ---
 
@@ -54,7 +54,7 @@
 | **G2** | **CLI 真实网表提取、假连接体检与人话 DRC** | 通过 `lceda-pro` 成功拉取 `SCH_Netlist` 与 `SCH_Drc` 结果，构建 `MCU引脚 ↔ 网络 ↔ 外设器件` 拓扑图，自动检出重复引脚、悬空网络、网络标签大小写/近似拼写假连接（如 `VCC_3V3` vs `Vcc_3V3`）与缺失位号/封装异常，并将 DRC 报错翻译为可定位的修复建议。 |
 | **G3** | **零幻觉引脚定义与 Bring-up 代码生成** | 基于真实网表拓扑生成 `board_pins.h` 引脚宏定义与板级最小自检代码（LED/按键/UART/I2C），并通过确定性一致性校验器断言：生成代码中的每个引脚名、外设极性 100% 源自网表。 |
 | **G4** | **改版语义 Diff 与编辑器高亮联动** | 对比两版 `.eprj3` 工程过滤坐标/ticket 噪音，输出引脚与外设变更清单及固件 Diff 补丁，并调用 `SCH_SelectControl` / `PCB_SelectControl` 在编辑器中实时高亮变更或异常器件。 |
-| **G5** | **多厂商模型统一实测与 Skill 交付** | 在相同测试集上完成 **通义千问 3.8 Max、Kimi K2.6、DeepSeek、GLM** 四家模型实测对比，提供独立 CLI 与标准 `Agent Skill` 双形态交付，附完整可复现运行日志。 |
+| **G5** | **多厂商全球大模型实测与 Skill 交付** | 在同一套测试用例上横向实测 **10 家全球主流大模型厂商（确保 ≥ 6 家全量通过）**，提供统一 `pinbridge` CLI 与标准 `Agent Skill` 双形态交付，附完整可复现运行日志、对比报告与演示视频。 |
 
 ---
 
@@ -72,11 +72,17 @@
 
 ---
 
-## 6. 多厂商大模型接入与实测计划
+## 6. 多厂商全球大模型接入与实测矩阵
 
-- **接入方式**：通过标准 OpenAI 兼容协议接入云端推理 API，并封装为支持宿主模型的标准 `Agent Skill`。
-- **实测厂商矩阵**：使用完全相同的 3 套测试工程与统一评估脚本，横向实测以下 4 家主流大模型并保留完整输入/输出日志与耗时/准确率统计：
-  1. 通义千问（`qwen3.8-max` 系列）
-  2. Kimi（`k2.6` 系列）
-  3. DeepSeek
-  4. GLM（智谱）
+- **接入方式**：通过零第三方依赖的标准 OpenAI 兼容客户端（`src/pinbridge_eda/llm_client.py`）接入多厂商推理 API，支持低 Token 拓扑压缩与零幻觉校验门禁自动纠错闭环，并封装为标准 `Agent Skill`（`skills/pinbridge-eda/SKILL.md`）。
+- **实测厂商矩阵（10 家全球模型，确保 ≥ 6 家全量通过）**：使用完全相同的 3 套测试工程与统一评估脚本，横向实测以下 10 家全球主流大模型厂商并保留首轮通过率、自修复后通过率、耗时与 Token 消耗日志：
+  1. **Google**（Gemini 系列）
+  2. **Anthropic**（Claude 系列）
+  3. **阿里云**（通义千问 / Qwen 系列）
+  4. **月之暗面**（Kimi 系列）
+  5. **DeepSeek**（深度求索）
+  6. **智谱 AI**（GLM 系列）
+  7. **字节跳动**（豆包 / Doubao 系列）
+  8. **阶跃星辰**（StepFun 系列）
+  9. **腾讯**（混元 / Hunyuan 系列）
+  10. **小米**（MiMo 系列）

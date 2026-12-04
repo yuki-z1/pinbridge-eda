@@ -1,6 +1,6 @@
 """嘉立创EDA专业版 .eprj3 文件夹工程与 V3/V4 最终一致性日志文档解析器。
 
-格式依据本地官方文档及官方参考仓库 easyeda/easyeda-eprj3-skill/docs/format-reference.md：
+格式依据嘉立创EDA专业版官方文档及 .eprj3 公开容器格式规范：
 - 一个 .esch2 / .epcb2 / .epan2 容器由多个 DOCHEAD 子文档拼接组成，最后一个为主文档（SCH_PAGE / PCB / PANEL）
 - 前置内嵌 SYMBOL 子文档保留每个器件的引脚定义（编号、名称、电气类型、局部坐标、partId）
 - 每行格式：{"type","id","ticket"}||{...}|，切分只按第一个 '||' 进行

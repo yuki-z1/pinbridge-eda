@@ -344,7 +344,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_bench.add_argument("--provider", default="aliyun_qwen", help="预置厂商 ID（默认 aliyun_qwen）")
     p_bench.add_argument("--model", help="覆盖默认模型名")
     p_bench.add_argument("--base-url", help="覆盖 API Base URL")
-    p_bench.add_argument("--proxy", help="可选 HTTP/HTTPS 代理，如 http://127.0.0.1:7897")
+    p_bench.add_argument("--proxy", help="可选 HTTP/HTTPS 代理，如 http://127.0.0.1:8080")
     p_bench.add_argument("--max-retries", type=int, default=1, help="门禁失败后的最大自修复重试次数")
     p_bench.add_argument("--list-providers", action="store_true", help="列出预置的 10 家厂商端点模板")
     p_bench.add_argument("--dry-run", action="store_true", help="仅构造低 Token 拓扑 Prompt，不发起真实网络请求")

@@ -26,7 +26,7 @@
 pinbridge-eda/
 ├── docs/
 │   ├── cli_verification.json  # 脱敏 CLI、在线网表/DRC 与画布高亮实测存证
-│   ├── proposal.md            # 官网报名立项申报完整文案
+│   ├── proposal.md            # 项目立项方案与技术规划
 │   ├── acceptance_matrix.md   # 目标验收表（G1-G5）
 │   └── architecture.md        # 系统分层架构说明
 ├── skills/
@@ -96,10 +96,10 @@ python -m pinbridge_eda bench <project_dir> --dry-run
 
 ## 当前阶段进度
 
-- [x] 项目骨架、报名立项申报材料（[proposal.md](docs/proposal.md)）与《目标验收表》（[acceptance_matrix.md](docs/acceptance_matrix.md)）
+- [x] 项目骨架、项目立项方案（[proposal.md](docs/proposal.md)）与《目标验收表》（[acceptance_matrix.md](docs/acceptance_matrix.md)）
 - [x] `lceda-pro` CLI 环境探测器（`cli_probe.py`）与实时会话桥接层（`eda_bridge.py`）
 - [x] `JLCEDA Pro 4.1.78` 真实会话 `invoke --ext-uuid eda`、在线网表（Protel2 903 chars）、`SCH_Drc.check` 与 `doCrossProbeSelect` / `doSelectPrimitives` 画布高亮实测存证（[cli_verification.json](docs/cli_verification.json)）
 - [x] `.eprj3` 最终一致性日志解析器与确定性网表拓扑/假连接体检引擎（已在官方四层板 `rev3-4layer` 实测还原 `CH32V203C8T6` 294 器件全引脚拓扑与 0 误报）
 - [x] 引脚头文件 `board_pins.h`、Bring-up 自检代码生成、人话 DRC 与零幻觉校验门禁（官方四层板信号引脚覆盖率 `100%` 且通过 `sdcc 4.5.0` 编译检查）
 - [x] 改版语义 Diff 引擎（`diff_engine.py`）、统一总入口 CLI（`cli.py`）与完善版 `Agent Skill`（20 项单元测试全绿）
-- [ ] 阶段 5：公开测试样例集（`examples/`）、10 家全球大模型横向实测跑分报告（`benchmarks/`）与演示视频
+- [ ] 公开测试样例集（`examples/`）、多厂商大模型横向实测报告（`benchmarks/`）与项目演示视频

@@ -72,7 +72,7 @@ PROVIDER_PRESETS: dict[str, dict[str, str]] = {
     },
     "anthropic_claude": {
         "vendor": "Anthropic（Claude）",
-        "base_url": "host-agent://antigravity-or-compatible",
+        "base_url": "https://api.anthropic.com/v1",
         "env_key": "ANTHROPIC_API_KEY",
         "default_model": "claude-sonnet",
     },
