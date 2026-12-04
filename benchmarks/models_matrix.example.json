@@ -1,0 +1,123 @@
+{
+  "version": "1.0",
+  "note": "仅声明公开模型端点与环境变量名，严禁在配置文件中写入任何真实 API Key。",
+  "models": [
+    {
+      "id": "google_gemini_flagship",
+      "vendor": "Google（Gemini）",
+      "provider_id": "google_gemini",
+      "model": "gemini-2.5-pro",
+      "tier": "flagship",
+      "env_key": "GEMINI_API_KEY",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai"
+    },
+    {
+      "id": "anthropic_claude_flagship",
+      "vendor": "Anthropic（Claude）",
+      "provider_id": "anthropic_claude",
+      "model": "claude-sonnet-4-5",
+      "tier": "flagship",
+      "env_key": "ANTHROPIC_API_KEY",
+      "base_url": "https://api.anthropic.com/v1"
+    },
+    {
+      "id": "aliyun_qwen_flagship",
+      "vendor": "阿里云（通义千问）",
+      "provider_id": "aliyun_qwen",
+      "model": "qwen-max",
+      "tier": "flagship",
+      "env_key": "DASHSCOPE_API_KEY",
+      "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    },
+    {
+      "id": "aliyun_qwen_economy",
+      "vendor": "阿里云（通义千问轻量）",
+      "provider_id": "aliyun_qwen",
+      "model": "qwen-turbo",
+      "tier": "economy",
+      "env_key": "DASHSCOPE_API_KEY",
+      "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    },
+    {
+      "id": "moonshot_kimi_flagship",
+      "vendor": "月之暗面（Kimi）",
+      "provider_id": "moonshot_kimi",
+      "model": "kimi-k2-0905-preview",
+      "tier": "flagship",
+      "env_key": "MOONSHOT_API_KEY",
+      "base_url": "https://api.moonshot.cn/v1"
+    },
+    {
+      "id": "deepseek_economy",
+      "vendor": "DeepSeek（深度求索）",
+      "provider_id": "deepseek",
+      "model": "deepseek-chat",
+      "tier": "economy",
+      "env_key": "DEEPSEEK_API_KEY",
+      "base_url": "https://api.deepseek.com/v1"
+    },
+    {
+      "id": "zhipu_glm_flagship",
+      "vendor": "智谱AI（GLM）",
+      "provider_id": "zhipu_glm",
+      "model": "glm-4-plus",
+      "tier": "flagship",
+      "env_key": "ZHIPU_API_KEY",
+      "base_url": "https://open.bigmodel.cn/api/paas/v4"
+    },
+    {
+      "id": "zhipu_glm_economy",
+      "vendor": "智谱AI（GLM 轻量）",
+      "provider_id": "zhipu_glm",
+      "model": "glm-4-flash",
+      "tier": "economy",
+      "env_key": "ZHIPU_API_KEY",
+      "base_url": "https://open.bigmodel.cn/api/paas/v4"
+    },
+    {
+      "id": "bytedance_doubao_flagship",
+      "vendor": "字节跳动（豆包）",
+      "provider_id": "bytedance_doubao",
+      "model": "doubao-pro-32k",
+      "tier": "flagship",
+      "env_key": "ARK_API_KEY",
+      "base_url": "https://ark.cn-beijing.volces.com/api/v3"
+    },
+    {
+      "id": "stepfun_economy",
+      "vendor": "阶跃星辰（StepFun）",
+      "provider_id": "stepfun",
+      "model": "step-2-16k",
+      "tier": "economy",
+      "env_key": "STEPFUN_API_KEY",
+      "base_url": "https://api.stepfun.com/v1"
+    },
+    {
+      "id": "tencent_hunyuan_economy",
+      "vendor": "腾讯（混元）",
+      "provider_id": "tencent_hunyuan",
+      "model": "hunyuan-turbos-latest",
+      "tier": "economy",
+      "env_key": "HUNYUAN_API_KEY",
+      "base_url": "https://api.hunyuan.cloud.tencent.com/v1"
+    },
+    {
+      "id": "xiaomi_mimo_economy",
+      "vendor": "小米（MiMo）",
+      "provider_id": "xiaomi_mimo",
+      "model": "mimo-v2",
+      "tier": "economy",
+      "env_key": "XIAOMI_MIMO_API_KEY",
+      "base_url": "https://api.xiaomimimo.com/v1"
+    },
+    {
+      "id": "minimax_m4_flagship",
+      "vendor": "MiniMax（稀宇科技）",
+      "provider_id": "minimax",
+      "model": "MiniMax-M4",
+      "tier": "flagship",
+      "env_key": "MINIMAX_API_KEY",
+      "base_url": "https://api.minimaxi.com/v1"
+    }
+  ]
+}

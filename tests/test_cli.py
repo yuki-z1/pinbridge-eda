@@ -68,7 +68,10 @@ class TestUnifiedCli(unittest.TestCase):
             code, out, _ = _run_cli(["bench", "--list-providers", "--json"])
             self.assertEqual(code, 0)
             providers_data = json.loads(out)
-            self.assertEqual(len(providers_data["providers"]), 10)
+            self.assertEqual(len(providers_data["providers"]), 11)
+            provider_ids = {item["id"] for item in providers_data["providers"]}
+            self.assertIn("minimax", provider_ids)
+            self.assertTrue(all("tier" in item for item in providers_data["providers"]))
 
             code, out, _ = _run_cli(["bench", str(v2), "--dry-run", "--json"])
             self.assertEqual(code, 0)
@@ -76,6 +79,39 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertTrue(dry_data["dry_run"])
             self.assertGreater(dry_data["signal_pin_count"], 0)
             self.assertGreater(dry_data["prompt_chars"], 100)
+
+    @patch("pinbridge_eda.cli.make_openai_client")
+    def test_generate_with_provider_writes_llm_trace(self, mock_make_client) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        ex01 = repo_root / "examples" / "01_normal_stm32_board"
+
+        def _fake_client(_messages):
+            from pinbridge_eda.firmware_gen import render_board_pins_h
+            from pinbridge_eda.topology_engine import analyze_project
+
+            header = render_board_pins_h(analyze_project(ex01))
+            return {
+                "content": f"```c\n{header}\n```",
+                "model": "mock-deepseek",
+                "usage": {"total_tokens": 350},
+                "latency_ms": 18.0,
+            }
+
+        mock_make_client.return_value = _fake_client
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "gen_llm"
+            code, out, _ = _run_cli(
+                ["generate", str(ex01), "--out", str(out_dir), "--provider", "deepseek", "--json"]
+            )
+            self.assertEqual(code, 0, out)
+            payload = json.loads(out)
+            self.assertTrue(payload["ok"])
+            self.assertTrue(payload["llm"]["used"])
+            self.assertTrue(payload["llm"]["ok"])
+            self.assertTrue((out_dir / "llm_trace.json").is_file())
+            report_text = (out_dir / "report.md").read_text(encoding="utf-8")
+            self.assertIn("嘉立创 BOM / SMT 贴片友好度摘要", report_text)
 
     @patch("pinbridge_eda.cli.highlight_targets", return_value={"crossProbed": True, "selectedCount": 2, "zoomed": True})
     @patch("pinbridge_eda.cli.ensure_schematic_open", return_value={"alreadyOpen": True, "pageName": "P1"})

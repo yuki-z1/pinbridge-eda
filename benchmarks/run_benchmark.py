@@ -1,0 +1,395 @@
+"""PinBridge-EDA 多厂商全球大模型分层跑分与可追溯审计脚本。
+
+重点验证：
+1. 本地拓扑剪枝使原始 .esch2 体积压缩 80%+，极大降低推理 Token 消耗；
+2. 「旗舰模型 vs 平价/轻量国产模型」在同一套真实 .eprj3 工程上的首轮通过率、
+   零幻觉门禁自修复后通过率与本机 C 编译器（sdcc/gcc/clang）编译通过率；
+3. 自动落盘脱敏的 traces/<id>_trace.json，证明大模型推理 + 确定性裁判闭环的可追溯价值。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_SRC_DIR = _REPO_ROOT / "src"
+if str(_SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(_SRC_DIR))
+
+from pinbridge_eda.diff_engine import diff_projects  # noqa: E402
+from pinbridge_eda.firmware_gen import generate_firmware_bundle, render_bringup_test_c  # noqa: E402
+from pinbridge_eda.llm_client import (  # noqa: E402
+    build_compact_topology_prompt,
+    enhance_with_verification_loop,
+    make_openai_client,
+)
+from pinbridge_eda.topology_engine import analyze_project  # noqa: E402
+from pinbridge_eda.verifier import check_c_syntax  # noqa: E402
+
+
+def _measure_raw_esch_chars(project_dir: Path) -> int:
+    total = 0
+    for fpath in project_dir.rglob("*.esch2"):
+        total += len(fpath.read_text(encoding="utf-8", errors="replace"))
+    return total
+
+
+def _extract_total_tokens(rounds: list[dict[str, Any]]) -> int:
+    total = 0
+    for r in rounds:
+        usage = r.get("usage") or {}
+        if isinstance(usage, dict):
+            if "total_tokens" in usage:
+                total += int(usage.get("total_tokens") or 0)
+            else:
+                total += int(usage.get("input_tokens") or 0) + int(usage.get("output_tokens") or 0)
+    return total
+
+
+def run_offline_examples_baseline(examples_root: Path) -> dict[str, Any]:
+    """执行 3 套公开样例的离线确定性基线验收，并测算拓扑剪枝压缩率。"""
+    ex01 = examples_root / "01_normal_stm32_board"
+    ex02 = examples_root / "02_faulty_diagnostics_board"
+    ex03_v1 = examples_root / "03_revision_v1_v2" / "v1"
+    ex03_v2 = examples_root / "03_revision_v1_v2" / "v2"
+
+    results: dict[str, Any] = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        res01 = generate_firmware_bundle(ex01, tmp_path / "ex01")
+        raw01 = _measure_raw_esch_chars(ex01)
+        prompt01_chars = sum(len(m["content"]) for m in build_compact_topology_prompt(res01["analysis"]))
+        ratio01 = round((1.0 - prompt01_chars / raw01) * 100, 1) if raw01 else 0.0
+        results["01_normal_stm32_board"] = {
+            "ok": bool(res01["ok"]),
+            "parse_warnings": len(res01["analysis"].get("parse_warnings") or []),
+            "diagnostic_issues": (res01["analysis"].get("diagnostics") or {}).get("issue_count", 0),
+            "signal_coverage": (res01.get("verification") or {}).get("signal_coverage", 0.0),
+            "compiler": (res01.get("syntax_check") or {}).get("compiler"),
+            "compiler_checked": bool((res01.get("syntax_check") or {}).get("compiler_checked")),
+            "raw_esch_chars": raw01,
+            "compact_prompt_chars": prompt01_chars,
+            "compression_reduction_pct": ratio01,
+        }
+
+        res02 = generate_firmware_bundle(ex02, tmp_path / "ex02")
+        results["02_faulty_diagnostics_board"] = {
+            "ok": bool(res02.get("blocked") and not res02.get("ok")),
+            "blocked": bool(res02.get("blocked")),
+            "parse_warnings": len(res02["analysis"].get("parse_warnings") or []),
+            "diagnostic_issues": (res02["analysis"].get("diagnostics") or {}).get("issue_count", 0),
+            "blocking_reasons": res02.get("blocking_reasons") or [],
+        }
+
+    diff03 = diff_projects(ex03_v1, ex03_v2)
+    results["03_revision_v1_v2"] = {
+        "ok": bool(diff03.get("has_semantic_changes") and len(diff03.get("remapped_signals") or []) == 1),
+        "remapped_signals": len(diff03.get("remapped_signals") or []),
+        "component_changes": len(diff03.get("component_changes") or []),
+        "patch_lines_added": diff03.get("patch_lines_added", 0),
+        "patch_lines_removed": diff03.get("patch_lines_removed", 0),
+    }
+    return results
+
+
+def _evaluate_single_model(
+    entry: dict[str, Any],
+    analysis: dict[str, Any],
+    raw_esch_chars: int,
+    max_retries: int,
+    proxy_url: str | None,
+    base_url_override: str | None,
+    api_key_env_override: str | None,
+    traces_dir: Path,
+    client_factory: Callable[[dict[str, Any]], Callable[[list[dict[str, str]]], dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
+    entry_id = str(entry["id"])
+    tier = str(entry.get("tier") or "economy")
+    model_name = str(entry["model"])
+    env_key = api_key_env_override or str(entry.get("env_key") or "OPENAI_API_KEY")
+    base_url = base_url_override or str(entry.get("base_url") or "")
+
+    try:
+        if client_factory is not None:
+            client_fn = client_factory(entry)
+        else:
+            api_key = os.environ.get(env_key, "")
+            if not api_key:
+                return {
+                    "id": entry_id,
+                    "vendor": entry.get("vendor", entry_id),
+                    "tier": tier,
+                    "model": model_name,
+                    "status": "skipped",
+                    "reason": f"未设置环境变量 {env_key}",
+                }
+            client_fn = make_openai_client(
+                provider_id=str(entry.get("provider_id") or entry_id),
+                api_key=api_key,
+                model=model_name,
+                base_url=base_url,
+                proxy_url=proxy_url,
+            )
+
+        loop_res = enhance_with_verification_loop(analysis, client_fn, max_retries=max_retries)
+        trace = loop_res.get("trace") or {}
+        rounds = trace.get("rounds") or []
+        pass_at_1 = bool(rounds and (rounds[0].get("verification") or {}).get("ok"))
+        passed_final = bool(loop_res.get("ok"))
+        repaired = bool(trace.get("repaired_on_retry"))
+
+        syntax_res: dict[str, Any] = {"ok": False, "compiler": None, "compiler_checked": False, "errors": ["未通过网表门禁"]}
+        if loop_res.get("header_code"):
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                h_file = tmp_path / "board_pins.h"
+                c_file = tmp_path / "bringup_test.c"
+                h_file.write_text(loop_res["header_code"], encoding="utf-8")
+                c_file.write_text(render_bringup_test_c(analysis), encoding="utf-8")
+                syntax_res = check_c_syntax(h_file, c_file)
+
+        trace_payload = {
+            "benchmark_id": entry_id,
+            "vendor": entry.get("vendor", entry_id),
+            "tier": tier,
+            "model": model_name,
+            "raw_esch_chars": raw_esch_chars,
+            "trace": trace,
+            "syntax_check": syntax_res,
+            "evaluated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        traces_dir.mkdir(parents=True, exist_ok=True)
+        trace_path = traces_dir / f"{entry_id}_trace.json"
+        trace_path.write_text(json.dumps(trace_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        latency_total = round(sum(float(r.get("latency_ms") or 0.0) for r in rounds), 1)
+        prompt_chars = int(trace.get("prompt_chars") or 0)
+        reduction_pct = round((1.0 - prompt_chars / raw_esch_chars) * 100, 1) if raw_esch_chars else 0.0
+
+        return {
+            "id": entry_id,
+            "vendor": entry.get("vendor", entry_id),
+            "tier": tier,
+            "model": model_name,
+            "status": "evaluated",
+            "pass_at_1": pass_at_1,
+            "passed_final": passed_final,
+            "repaired_on_retry": repaired,
+            "attempts_used": loop_res.get("attempts_used", 0),
+            "signal_coverage": (loop_res.get("verification") or {}).get("signal_coverage", 0.0),
+            "c_syntax_ok": bool(syntax_res.get("ok")),
+            "compiler": syntax_res.get("compiler"),
+            "compiler_checked": bool(syntax_res.get("compiler_checked")),
+            "latency_ms": latency_total,
+            "total_tokens": _extract_total_tokens(rounds),
+            "prompt_chars": prompt_chars,
+            "compression_reduction_pct": reduction_pct,
+            "trace_file": str(trace_path),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "id": entry_id,
+            "vendor": entry.get("vendor", entry_id),
+            "tier": tier,
+            "model": model_name,
+            "status": "error",
+            "error": str(exc),
+        }
+
+
+def render_benchmark_markdown(summary: dict[str, Any]) -> str:
+    baseline = summary.get("baseline") or {}
+    b01 = baseline.get("01_normal_stm32_board") or {}
+    lines = [
+        "# PinBridge-EDA 多厂商全球大模型横向评测报告",
+        "",
+        f"> 生成时间（UTC）：{summary.get('generated_at')} ｜ 模式：`{'dry-run（离线基线）' if summary.get('dry_run') else 'live（真实模型推理）'}`",
+        "",
+        "## 1. 公开测试样例基线与本地拓扑压缩率",
+        "",
+        f"- **原始原理图 `.esch2` 字符数（`01_normal_stm32_board`）**：`{b01.get('raw_esch_chars', 0)}` chars",
+        f"- **本地剪枝后发送给大模型的紧凑拓扑 Prompt**：`{b01.get('compact_prompt_chars', 0)}` chars（体积直降 **`{b01.get('compression_reduction_pct', 0.0)}%`**）",
+        f"- **样例一（正常 STM32 板）**：`{'PASS' if b01.get('ok') else 'FAIL'}`（信号覆盖 `{b01.get('signal_coverage', 0.0) * 100:.1f}%`, compiler=`{b01.get('compiler') or 'static'}`）",
+        f"- **样例二（异常故障板阻断）**：`{'PASS' if (baseline.get('02_faulty_diagnostics_board') or {}).get('ok') else 'FAIL'}`",
+        f"- **样例三（V1→V2 噪音过滤 Diff）**：`{'PASS' if (baseline.get('03_revision_v1_v2') or {}).get('ok') else 'FAIL'}`",
+        "",
+        "## 2. 旗舰模型 vs 平价/轻量模型横向对比表",
+        "",
+        "| 厂商 | 模型 | 层级 | 状态 | 首轮通过 (Pass@1) | 门禁自修复后通过 | 信号覆盖 | C 编译核验 | 总耗时 (ms) | 总 Token |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+    ]
+
+    for row in summary.get("models") or []:
+        if row.get("status") == "evaluated":
+            p1 = "✅" if row.get("pass_at_1") else "❌"
+            pf = "✅" if row.get("passed_final") else "❌"
+            if row.get("repaired_on_retry") and row.get("passed_final"):
+                pf = "✅（自修复）"
+            cov = f"{row.get('signal_coverage', 0.0) * 100:.1f}%"
+            csyn = f"{'✅' if row.get('c_syntax_ok') else '❌'} ({row.get('compiler') or 'static'})"
+            lat = str(row.get("latency_ms", "-"))
+            tok = str(row.get("total_tokens", "-"))
+            st = "已实测"
+        else:
+            p1 = pf = cov = csyn = lat = tok = "-"
+            st = row.get("reason") or row.get("error") or row.get("status")
+        lines.append(
+            f"| {row.get('vendor')} | `{row.get('model')}` | `{row.get('tier')}` | {st} | {p1} | {pf} | {cov} | {csyn} | {lat} | {tok} |"
+        )
+
+    lines.append("")
+    tier_stats = summary.get("tier_summary") or {}
+    if tier_stats:
+        lines.extend(["## 3. 分层通过率汇总（旗舰 vs 平价模型）", ""])
+        for tier_name, st in tier_stats.items():
+            lines.append(
+                f"- **`{tier_name}` 层级**：已实测 `{st['evaluated']}` 项 ｜ 首轮通过 `{st['pass_at_1']}` ｜ "
+                f"门禁自修复后总通过 `{st['passed_final']}` ｜ C 编译通过 `{st['c_syntax_ok']}`"
+            )
+        lines.append("")
+
+    return "\n".join(lines)
+
+
+def run_benchmark_suite(
+    *,
+    config_path: Path,
+    examples_root: Path,
+    out_dir: Path,
+    provider_filter: set[str] | None = None,
+    tier_filter: set[str] | None = None,
+    base_url_override: str | None = None,
+    api_key_env_override: str | None = None,
+    max_retries: int = 1,
+    proxy_url: str | None = None,
+    dry_run: bool = False,
+    client_factory: Callable[[dict[str, Any]], Callable[[list[dict[str, str]]], dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    entries = config.get("models") or []
+
+    baseline = run_offline_examples_baseline(examples_root)
+    ex01 = examples_root / "01_normal_stm32_board"
+    analysis = analyze_project(ex01)
+    raw_esch_chars = _measure_raw_esch_chars(ex01)
+
+    selected: list[dict[str, Any]] = []
+    for item in entries:
+        if provider_filter and item.get("id") not in provider_filter and item.get("provider_id") not in provider_filter:
+            continue
+        if tier_filter and item.get("tier") not in tier_filter:
+            continue
+        selected.append(item)
+
+    traces_dir = out_dir / "traces"
+    model_results: list[dict[str, Any]] = []
+
+    for entry in selected:
+        if dry_run:
+            env_name = api_key_env_override or str(entry.get("env_key") or "OPENAI_API_KEY")
+            model_results.append(
+                {
+                    "id": entry["id"],
+                    "vendor": entry.get("vendor", entry["id"]),
+                    "tier": entry.get("tier", "economy"),
+                    "model": entry["model"],
+                    "status": "ready" if os.environ.get(env_name) else f"待配置 {env_name}",
+                }
+            )
+        else:
+            res = _evaluate_single_model(
+                entry,
+                analysis=analysis,
+                raw_esch_chars=raw_esch_chars,
+                max_retries=max_retries,
+                proxy_url=proxy_url,
+                base_url_override=base_url_override,
+                api_key_env_override=api_key_env_override,
+                traces_dir=traces_dir,
+                client_factory=client_factory,
+            )
+            model_results.append(res)
+
+    tier_summary: dict[str, dict[str, int]] = {}
+    for row in model_results:
+        if row.get("status") != "evaluated":
+            continue
+        t = str(row.get("tier") or "economy")
+        bucket = tier_summary.setdefault(t, {"evaluated": 0, "pass_at_1": 0, "passed_final": 0, "c_syntax_ok": 0})
+        bucket["evaluated"] += 1
+        bucket["pass_at_1"] += 1 if row.get("pass_at_1") else 0
+        bucket["passed_final"] += 1 if row.get("passed_final") else 0
+        bucket["c_syntax_ok"] += 1 if row.get("c_syntax_ok") else 0
+
+    summary: dict[str, Any] = {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "dry_run": dry_run,
+        "baseline": baseline,
+        "tier_summary": tier_summary,
+        "models": model_results,
+    }
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    summary_path = out_dir / "benchmark_summary.json"
+    report_path = out_dir / "benchmark_report.md"
+    summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    report_path.write_text(render_benchmark_markdown(summary), encoding="utf-8")
+    summary["files"] = {"summary": str(summary_path), "report": str(report_path)}
+    return summary
+
+
+def main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    parser = argparse.ArgumentParser(description="PinBridge-EDA 多厂商全球大模型分层跑分脚本")
+    parser.add_argument("--config", default=str(_REPO_ROOT / "benchmarks" / "models_matrix.example.json"), help="模型矩阵配置文件")
+    parser.add_argument("--examples-root", default=str(_REPO_ROOT / "examples"), help="公开样例根目录")
+    parser.add_argument("--out-dir", default=str(_REPO_ROOT / "benchmarks" / "results"), help="评测结果与 trace 输出目录")
+    parser.add_argument("--providers", help="逗号分隔的模型 ID 或 provider_id 过滤列表")
+    parser.add_argument("--tiers", help="逗号分隔的层级过滤（flagship,economy）")
+    parser.add_argument("--base-url-override", help="可选统一兼容网关 Base URL（如聚合 API 网关）")
+    parser.add_argument("--api-key-env-override", help="可选统一环境变量名（配合 --base-url-override 使用）")
+    parser.add_argument("--max-retries", type=int, default=1, help="零幻觉门禁自修复最大重试次数")
+    parser.add_argument("--proxy", help="可选 HTTP/HTTPS 代理，如 http://127.0.0.1:8080")
+    parser.add_argument("--dry-run", action="store_true", help="离线基线验证 + 拓扑压缩率测算（不发起外部网络请求）")
+    parser.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    args = parser.parse_args(argv)
+
+    prov_filter = {x.strip() for x in (args.providers or "").split(",") if x.strip()} or None
+    tier_filter = {x.strip() for x in (args.tiers or "").split(",") if x.strip()} or None
+
+    summary = run_benchmark_suite(
+        config_path=Path(args.config),
+        examples_root=Path(args.examples_root),
+        out_dir=Path(args.out_dir),
+        provider_filter=prov_filter,
+        tier_filter=tier_filter,
+        base_url_override=args.base_url_override,
+        api_key_env_override=args.api_key_env_override,
+        max_retries=args.max_retries,
+        proxy_url=args.proxy,
+        dry_run=args.dry_run,
+    )
+
+    if args.json:
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+    else:
+        b = summary["baseline"]
+        b01 = b["01_normal_stm32_board"]
+        print(
+            f"基线验收: ex01={b01['ok']} (压缩率 {b01['compression_reduction_pct']}%, compiler={b01.get('compiler') or 'static'}) | "
+            f"ex02={b['02_faulty_diagnostics_board']['ok']} | ex03={b['03_revision_v1_v2']['ok']}"
+        )
+        print(f"已写出报告: {summary['files']['report']}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

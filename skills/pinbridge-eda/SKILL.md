@@ -29,11 +29,13 @@ description: >-
    pinbridge analyze <project_dir>
    pinbridge analyze <project_dir> --live --json
    ```
-3. **生成防抄错引脚头文件与板级自检代码**：
+3. **生成防抄错引脚头文件与板级自检代码（支持 LLM 语义增强与裁判自修复闭环）**：
    ```powershell
    pinbridge generate <project_dir> --out <out_dir>
+   pinbridge generate <project_dir> --out <out_dir> --provider deepseek --max-retries 1
    ```
-   - 存在 `parse_warnings` 或 `error` 级假连接/重复位号时，默认触发安全门禁阻断并返回退出码 `1`，仅输出中文 `report.md`。
+   - 存在 `parse_warnings` 或 `error` 级假连接/重复位号时，默认触发安全门禁阻断并返回退出码 `1`，仅输出含嘉立创 BOM / SMT 摘要的中文 `report.md`；
+   - 指定 `--provider` 后自动将每轮大模型输出、零幻觉裁判拦截信息与自修复结果记录到 `llm_trace.json`。
 4. **V1 → V2 改版语义 Diff 与编辑器联动高亮**：
    ```powershell
    pinbridge diff <v1_dir> <v2_dir> --out <out_dir>
@@ -44,12 +46,14 @@ description: >-
    pinbridge highlight --components U1,U5 --nets IMU_CS
    pinbridge highlight --project <project.eprj3> --components U1 --close-after
    ```
-6. **多模型实测与 Prompt 预览**：
+6. **多模型实测、Prompt 预览与公开样例评测**：
    ```powershell
    pinbridge bench --list-providers --json
    pinbridge bench <project_dir> --dry-run
    pinbridge bench <project_dir> --provider aliyun_qwen --max-retries 1
+   python benchmarks/run_benchmark.py --dry-run
    ```
+   - 仓库内 `examples/` 提供了 3 套开箱即用的 `.eprj3` 公开测试工程，可直接用于本地验收或批量跑分。
 
 ## 安全与客观校验原则
 
