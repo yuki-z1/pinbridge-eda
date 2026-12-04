@@ -120,10 +120,21 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
 
 
 def _cmd_generate(args: argparse.Namespace) -> int:
+    llm_client_fn = None
+    if getattr(args, "provider", None) or getattr(args, "base_url", None):
+        llm_client_fn = make_openai_client(
+            provider_id=args.provider or "custom",
+            model=args.model,
+            base_url=args.base_url,
+            proxy_url=args.proxy,
+        )
+
     result = generate_firmware_bundle(
         args.project_dir,
         args.out,
         allow_warnings=args.allow_warnings,
+        llm_client_fn=llm_client_fn,
+        max_llm_retries=args.max_retries,
     )
     compact = {k: v for k, v in result.items() if k != "analysis"}
     compact["project_name"] = result["analysis"].get("project_name")
@@ -143,6 +154,12 @@ def _cmd_generate(args: argparse.Namespace) -> int:
                 f"固件生成完成: ok={result.get('ok')} | 信号引脚覆盖率={ver.get('signal_coverage', 0.0) * 100:.1f}% "
                 f"({ver.get('checked_pins', 0)}/{ver.get('expected_signal_pins', 0)})"
             )
+            if result.get("llm"):
+                llm_info = result["llm"]
+                print(
+                    f"LLM 增强闭环: ok={llm_info.get('ok')} | attempts={llm_info.get('attempts_used')} "
+                    f"| repaired_on_retry={llm_info.get('repaired_on_retry')}"
+                )
             print(
                 f"C 语法核验: {'PASS' if syn.get('ok') else 'FAIL'} "
                 f"(compiler={syn.get('compiler') or 'static'}, compiled={syn.get('compiler_checked')})"
@@ -234,6 +251,7 @@ def _cmd_bench(args: argparse.Namespace) -> int:
             {
                 "id": pid,
                 "vendor": meta["vendor"],
+                "tier": meta.get("tier", "economy"),
                 "default_model": meta["default_model"],
                 "env_key": meta["env_key"],
                 "base_url": meta["base_url"],
@@ -246,7 +264,7 @@ def _cmd_bench(args: argparse.Namespace) -> int:
             print("已预置多厂商模型模板:")
             for item in providers:
                 print(
-                    f"  - {item['id']:<18} | {item['vendor']:<18} | model={item['default_model']} | env={item['env_key']}"
+                    f"  - {item['id']:<18} | {item['tier']:<8} | {item['vendor']:<18} | model={item['default_model']} | env={item['env_key']}"
                 )
         return 0
 
@@ -315,6 +333,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("project_dir", help=".eprj3 工程目录或索引文件路径")
     p_gen.add_argument("--out", required=True, help="输出目录")
     p_gen.add_argument("--allow-warnings", action="store_true", help="忽略安全门禁阻断强制生成")
+    p_gen.add_argument("--provider", help="可选预置模型厂商 ID（启用 LLM 生成 + 零幻觉门禁自修复闭环）")
+    p_gen.add_argument("--model", help="覆盖默认模型名")
+    p_gen.add_argument("--base-url", help="覆盖 API Base URL")
+    p_gen.add_argument("--proxy", help="可选 HTTP/HTTPS 代理，如 http://127.0.0.1:8080")
+    p_gen.add_argument("--max-retries", type=int, default=1, help="LLM 门禁自修复最大重试次数")
     p_gen.add_argument("--json", action="store_true", help="输出结构化 JSON")
     p_gen.set_defaults(func=_cmd_generate)
 
@@ -346,7 +369,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_bench.add_argument("--base-url", help="覆盖 API Base URL")
     p_bench.add_argument("--proxy", help="可选 HTTP/HTTPS 代理，如 http://127.0.0.1:8080")
     p_bench.add_argument("--max-retries", type=int, default=1, help="门禁失败后的最大自修复重试次数")
-    p_bench.add_argument("--list-providers", action="store_true", help="列出预置的 10 家厂商端点模板")
+    p_bench.add_argument("--list-providers", action="store_true", help="列出预置的多厂商模型端点模板（共 11 家，含 MiniMax）")
     p_bench.add_argument("--dry-run", action="store_true", help="仅构造低 Token 拓扑 Prompt，不发起真实网络请求")
     p_bench.add_argument("--json", action="store_true", help="输出结构化 JSON")
     p_bench.set_defaults(func=_cmd_bench)

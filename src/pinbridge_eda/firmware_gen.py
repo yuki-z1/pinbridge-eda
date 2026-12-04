@@ -7,8 +7,9 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
+from pinbridge_eda.llm_client import enhance_with_verification_loop
 from pinbridge_eda.topology_engine import analyze_project
 from pinbridge_eda.verifier import check_c_syntax, verify_generated_header
 
@@ -304,6 +305,36 @@ def render_markdown_report(
             lines.append(f"- **C 语言语法检查**：`{'PASS' if syntax_res['ok'] else 'FAIL'}`（{comp_tag}）")
         lines.append("")
 
+    # 6. 嘉立创 BOM / SMT 贴片友好度摘要
+    part_summary = diag.get("part_class_summary") or {}
+    total_comps = sum(part_summary.values()) if part_summary else analysis.get("component_count", 0)
+    basic_cnt = int(part_summary.get("Basic Part", 0))
+    ext_cnt = int(part_summary.get("Extended Part", 0))
+    other_cnt = max(0, total_comps - basic_cnt - ext_cnt)
+    lines.extend(["## 6. 嘉立创 BOM / SMT 贴片友好度摘要", ""])
+    if total_comps > 0:
+        lines.append(
+            f"- **立创库分布统计**：总器件 `{total_comps}` 颗 ｜ "
+            f"基础库（`Basic Part`）`{basic_cnt}` 颗（{basic_cnt / total_comps * 100:.1f}%）｜ "
+            f"扩展库（`Extended Part`）`{ext_cnt}` 颗（{ext_cnt / total_comps * 100:.1f}%）"
+            + (f" ｜ 未标注分类 `{other_cnt}` 颗" if other_cnt else "")
+        )
+    else:
+        lines.append("- 暂无器件物料统计。")
+    if ext_cnt > 0:
+        lines.append("- 💡 **SMT 省费建议**：建议将高频通用阻容或接插件优先替换为立创 SMT 基础库器件，可显著减少贴片换料费用。")
+
+    issues = diag.get("issues") or []
+    miss_fp = next((it for it in issues if it.get("code") == "MISSING_FOOTPRINT"), None)
+    miss_lcsc = next((it for it in issues if it.get("code") == "MISSING_LCSC_ID"), None)
+    if miss_fp:
+        lines.append(f"- ⚠️ **缺封装提醒（`MISSING_FOOTPRINT`）**：{miss_fp.get('message')}")
+    if miss_lcsc:
+        lines.append(f"- ⚠️ **缺立创 C 码提醒（`MISSING_LCSC_ID`）**：{miss_lcsc.get('message')}")
+    if not miss_fp and not miss_lcsc and total_comps > 0:
+        lines.append("- ✅ 所有器件均已绑定 PCB 封装与立创 C 码，可直接进入打样/SMT 核价。")
+    lines.append("")
+
     return "\n".join(lines)
 
 
@@ -312,6 +343,8 @@ def generate_firmware_bundle(
     out_dir: str | Path,
     allow_warnings: bool = False,
     drc_items: list[Any] | None = None,
+    llm_client_fn: Callable[[list[dict[str, str]]], dict[str, Any]] | None = None,
+    max_llm_retries: int = 1,
 ) -> dict[str, Any]:
     """端到端分析 .eprj3 工程，执行安全门禁并写出 board_pins.h、bringup_test.c 与 report.md。"""
     analysis = analyze_project(project_path)
@@ -333,7 +366,23 @@ def generate_firmware_bundle(
             "files": {"report": str(report_file)},
         }
 
-    header_text = render_board_pins_h(analysis)
+    llm_summary: dict[str, Any] | None = None
+    extra_files: dict[str, str] = {}
+    if llm_client_fn is not None:
+        llm_res = enhance_with_verification_loop(analysis, llm_client_fn, max_retries=max_llm_retries)
+        header_text = llm_res["header_code"]
+        trace_file = out_path / "llm_trace.json"
+        trace_file.write_text(json.dumps(llm_res.get("trace") or {}, ensure_ascii=False, indent=2), encoding="utf-8")
+        extra_files["llm_trace"] = str(trace_file)
+        llm_summary = {
+            "used": True,
+            "ok": bool(llm_res.get("ok")),
+            "attempts_used": llm_res.get("attempts_used", 0),
+            "repaired_on_retry": bool((llm_res.get("trace") or {}).get("repaired_on_retry")),
+        }
+    else:
+        header_text = render_board_pins_h(analysis)
+
     source_text = render_bringup_test_c(analysis)
 
     header_file = out_path / "board_pins.h"
@@ -349,8 +398,9 @@ def generate_firmware_bundle(
     report_text = render_markdown_report(analysis, drc_zh, verify_res=verify_res, syntax_res=syntax_res)
     report_file.write_text(report_text, encoding="utf-8")
 
-    return {
-        "ok": bool(verify_res["ok"] and syntax_res["ok"]),
+    llm_ok = True if llm_summary is None else llm_summary["ok"]
+    bundle: dict[str, Any] = {
+        "ok": bool(verify_res["ok"] and syntax_res["ok"] and llm_ok),
         "blocked": False,
         "blocking_reasons": [],
         "verification": verify_res,
@@ -360,8 +410,12 @@ def generate_firmware_bundle(
             "header": str(header_file),
             "source": str(source_file),
             "report": str(report_file),
+            **extra_files,
         },
     }
+    if llm_summary is not None:
+        bundle["llm"] = llm_summary
+    return bundle
 
 
 def main(argv: list[str] | None = None) -> int:

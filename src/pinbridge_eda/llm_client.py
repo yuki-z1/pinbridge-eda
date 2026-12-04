@@ -22,60 +22,77 @@ PROVIDER_PRESETS: dict[str, dict[str, str]] = {
         "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
         "env_key": "DASHSCOPE_API_KEY",
         "default_model": "qwen-max",
+        "tier": "flagship",
     },
     "moonshot_kimi": {
         "vendor": "月之暗面（Kimi）",
         "base_url": "https://api.moonshot.cn/v1",
         "env_key": "MOONSHOT_API_KEY",
         "default_model": "moonshot-v1-32k",
+        "tier": "flagship",
     },
     "deepseek": {
         "vendor": "DeepSeek（深度求索）",
         "base_url": "https://api.deepseek.com/v1",
         "env_key": "DEEPSEEK_API_KEY",
         "default_model": "deepseek-chat",
+        "tier": "economy",
     },
     "zhipu_glm": {
         "vendor": "智谱AI（GLM）",
         "base_url": "https://open.bigmodel.cn/api/paas/v4",
         "env_key": "ZHIPU_API_KEY",
         "default_model": "glm-4-plus",
+        "tier": "economy",
     },
     "bytedance_doubao": {
         "vendor": "字节跳动（豆包）",
         "base_url": "https://ark.cn-beijing.volces.com/api/v3",
         "env_key": "ARK_API_KEY",
         "default_model": "doubao-pro-32k",
+        "tier": "flagship",
     },
     "stepfun": {
         "vendor": "阶跃星辰（StepFun）",
         "base_url": "https://api.stepfun.com/v1",
         "env_key": "STEPFUN_API_KEY",
         "default_model": "step-2-16k",
+        "tier": "economy",
     },
     "tencent_hunyuan": {
         "vendor": "腾讯（混元）",
         "base_url": "https://api.hunyuan.cloud.tencent.com/v1",
         "env_key": "HUNYUAN_API_KEY",
         "default_model": "hunyuan-turbos-latest",
+        "tier": "economy",
     },
     "xiaomi_mimo": {
         "vendor": "小米（MiMo）",
         "base_url": "https://api.xiaomimimo.com/v1",
         "env_key": "XIAOMI_MIMO_API_KEY",
         "default_model": "mimo-v2",
+        "tier": "economy",
     },
     "google_gemini": {
         "vendor": "Google（Gemini）",
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
         "env_key": "GEMINI_API_KEY",
         "default_model": "gemini-2.5-pro",
+        "tier": "flagship",
     },
     "anthropic_claude": {
         "vendor": "Anthropic（Claude）",
         "base_url": "https://api.anthropic.com/v1",
         "env_key": "ANTHROPIC_API_KEY",
         "default_model": "claude-sonnet-4-5",
+        "tier": "flagship",
+    },
+    "minimax": {
+        "vendor": "MiniMax（稀宇科技）",
+        "base_url": "https://api.minimaxi.com/v1",
+        "env_key": "MINIMAX_API_KEY",
+        "default_model": "MiniMax-M4",
+        "tier": "flagship",
     },
 }
 
@@ -234,56 +251,98 @@ def enhance_with_verification_loop(
     client_fn: Callable[[list[dict[str, str]]], dict[str, Any]],
     max_retries: int = 1,
 ) -> dict[str, Any]:
-    """调用大模型生成头文件并执行零幻觉校验，未通过时回传报错自动重试自修复。"""
-    mcu = analysis.get("mcu")
+    """调用大模型生成头文件并执行零幻觉校验，未通过时回传报错自动重试自修复并产出完整轨迹。"""
+    mcu = analysis.get("mcu") or {}
     messages = build_compact_topology_prompt(analysis)
+    initial_messages = [dict(m) for m in messages]
+    signal_pin_count = sum(1 for p in (mcu.get("pins") or []) if p.get("net") is not None and p.get("role") != "POWER")
+    prompt_chars = sum(len(m.get("content", "")) for m in initial_messages)
+
     attempts: list[dict[str, Any]] = []
+    trace_rounds: list[dict[str, Any]] = []
+    header_code = ""
 
     for attempt_idx in range(1, max_retries + 2):
         resp = client_fn(messages)
         raw_content = str(resp.get("content") or "")
         header_code = _extract_code_block(raw_content)
-        verify_res = verify_generated_header(header_code, mcu)
+        verify_res = verify_generated_header(header_code, analysis.get("mcu"))
 
-        attempts.append(
+        attempt_record = {
+            "attempt": attempt_idx,
+            "model": resp.get("model"),
+            "latency_ms": resp.get("latency_ms"),
+            "usage": resp.get("usage", {}),
+            "verification": verify_res,
+        }
+        attempts.append(attempt_record)
+
+        feedback_sent: str | None = None
+        if not verify_res["ok"] and attempt_idx <= max_retries:
+            err_summary = "\n".join(f"- {e}" for e in verify_res["errors"])
+            feedback_sent = (
+                "零幻觉网表一致性校验未通过，请严格修正以下错误并重新输出完整 ```c 代码块：\n"
+                f"{err_summary}"
+            )
+
+        trace_rounds.append(
             {
                 "attempt": attempt_idx,
                 "model": resp.get("model"),
                 "latency_ms": resp.get("latency_ms"),
                 "usage": resp.get("usage", {}),
+                "raw_output_preview": raw_content[:2000],
+                "extracted_header_lines": len(header_code.splitlines()) if header_code else 0,
                 "verification": verify_res,
+                "feedback_sent": feedback_sent,
             }
         )
 
         if verify_res["ok"]:
+            trace = {
+                "project_name": analysis.get("project_name"),
+                "mcu_designator": mcu.get("designator"),
+                "signal_pin_count": signal_pin_count,
+                "prompt_chars": prompt_chars,
+                "initial_messages": initial_messages,
+                "rounds": trace_rounds,
+                "final_ok": True,
+                "repaired_on_retry": attempt_idx > 1,
+            }
             return {
                 "ok": True,
                 "attempts_used": attempt_idx,
                 "header_code": header_code,
                 "verification": verify_res,
                 "attempts": attempts,
+                "trace": trace,
             }
 
-        if attempt_idx <= max_retries:
-            err_summary = "\n".join(f"- {e}" for e in verify_res["errors"])
+        if feedback_sent is not None:
             messages = [
                 *messages,
                 {"role": "assistant", "content": raw_content},
-                {
-                    "role": "user",
-                    "content": (
-                        "零幻觉网表一致性校验未通过，请严格修正以下错误并重新输出完整 ```c 代码块：\n"
-                        f"{err_summary}"
-                    ),
-                },
+                {"role": "user", "content": feedback_sent},
             ]
 
+    last_ver = attempts[-1]["verification"] if attempts else {"ok": False, "errors": []}
+    trace = {
+        "project_name": analysis.get("project_name"),
+        "mcu_designator": mcu.get("designator"),
+        "signal_pin_count": signal_pin_count,
+        "prompt_chars": prompt_chars,
+        "initial_messages": initial_messages,
+        "rounds": trace_rounds,
+        "final_ok": False,
+        "repaired_on_retry": False,
+    }
     return {
         "ok": False,
         "attempts_used": len(attempts),
         "header_code": header_code if attempts else "",
-        "verification": attempts[-1]["verification"] if attempts else {"ok": False, "errors": []},
+        "verification": last_ver,
         "attempts": attempts,
+        "trace": trace,
     }
 
 

@@ -1,0 +1,249 @@
+{"type": "DOCHEAD", "ticket": 1}||{"docType": "SYMBOL", "uuid": "sym_mcu"}|
+{"type": "META", "id": "META", "ticket": 2}||{"docType": 2}|
+{"type": "PIN", "id": "sym_mcu_p1", "ticket": 3}||{"x": -40, "y": 50}|
+{"type": "ATTR", "id": "sym_mcu_p1_n", "ticket": 4}||{"parentId": "sym_mcu_p1", "key": "Pin Number", "value": "1"}|
+{"type": "ATTR", "id": "sym_mcu_p1_m", "ticket": 5}||{"parentId": "sym_mcu_p1", "key": "Pin Name", "value": "PA0"}|
+{"type": "PIN", "id": "sym_mcu_p2", "ticket": 6}||{"x": -40, "y": 40}|
+{"type": "ATTR", "id": "sym_mcu_p2_n", "ticket": 7}||{"parentId": "sym_mcu_p2", "key": "Pin Number", "value": "2"}|
+{"type": "ATTR", "id": "sym_mcu_p2_m", "ticket": 8}||{"parentId": "sym_mcu_p2", "key": "Pin Name", "value": "PA1"}|
+{"type": "PIN", "id": "sym_mcu_p3", "ticket": 9}||{"x": -40, "y": 30}|
+{"type": "ATTR", "id": "sym_mcu_p3_n", "ticket": 10}||{"parentId": "sym_mcu_p3", "key": "Pin Number", "value": "3"}|
+{"type": "ATTR", "id": "sym_mcu_p3_m", "ticket": 11}||{"parentId": "sym_mcu_p3", "key": "Pin Name", "value": "NRST"}|
+{"type": "PIN", "id": "sym_mcu_p4", "ticket": 12}||{"x": -40, "y": 10}|
+{"type": "ATTR", "id": "sym_mcu_p4_n", "ticket": 13}||{"parentId": "sym_mcu_p4", "key": "Pin Number", "value": "4"}|
+{"type": "ATTR", "id": "sym_mcu_p4_m", "ticket": 14}||{"parentId": "sym_mcu_p4", "key": "Pin Name", "value": "VCC"}|
+{"type": "PIN", "id": "sym_mcu_p5", "ticket": 15}||{"x": -40, "y": 0}|
+{"type": "ATTR", "id": "sym_mcu_p5_n", "ticket": 16}||{"parentId": "sym_mcu_p5", "key": "Pin Number", "value": "5"}|
+{"type": "ATTR", "id": "sym_mcu_p5_m", "ticket": 17}||{"parentId": "sym_mcu_p5", "key": "Pin Name", "value": "GND"}|
+{"type": "PIN", "id": "sym_mcu_p6", "ticket": 18}||{"x": 40, "y": 50}|
+{"type": "ATTR", "id": "sym_mcu_p6_n", "ticket": 19}||{"parentId": "sym_mcu_p6", "key": "Pin Number", "value": "6"}|
+{"type": "ATTR", "id": "sym_mcu_p6_m", "ticket": 20}||{"parentId": "sym_mcu_p6", "key": "Pin Name", "value": "PB6"}|
+{"type": "PIN", "id": "sym_mcu_p7", "ticket": 21}||{"x": 40, "y": 40}|
+{"type": "ATTR", "id": "sym_mcu_p7_n", "ticket": 22}||{"parentId": "sym_mcu_p7", "key": "Pin Number", "value": "7"}|
+{"type": "ATTR", "id": "sym_mcu_p7_m", "ticket": 23}||{"parentId": "sym_mcu_p7", "key": "Pin Name", "value": "PB7"}|
+{"type": "PIN", "id": "sym_mcu_p8", "ticket": 24}||{"x": 40, "y": 30}|
+{"type": "ATTR", "id": "sym_mcu_p8_n", "ticket": 25}||{"parentId": "sym_mcu_p8", "key": "Pin Number", "value": "8"}|
+{"type": "ATTR", "id": "sym_mcu_p8_m", "ticket": 26}||{"parentId": "sym_mcu_p8", "key": "Pin Name", "value": "PA9"}|
+{"type": "PIN", "id": "sym_mcu_p9", "ticket": 27}||{"x": 40, "y": 20}|
+{"type": "ATTR", "id": "sym_mcu_p9_n", "ticket": 28}||{"parentId": "sym_mcu_p9", "key": "Pin Number", "value": "9"}|
+{"type": "ATTR", "id": "sym_mcu_p9_m", "ticket": 29}||{"parentId": "sym_mcu_p9", "key": "Pin Name", "value": "PA10"}|
+{"type": "PIN", "id": "sym_mcu_p10", "ticket": 30}||{"x": 40, "y": 10}|
+{"type": "ATTR", "id": "sym_mcu_p10_n", "ticket": 31}||{"parentId": "sym_mcu_p10", "key": "Pin Number", "value": "10"}|
+{"type": "ATTR", "id": "sym_mcu_p10_m", "ticket": 32}||{"parentId": "sym_mcu_p10", "key": "Pin Name", "value": "PA4"}|
+{"type": "PIN", "id": "sym_mcu_p11", "ticket": 33}||{"x": 40, "y": 0}|
+{"type": "ATTR", "id": "sym_mcu_p11_n", "ticket": 34}||{"parentId": "sym_mcu_p11", "key": "Pin Number", "value": "11"}|
+{"type": "ATTR", "id": "sym_mcu_p11_m", "ticket": 35}||{"parentId": "sym_mcu_p11", "key": "Pin Name", "value": "PA5"}|
+{"type": "PIN", "id": "sym_mcu_p12", "ticket": 36}||{"x": 40, "y": -10}|
+{"type": "ATTR", "id": "sym_mcu_p12_n", "ticket": 37}||{"parentId": "sym_mcu_p12", "key": "Pin Number", "value": "12"}|
+{"type": "ATTR", "id": "sym_mcu_p12_m", "ticket": 38}||{"parentId": "sym_mcu_p12", "key": "Pin Name", "value": "PA6"}|
+{"type": "PIN", "id": "sym_mcu_p13", "ticket": 39}||{"x": 40, "y": -20}|
+{"type": "ATTR", "id": "sym_mcu_p13_n", "ticket": 40}||{"parentId": "sym_mcu_p13", "key": "Pin Number", "value": "13"}|
+{"type": "ATTR", "id": "sym_mcu_p13_m", "ticket": 41}||{"parentId": "sym_mcu_p13", "key": "Pin Name", "value": "PA7"}|
+{"type": "DOCHEAD", "ticket": 42}||{"docType": "SYMBOL", "uuid": "sym_2pin"}|
+{"type": "META", "id": "META", "ticket": 43}||{"docType": 2}|
+{"type": "PIN", "id": "sym_2pin_p1", "ticket": 44}||{"x": -20, "y": 0}|
+{"type": "ATTR", "id": "sym_2pin_p1_n", "ticket": 45}||{"parentId": "sym_2pin_p1", "key": "Pin Number", "value": "1"}|
+{"type": "ATTR", "id": "sym_2pin_p1_m", "ticket": 46}||{"parentId": "sym_2pin_p1", "key": "Pin Name", "value": "1"}|
+{"type": "PIN", "id": "sym_2pin_p2", "ticket": 47}||{"x": 20, "y": 0}|
+{"type": "ATTR", "id": "sym_2pin_p2_n", "ticket": 48}||{"parentId": "sym_2pin_p2", "key": "Pin Number", "value": "2"}|
+{"type": "ATTR", "id": "sym_2pin_p2_m", "ticket": 49}||{"parentId": "sym_2pin_p2", "key": "Pin Name", "value": "2"}|
+{"type": "DOCHEAD", "ticket": 50}||{"docType": "SYMBOL", "uuid": "sym_4pin_hdr"}|
+{"type": "META", "id": "META", "ticket": 51}||{"docType": 2}|
+{"type": "PIN", "id": "sym_4pin_hdr_p1", "ticket": 52}||{"x": -20, "y": 10}|
+{"type": "ATTR", "id": "sym_4pin_hdr_p1_n", "ticket": 53}||{"parentId": "sym_4pin_hdr_p1", "key": "Pin Number", "value": "1"}|
+{"type": "ATTR", "id": "sym_4pin_hdr_p1_m", "ticket": 54}||{"parentId": "sym_4pin_hdr_p1", "key": "Pin Name", "value": "VCC"}|
+{"type": "PIN", "id": "sym_4pin_hdr_p2", "ticket": 55}||{"x": -20, "y": 0}|
+{"type": "ATTR", "id": "sym_4pin_hdr_p2_n", "ticket": 56}||{"parentId": "sym_4pin_hdr_p2", "key": "Pin Number", "value": "2"}|
+{"type": "ATTR", "id": "sym_4pin_hdr_p2_m", "ticket": 57}||{"parentId": "sym_4pin_hdr_p2", "key": "Pin Name", "value": "TX"}|
+{"type": "PIN", "id": "sym_4pin_hdr_p3", "ticket": 58}||{"x": -20, "y": -10}|
+{"type": "ATTR", "id": "sym_4pin_hdr_p3_n", "ticket": 59}||{"parentId": "sym_4pin_hdr_p3", "key": "Pin Number", "value": "3"}|
+{"type": "ATTR", "id": "sym_4pin_hdr_p3_m", "ticket": 60}||{"parentId": "sym_4pin_hdr_p3", "key": "Pin Name", "value": "RX"}|
+{"type": "PIN", "id": "sym_4pin_hdr_p4", "ticket": 61}||{"x": -20, "y": -20}|
+{"type": "ATTR", "id": "sym_4pin_hdr_p4_n", "ticket": 62}||{"parentId": "sym_4pin_hdr_p4", "key": "Pin Number", "value": "4"}|
+{"type": "ATTR", "id": "sym_4pin_hdr_p4_m", "ticket": 63}||{"parentId": "sym_4pin_hdr_p4", "key": "Pin Name", "value": "GND"}|
+{"type": "DOCHEAD", "ticket": 64}||{"docType": "SYMBOL", "uuid": "sym_i2c_sensor"}|
+{"type": "META", "id": "META", "ticket": 65}||{"docType": 2}|
+{"type": "PIN", "id": "sym_i2c_sensor_p1", "ticket": 66}||{"x": -20, "y": 10}|
+{"type": "ATTR", "id": "sym_i2c_sensor_p1_n", "ticket": 67}||{"parentId": "sym_i2c_sensor_p1", "key": "Pin Number", "value": "1"}|
+{"type": "ATTR", "id": "sym_i2c_sensor_p1_m", "ticket": 68}||{"parentId": "sym_i2c_sensor_p1", "key": "Pin Name", "value": "VDD"}|
+{"type": "PIN", "id": "sym_i2c_sensor_p2", "ticket": 69}||{"x": -20, "y": 0}|
+{"type": "ATTR", "id": "sym_i2c_sensor_p2_n", "ticket": 70}||{"parentId": "sym_i2c_sensor_p2", "key": "Pin Number", "value": "2"}|
+{"type": "ATTR", "id": "sym_i2c_sensor_p2_m", "ticket": 71}||{"parentId": "sym_i2c_sensor_p2", "key": "Pin Name", "value": "GND"}|
+{"type": "PIN", "id": "sym_i2c_sensor_p3", "ticket": 72}||{"x": -20, "y": -10}|
+{"type": "ATTR", "id": "sym_i2c_sensor_p3_n", "ticket": 73}||{"parentId": "sym_i2c_sensor_p3", "key": "Pin Number", "value": "3"}|
+{"type": "ATTR", "id": "sym_i2c_sensor_p3_m", "ticket": 74}||{"parentId": "sym_i2c_sensor_p3", "key": "Pin Name", "value": "SCL"}|
+{"type": "PIN", "id": "sym_i2c_sensor_p4", "ticket": 75}||{"x": -20, "y": -20}|
+{"type": "ATTR", "id": "sym_i2c_sensor_p4_n", "ticket": 76}||{"parentId": "sym_i2c_sensor_p4", "key": "Pin Number", "value": "4"}|
+{"type": "ATTR", "id": "sym_i2c_sensor_p4_m", "ticket": 77}||{"parentId": "sym_i2c_sensor_p4", "key": "Pin Name", "value": "SDA"}|
+{"type": "DOCHEAD", "ticket": 78}||{"docType": "SYMBOL", "uuid": "sym_spi_flash"}|
+{"type": "META", "id": "META", "ticket": 79}||{"docType": 2}|
+{"type": "PIN", "id": "sym_spi_flash_p1", "ticket": 80}||{"x": -20, "y": 20}|
+{"type": "ATTR", "id": "sym_spi_flash_p1_n", "ticket": 81}||{"parentId": "sym_spi_flash_p1", "key": "Pin Number", "value": "1"}|
+{"type": "ATTR", "id": "sym_spi_flash_p1_m", "ticket": 82}||{"parentId": "sym_spi_flash_p1", "key": "Pin Name", "value": "CS"}|
+{"type": "PIN", "id": "sym_spi_flash_p2", "ticket": 83}||{"x": -20, "y": 10}|
+{"type": "ATTR", "id": "sym_spi_flash_p2_n", "ticket": 84}||{"parentId": "sym_spi_flash_p2", "key": "Pin Number", "value": "2"}|
+{"type": "ATTR", "id": "sym_spi_flash_p2_m", "ticket": 85}||{"parentId": "sym_spi_flash_p2", "key": "Pin Name", "value": "CLK"}|
+{"type": "PIN", "id": "sym_spi_flash_p3", "ticket": 86}||{"x": -20, "y": 0}|
+{"type": "ATTR", "id": "sym_spi_flash_p3_n", "ticket": 87}||{"parentId": "sym_spi_flash_p3", "key": "Pin Number", "value": "3"}|
+{"type": "ATTR", "id": "sym_spi_flash_p3_m", "ticket": 88}||{"parentId": "sym_spi_flash_p3", "key": "Pin Name", "value": "DO"}|
+{"type": "PIN", "id": "sym_spi_flash_p4", "ticket": 89}||{"x": -20, "y": -10}|
+{"type": "ATTR", "id": "sym_spi_flash_p4_n", "ticket": 90}||{"parentId": "sym_spi_flash_p4", "key": "Pin Number", "value": "4"}|
+{"type": "ATTR", "id": "sym_spi_flash_p4_m", "ticket": 91}||{"parentId": "sym_spi_flash_p4", "key": "Pin Name", "value": "DI"}|
+{"type": "PIN", "id": "sym_spi_flash_p5", "ticket": 92}||{"x": -20, "y": -20}|
+{"type": "ATTR", "id": "sym_spi_flash_p5_n", "ticket": 93}||{"parentId": "sym_spi_flash_p5", "key": "Pin Number", "value": "5"}|
+{"type": "ATTR", "id": "sym_spi_flash_p5_m", "ticket": 94}||{"parentId": "sym_spi_flash_p5", "key": "Pin Name", "value": "VCC"}|
+{"type": "PIN", "id": "sym_spi_flash_p6", "ticket": 95}||{"x": -20, "y": -30}|
+{"type": "ATTR", "id": "sym_spi_flash_p6_n", "ticket": 96}||{"parentId": "sym_spi_flash_p6", "key": "Pin Number", "value": "6"}|
+{"type": "ATTR", "id": "sym_spi_flash_p6_m", "ticket": 97}||{"parentId": "sym_spi_flash_p6", "key": "Pin Name", "value": "GND"}|
+{"type": "DOCHEAD", "ticket": 98}||{"docType": "SYMBOL", "uuid": "sym_pwr"}|
+{"type": "META", "id": "META", "ticket": 99}||{"docType": 18}|
+{"type": "PIN", "id": "sym_pwr_p1", "ticket": 100}||{"x": 0, "y": 0}|
+{"type": "ATTR", "id": "sym_pwr_p1_n", "ticket": 101}||{"parentId": "sym_pwr_p1", "key": "Pin Number", "value": "1"}|
+{"type": "ATTR", "id": "sym_pwr_p1_m", "ticket": 102}||{"parentId": "sym_pwr_p1", "key": "Pin Name", "value": "1"}|
+{"type": "DOCHEAD", "ticket": 103}||{"docType": "SCH_PAGE"}|
+{"type": "META", "id": "META", "ticket": 104}||{"title": "P1"}|
+{"type": "COMPONENT", "id": "c_u1", "ticket": 105}||{"x": 300, "y": 300, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "c_u1_a1", "ticket": 106}||{"parentId": "c_u1", "key": "Designator", "value": "U1"}|
+{"type": "ATTR", "id": "c_u1_a2", "ticket": 107}||{"parentId": "c_u1", "key": "Manufacturer Part", "value": "STM32F103C8T6"}|
+{"type": "ATTR", "id": "c_u1_a3", "ticket": 108}||{"parentId": "c_u1", "key": "CPU Core", "value": "ARM Cortex-M3"}|
+{"type": "ATTR", "id": "c_u1_a4", "ticket": 109}||{"parentId": "c_u1", "key": "Symbol", "value": "sym_mcu"}|
+{"type": "ATTR", "id": "c_u1_a5", "ticket": 110}||{"parentId": "c_u1", "key": "Supplier Footprint", "value": "LQFP-48"}|
+{"type": "ATTR", "id": "c_u1_a6", "ticket": 111}||{"parentId": "c_u1", "key": "Supplier Part", "value": "C8734"}|
+{"type": "ATTR", "id": "c_u1_a7", "ticket": 112}||{"parentId": "c_u1", "key": "JLCPCB Part Class", "value": "Extended Part"}|
+{"type": "COMPONENT", "id": "c_led1", "ticket": 113}||{"x": 140, "y": 350, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "c_led1_a1", "ticket": 114}||{"parentId": "c_led1", "key": "Designator", "value": "LED1"}|
+{"type": "ATTR", "id": "c_led1_a2", "ticket": 115}||{"parentId": "c_led1", "key": "Value", "value": "RED_LED"}|
+{"type": "ATTR", "id": "c_led1_a3", "ticket": 116}||{"parentId": "c_led1", "key": "Symbol", "value": "sym_2pin"}|
+{"type": "ATTR", "id": "c_led1_a4", "ticket": 117}||{"parentId": "c_led1", "key": "Supplier Footprint", "value": "0603"}|
+{"type": "ATTR", "id": "c_led1_a5", "ticket": 118}||{"parentId": "c_led1", "key": "Supplier Part", "value": "C2286"}|
+{"type": "ATTR", "id": "c_led1_a6", "ticket": 119}||{"parentId": "c_led1", "key": "JLCPCB Part Class", "value": "Basic Part"}|
+{"type": "COMPONENT", "id": "c_r1", "ticket": 120}||{"x": 80, "y": 350, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "c_r1_a1", "ticket": 121}||{"parentId": "c_r1", "key": "Designator", "value": "R1"}|
+{"type": "ATTR", "id": "c_r1_a2", "ticket": 122}||{"parentId": "c_r1", "key": "Value", "value": "1k"}|
+{"type": "ATTR", "id": "c_r1_a3", "ticket": 123}||{"parentId": "c_r1", "key": "Symbol", "value": "sym_2pin"}|
+{"type": "ATTR", "id": "c_r1_a4", "ticket": 124}||{"parentId": "c_r1", "key": "Supplier Footprint", "value": "0402"}|
+{"type": "ATTR", "id": "c_r1_a5", "ticket": 125}||{"parentId": "c_r1", "key": "Supplier Part", "value": "C11702"}|
+{"type": "ATTR", "id": "c_r1_a6", "ticket": 126}||{"parentId": "c_r1", "key": "JLCPCB Part Class", "value": "Basic Part"}|
+{"type": "COMPONENT", "id": "c_sw1", "ticket": 127}||{"x": 140, "y": 340, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "c_sw1_a1", "ticket": 128}||{"parentId": "c_sw1", "key": "Designator", "value": "SW1"}|
+{"type": "ATTR", "id": "c_sw1_a2", "ticket": 129}||{"parentId": "c_sw1", "key": "Manufacturer Part", "value": "KEY_TACT"}|
+{"type": "ATTR", "id": "c_sw1_a3", "ticket": 130}||{"parentId": "c_sw1", "key": "Symbol", "value": "sym_2pin"}|
+{"type": "ATTR", "id": "c_sw1_a4", "ticket": 131}||{"parentId": "c_sw1", "key": "Supplier Footprint", "value": "SMD-4P"}|
+{"type": "ATTR", "id": "c_sw1_a5", "ticket": 132}||{"parentId": "c_sw1", "key": "Supplier Part", "value": "C318884"}|
+{"type": "ATTR", "id": "c_sw1_a6", "ticket": 133}||{"parentId": "c_sw1", "key": "JLCPCB Part Class", "value": "Extended Part"}|
+{"type": "COMPONENT", "id": "c_r2", "ticket": 134}||{"x": 80, "y": 340, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "c_r2_a1", "ticket": 135}||{"parentId": "c_r2", "key": "Designator", "value": "R2"}|
+{"type": "ATTR", "id": "c_r2_a2", "ticket": 136}||{"parentId": "c_r2", "key": "Value", "value": "10k"}|
+{"type": "ATTR", "id": "c_r2_a3", "ticket": 137}||{"parentId": "c_r2", "key": "Symbol", "value": "sym_2pin"}|
+{"type": "ATTR", "id": "c_r2_a4", "ticket": 138}||{"parentId": "c_r2", "key": "Supplier Footprint", "value": "0402"}|
+{"type": "ATTR", "id": "c_r2_a5", "ticket": 139}||{"parentId": "c_r2", "key": "Supplier Part", "value": "C25744"}|
+{"type": "ATTR", "id": "c_r2_a6", "ticket": 140}||{"parentId": "c_r2", "key": "JLCPCB Part Class", "value": "Basic Part"}|
+{"type": "COMPONENT", "id": "c_r3", "ticket": 141}||{"x": 140, "y": 330, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "c_r3_a1", "ticket": 142}||{"parentId": "c_r3", "key": "Designator", "value": "R3"}|
+{"type": "ATTR", "id": "c_r3_a2", "ticket": 143}||{"parentId": "c_r3", "key": "Value", "value": "10k"}|
+{"type": "ATTR", "id": "c_r3_a3", "ticket": 144}||{"parentId": "c_r3", "key": "Symbol", "value": "sym_2pin"}|
+{"type": "ATTR", "id": "c_r3_a4", "ticket": 145}||{"parentId": "c_r3", "key": "Supplier Footprint", "value": "0402"}|
+{"type": "ATTR", "id": "c_r3_a5", "ticket": 146}||{"parentId": "c_r3", "key": "Supplier Part", "value": "C25744"}|
+{"type": "ATTR", "id": "c_r3_a6", "ticket": 147}||{"parentId": "c_r3", "key": "JLCPCB Part Class", "value": "Basic Part"}|
+{"type": "COMPONENT", "id": "c_u2", "ticket": 148}||{"x": 460, "y": 360, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "c_u2_a1", "ticket": 149}||{"parentId": "c_u2", "key": "Designator", "value": "U2"}|
+{"type": "ATTR", "id": "c_u2_a2", "ticket": 150}||{"parentId": "c_u2", "key": "Manufacturer Part", "value": "SHT30-DIS"}|
+{"type": "ATTR", "id": "c_u2_a3", "ticket": 151}||{"parentId": "c_u2", "key": "Symbol", "value": "sym_i2c_sensor"}|
+{"type": "ATTR", "id": "c_u2_a4", "ticket": 152}||{"parentId": "c_u2", "key": "Supplier Footprint", "value": "DFN-8"}|
+{"type": "ATTR", "id": "c_u2_a5", "ticket": 153}||{"parentId": "c_u2", "key": "Supplier Part", "value": "C77052"}|
+{"type": "ATTR", "id": "c_u2_a6", "ticket": 154}||{"parentId": "c_u2", "key": "JLCPCB Part Class", "value": "Extended Part"}|
+{"type": "COMPONENT", "id": "c_j1", "ticket": 155}||{"x": 460, "y": 320, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "c_j1_a1", "ticket": 156}||{"parentId": "c_j1", "key": "Designator", "value": "J1"}|
+{"type": "ATTR", "id": "c_j1_a2", "ticket": 157}||{"parentId": "c_j1", "key": "Manufacturer Part", "value": "UART_HDR"}|
+{"type": "ATTR", "id": "c_j1_a3", "ticket": 158}||{"parentId": "c_j1", "key": "Symbol", "value": "sym_4pin_hdr"}|
+{"type": "ATTR", "id": "c_j1_a4", "ticket": 159}||{"parentId": "c_j1", "key": "Supplier Footprint", "value": "HDR-1x4"}|
+{"type": "ATTR", "id": "c_j1_a5", "ticket": 160}||{"parentId": "c_j1", "key": "Supplier Part", "value": "C124375"}|
+{"type": "ATTR", "id": "c_j1_a6", "ticket": 161}||{"parentId": "c_j1", "key": "JLCPCB Part Class", "value": "Basic Part"}|
+{"type": "COMPONENT", "id": "c_u3", "ticket": 162}||{"x": 460, "y": 260, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "c_u3_a1", "ticket": 163}||{"parentId": "c_u3", "key": "Designator", "value": "U3"}|
+{"type": "ATTR", "id": "c_u3_a2", "ticket": 164}||{"parentId": "c_u3", "key": "Manufacturer Part", "value": "W25Q64JVSSIQ"}|
+{"type": "ATTR", "id": "c_u3_a3", "ticket": 165}||{"parentId": "c_u3", "key": "Symbol", "value": "sym_spi_flash"}|
+{"type": "ATTR", "id": "c_u3_a4", "ticket": 166}||{"parentId": "c_u3", "key": "Supplier Footprint", "value": "SOIC-8"}|
+{"type": "ATTR", "id": "c_u3_a5", "ticket": 167}||{"parentId": "c_u3", "key": "Supplier Part", "value": "C179171"}|
+{"type": "ATTR", "id": "c_u3_a6", "ticket": 168}||{"parentId": "c_u3", "key": "JLCPCB Part Class", "value": "Extended Part"}|
+{"type": "COMPONENT", "id": "p_vcc1", "ticket": 169}||{"x": 260, "y": 310, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "p_vcc1_a1", "ticket": 170}||{"parentId": "p_vcc1", "key": "Global Net Name", "value": "VCC_3V3"}|
+{"type": "ATTR", "id": "p_vcc1_a2", "ticket": 171}||{"parentId": "p_vcc1", "key": "Symbol", "value": "sym_pwr"}|
+{"type": "COMPONENT", "id": "p_vcc2", "ticket": 172}||{"x": 440, "y": 370, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "p_vcc2_a1", "ticket": 173}||{"parentId": "p_vcc2", "key": "Global Net Name", "value": "VCC_3V3"}|
+{"type": "ATTR", "id": "p_vcc2_a2", "ticket": 174}||{"parentId": "p_vcc2", "key": "Symbol", "value": "sym_pwr"}|
+{"type": "COMPONENT", "id": "p_vcc3", "ticket": 175}||{"x": 440, "y": 330, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "p_vcc3_a1", "ticket": 176}||{"parentId": "p_vcc3", "key": "Global Net Name", "value": "VCC_3V3"}|
+{"type": "ATTR", "id": "p_vcc3_a2", "ticket": 177}||{"parentId": "p_vcc3", "key": "Symbol", "value": "sym_pwr"}|
+{"type": "COMPONENT", "id": "p_vcc4", "ticket": 178}||{"x": 440, "y": 240, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "p_vcc4_a1", "ticket": 179}||{"parentId": "p_vcc4", "key": "Global Net Name", "value": "VCC_3V3"}|
+{"type": "ATTR", "id": "p_vcc4_a2", "ticket": 180}||{"parentId": "p_vcc4", "key": "Symbol", "value": "sym_pwr"}|
+{"type": "COMPONENT", "id": "p_vcc5", "ticket": 181}||{"x": 160, "y": 330, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "p_vcc5_a1", "ticket": 182}||{"parentId": "p_vcc5", "key": "Global Net Name", "value": "VCC_3V3"}|
+{"type": "ATTR", "id": "p_vcc5_a2", "ticket": 183}||{"parentId": "p_vcc5", "key": "Symbol", "value": "sym_pwr"}|
+{"type": "COMPONENT", "id": "p_gnd1", "ticket": 184}||{"x": 260, "y": 300, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "p_gnd1_a1", "ticket": 185}||{"parentId": "p_gnd1", "key": "Global Net Name", "value": "GND"}|
+{"type": "ATTR", "id": "p_gnd1_a2", "ticket": 186}||{"parentId": "p_gnd1", "key": "Symbol", "value": "sym_pwr"}|
+{"type": "COMPONENT", "id": "p_gnd2", "ticket": 187}||{"x": 60, "y": 350, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "p_gnd2_a1", "ticket": 188}||{"parentId": "p_gnd2", "key": "Global Net Name", "value": "GND"}|
+{"type": "ATTR", "id": "p_gnd2_a2", "ticket": 189}||{"parentId": "p_gnd2", "key": "Symbol", "value": "sym_pwr"}|
+{"type": "COMPONENT", "id": "p_gnd3", "ticket": 190}||{"x": 60, "y": 340, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "p_gnd3_a1", "ticket": 191}||{"parentId": "p_gnd3", "key": "Global Net Name", "value": "GND"}|
+{"type": "ATTR", "id": "p_gnd3_a2", "ticket": 192}||{"parentId": "p_gnd3", "key": "Symbol", "value": "sym_pwr"}|
+{"type": "COMPONENT", "id": "p_gnd4", "ticket": 193}||{"x": 440, "y": 360, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "p_gnd4_a1", "ticket": 194}||{"parentId": "p_gnd4", "key": "Global Net Name", "value": "GND"}|
+{"type": "ATTR", "id": "p_gnd4_a2", "ticket": 195}||{"parentId": "p_gnd4", "key": "Symbol", "value": "sym_pwr"}|
+{"type": "COMPONENT", "id": "p_gnd5", "ticket": 196}||{"x": 440, "y": 300, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "p_gnd5_a1", "ticket": 197}||{"parentId": "p_gnd5", "key": "Global Net Name", "value": "GND"}|
+{"type": "ATTR", "id": "p_gnd5_a2", "ticket": 198}||{"parentId": "p_gnd5", "key": "Symbol", "value": "sym_pwr"}|
+{"type": "COMPONENT", "id": "p_gnd6", "ticket": 199}||{"x": 440, "y": 230, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "p_gnd6_a1", "ticket": 200}||{"parentId": "p_gnd6", "key": "Global Net Name", "value": "GND"}|
+{"type": "ATTR", "id": "p_gnd6_a2", "ticket": 201}||{"parentId": "p_gnd6", "key": "Symbol", "value": "sym_pwr"}|
+{"type": "WIRE", "id": "w_led", "ticket": 202}||{"zIndex": 1}|
+{"type": "LINE", "id": "w_led_l", "ticket": 203}||{"startX": 260, "startY": 350, "endX": 160, "endY": 350, "lineGroup": "w_led"}|
+{"type": "ATTR", "id": "w_led_n", "ticket": 204}||{"parentId": "w_led", "key": "NET", "value": "LED_STATUS"}|
+{"type": "WIRE", "id": "w_led_k", "ticket": 205}||{"zIndex": 1}|
+{"type": "LINE", "id": "w_led_k_l", "ticket": 206}||{"startX": 120, "startY": 350, "endX": 100, "endY": 350, "lineGroup": "w_led_k"}|
+{"type": "ATTR", "id": "w_led_k_n", "ticket": 207}||{"parentId": "w_led_k", "key": "NET", "value": "LED_KATHODE"}|
+{"type": "WIRE", "id": "w_led_gnd", "ticket": 208}||{"zIndex": 1}|
+{"type": "LINE", "id": "w_led_gnd_l", "ticket": 209}||{"startX": 60, "startY": 350, "endX": 60, "endY": 350, "lineGroup": "w_led_gnd"}|
+{"type": "ATTR", "id": "w_led_gnd_n", "ticket": 210}||{"parentId": "w_led_gnd", "key": "NET", "value": "GND"}|
+{"type": "WIRE", "id": "w_key", "ticket": 211}||{"zIndex": 1}|
+{"type": "LINE", "id": "w_key_l", "ticket": 212}||{"startX": 260, "startY": 340, "endX": 160, "endY": 340, "lineGroup": "w_key"}|
+{"type": "ATTR", "id": "w_key_n", "ticket": 213}||{"parentId": "w_key", "key": "NET", "value": "KEY_USER"}|
+{"type": "WIRE", "id": "w_key_gnd", "ticket": 214}||{"zIndex": 1}|
+{"type": "LINE", "id": "w_key_gnd_l", "ticket": 215}||{"startX": 120, "startY": 340, "endX": 100, "endY": 340, "lineGroup": "w_key_gnd"}|
+{"type": "ATTR", "id": "w_key_gnd_n", "ticket": 216}||{"parentId": "w_key_gnd", "key": "NET", "value": "KEY_SW_N"}|
+{"type": "WIRE", "id": "w_r2_gnd", "ticket": 217}||{"zIndex": 1}|
+{"type": "LINE", "id": "w_r2_gnd_l", "ticket": 218}||{"startX": 60, "startY": 340, "endX": 60, "endY": 340, "lineGroup": "w_r2_gnd"}|
+{"type": "ATTR", "id": "w_r2_gnd_n", "ticket": 219}||{"parentId": "w_r2_gnd", "key": "NET", "value": "GND"}|
+{"type": "WIRE", "id": "w_nrst", "ticket": 220}||{"zIndex": 1}|
+{"type": "LINE", "id": "w_nrst_l", "ticket": 221}||{"startX": 260, "startY": 330, "endX": 120, "endY": 330, "lineGroup": "w_nrst"}|
+{"type": "ATTR", "id": "w_nrst_n", "ticket": 222}||{"parentId": "w_nrst", "key": "NET", "value": "NRST"}|
+{"type": "WIRE", "id": "w_nrst_pu", "ticket": 223}||{"zIndex": 1}|
+{"type": "LINE", "id": "w_nrst_pu_l", "ticket": 224}||{"startX": 160, "startY": 330, "endX": 160, "endY": 330, "lineGroup": "w_nrst_pu"}|
+{"type": "ATTR", "id": "w_nrst_pu_n", "ticket": 225}||{"parentId": "w_nrst_pu", "key": "NET", "value": "VCC_3V3"}|
+{"type": "WIRE", "id": "w_scl", "ticket": 226}||{"zIndex": 1}|
+{"type": "LINE", "id": "w_scl_l", "ticket": 227}||{"startX": 340, "startY": 350, "endX": 440, "endY": 350, "lineGroup": "w_scl"}|
+{"type": "ATTR", "id": "w_scl_n", "ticket": 228}||{"parentId": "w_scl", "key": "NET", "value": "I2C1_SCL"}|
+{"type": "WIRE", "id": "w_sda", "ticket": 229}||{"zIndex": 1}|
+{"type": "LINE", "id": "w_sda_l", "ticket": 230}||{"startX": 340, "startY": 340, "endX": 440, "endY": 340, "lineGroup": "w_sda"}|
+{"type": "ATTR", "id": "w_sda_n", "ticket": 231}||{"parentId": "w_sda", "key": "NET", "value": "I2C1_SDA"}|
+{"type": "WIRE", "id": "w_tx", "ticket": 232}||{"zIndex": 1}|
+{"type": "LINE", "id": "w_tx_l", "ticket": 233}||{"startX": 340, "startY": 330, "endX": 440, "endY": 320, "lineGroup": "w_tx"}|
+{"type": "ATTR", "id": "w_tx_n", "ticket": 234}||{"parentId": "w_tx", "key": "NET", "value": "UART1_TX"}|
+{"type": "WIRE", "id": "w_rx", "ticket": 235}||{"zIndex": 1}|
+{"type": "LINE", "id": "w_rx_l", "ticket": 236}||{"startX": 340, "startY": 320, "endX": 440, "endY": 310, "lineGroup": "w_rx"}|
+{"type": "ATTR", "id": "w_rx_n", "ticket": 237}||{"parentId": "w_rx", "key": "NET", "value": "UART1_RX"}|
+{"type": "WIRE", "id": "w_cs", "ticket": 238}||{"zIndex": 1}|
+{"type": "LINE", "id": "w_cs_l", "ticket": 239}||{"startX": 340, "startY": 310, "endX": 440, "endY": 280, "lineGroup": "w_cs"}|
+{"type": "ATTR", "id": "w_cs_n", "ticket": 240}||{"parentId": "w_cs", "key": "NET", "value": "SPI1_CS"}|
+{"type": "WIRE", "id": "w_sck", "ticket": 241}||{"zIndex": 1}|
+{"type": "LINE", "id": "w_sck_l", "ticket": 242}||{"startX": 340, "startY": 300, "endX": 440, "endY": 270, "lineGroup": "w_sck"}|
+{"type": "ATTR", "id": "w_sck_n", "ticket": 243}||{"parentId": "w_sck", "key": "NET", "value": "SPI1_SCK"}|
+{"type": "WIRE", "id": "w_miso", "ticket": 244}||{"zIndex": 1}|
+{"type": "LINE", "id": "w_miso_l", "ticket": 245}||{"startX": 340, "startY": 290, "endX": 440, "endY": 260, "lineGroup": "w_miso"}|
+{"type": "ATTR", "id": "w_miso_n", "ticket": 246}||{"parentId": "w_miso", "key": "NET", "value": "SPI1_MISO"}|
+{"type": "WIRE", "id": "w_mosi", "ticket": 247}||{"zIndex": 1}|
+{"type": "LINE", "id": "w_mosi_l", "ticket": 248}||{"startX": 340, "startY": 280, "endX": 440, "endY": 250, "lineGroup": "w_mosi"}|
+{"type": "ATTR", "id": "w_mosi_n", "ticket": 249}||{"parentId": "w_mosi", "key": "NET", "value": "SPI1_MOSI"}|
