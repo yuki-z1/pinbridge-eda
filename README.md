@@ -53,22 +53,36 @@ pinbridge-eda/
 │   ├── test_firmware_gen_and_verifier.py # 固件生成、门禁与模型自修复单元测试
 │   └── test_topology_engine.py # 网表拓扑、MCU 识别与假连接单元测试
 ├── .gitignore
+├── LICENSE                    # MIT 开源协议
 ├── pyproject.toml
 └── README.md
 ```
 
 ## 快速上手
 
-> 前置条件：Python >= 3.10，本机已安装嘉立创EDA专业版（`v4.1.60+`，内置 `lceda-pro` CLI）。
+> 前置条件：Python >= 3.10（零第三方依赖），本机已安装嘉立创EDA专业版（`v4.1.60+`，内置 `lceda-pro` CLI）。
 
-### 1. 运行全量单元测试
+### 1. 安装与运行方式
+
+- **方式 A（推荐，开发模式安装后直接使用 `pinbridge` 命令）**：
+  ```powershell
+  pip install -e .
+  pinbridge probe
+  ```
+- **方式 B（免安装，通过模块方式直接运行）**：
+  ```powershell
+  $env:PYTHONPATH = "src"
+  python -m pinbridge_eda probe
+  ```
+
+### 2. 运行全量单元测试
 
 ```powershell
 $env:PYTHONPATH = "src"
 python -m unittest discover -s tests -v
 ```
 
-### 2. 使用统一 CLI（或 `pinbridge` 命令）
+### 3. 常用核心命令（支持 `pinbridge` 或 `python -m pinbridge_eda`）
 
 ```powershell
 $env:PYTHONPATH = "src"
@@ -94,9 +108,19 @@ python -m pinbridge_eda bench --list-providers
 python -m pinbridge_eda bench <project_dir> --dry-run
 ```
 
+## 安全与隐私说明
+
+- **工程访问边界**：仅读取用户在命令参数中显式指定的 `.eprj3` 工程目录，绝不扫描或上传用户的个人本地工程目录。
+- **凭据安全**：所有大模型 API Key 仅通过标准环境变量动态读取，绝不写入源码、日志或版本库；公开测试存证（[cli_verification.json](docs/cli_verification.json)）均已做脱敏处理。
+- **编辑器会话隔离**：仅对临时测试会话执行 `close --destroy`，绝不关闭用户手动打开的编辑器窗口。
+
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源。
+
 ## 当前阶段进度
 
-- [x] 项目骨架、项目立项方案（[proposal.md](docs/proposal.md)）与《目标验收表》（[acceptance_matrix.md](docs/acceptance_matrix.md)）
+- [x] 项目骨架、项目立项方案（[proposal.md](docs/proposal.md)）、架构说明（[architecture.md](docs/architecture.md)）与《目标验收表》（[acceptance_matrix.md](docs/acceptance_matrix.md)）
 - [x] `lceda-pro` CLI 环境探测器（`cli_probe.py`）与实时会话桥接层（`eda_bridge.py`）
 - [x] `JLCEDA Pro 4.1.78` 真实会话 `invoke --ext-uuid eda`、在线网表（Protel2 903 chars）、`SCH_Drc.check` 与 `doCrossProbeSelect` / `doSelectPrimitives` 画布高亮实测存证（[cli_verification.json](docs/cli_verification.json)）
 - [x] `.eprj3` 最终一致性日志解析器与确定性网表拓扑/假连接体检引擎（已在官方四层板 `rev3-4layer` 实测还原 `CH32V203C8T6` 294 器件全引脚拓扑与 0 误报）

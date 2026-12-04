@@ -7,11 +7,9 @@ name = "pinbridge-eda"
 version = "0.1.0"
 description = "面向嘉立创EDA专业版的原理图到嵌入式引脚定义、板级自检代码与改版同步 AI Agent"
 readme = "README.md"
+license = { text = "MIT" }
 requires-python = ">=3.10"
 dependencies = []
-
-[project.optional-dependencies]
-llm = ["openai>=1.50.0"]
 
 [project.scripts]
 pinbridge = "pinbridge_eda.cli:main"

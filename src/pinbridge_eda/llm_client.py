@@ -7,6 +7,7 @@ import os
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Callable
 
@@ -74,13 +75,20 @@ PROVIDER_PRESETS: dict[str, dict[str, str]] = {
         "vendor": "Anthropic（Claude）",
         "base_url": "https://api.anthropic.com/v1",
         "env_key": "ANTHROPIC_API_KEY",
-        "default_model": "claude-sonnet",
+        "default_model": "claude-sonnet-4-5",
     },
 }
 
 
 class LlmClientError(RuntimeError):
     """大模型 HTTP 请求或响应解析异常。"""
+
+
+def _is_native_anthropic_endpoint(base_url: str) -> bool:
+    parsed = urllib.parse.urlparse(base_url)
+    host = (parsed.hostname or "").lower()
+    path = parsed.path.lower()
+    return host == "api.anthropic.com" and "/openai" not in path and "/chat/completions" not in path
 
 
 def chat_completion(
@@ -92,29 +100,47 @@ def chat_completion(
     temperature: float = 0.1,
     proxy_url: str | None = None,
 ) -> dict[str, Any]:
-    """使用标准库 urllib 调用 OpenAI 兼容 /chat/completions 接口。"""
+    """使用标准库 urllib 调用 OpenAI 兼容或原生 Anthropic Messages 接口。"""
+    is_anthropic = _is_native_anthropic_endpoint(base_url)
     endpoint = base_url.rstrip("/")
-    if not endpoint.endswith("/chat/completions"):
-        endpoint = f"{endpoint}/chat/completions"
 
-    payload = json.dumps(
-        {
+    if is_anthropic:
+        if not endpoint.endswith("/messages"):
+            endpoint = f"{endpoint}/messages"
+        system_parts = [m["content"] for m in messages if m.get("role") == "system" and m.get("content")]
+        chat_messages = [
+            {"role": m.get("role", "user"), "content": m.get("content", "")}
+            for m in messages
+            if m.get("role") != "system"
+        ]
+        body_dict: dict[str, Any] = {
+            "model": model,
+            "max_tokens": 4096,
+            "temperature": temperature,
+            "messages": chat_messages,
+        }
+        if system_parts:
+            body_dict["system"] = "\n\n".join(system_parts)
+        headers = {
+            "Content-Type": "application/json",
+            "x-api-key": api_key,
+            "anthropic-version": "2023-06-01",
+        }
+    else:
+        if not endpoint.endswith("/chat/completions"):
+            endpoint = f"{endpoint}/chat/completions"
+        body_dict = {
             "model": model,
             "messages": messages,
             "temperature": temperature,
-        },
-        ensure_ascii=False,
-    ).encode("utf-8")
-
-    req = urllib.request.Request(
-        endpoint,
-        data=payload,
-        method="POST",
-        headers={
+        }
+        headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {api_key}",
-        },
-    )
+        }
+
+    payload = json.dumps(body_dict, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(endpoint, data=payload, method="POST", headers=headers)
 
     handlers: list[Any] = []
     if proxy_url:
@@ -137,10 +163,16 @@ def chat_completion(
     except json.JSONDecodeError as exc:
         raise LlmClientError(f"响应非有效 JSON: {exc.msg}") from exc
 
-    choices = data.get("choices") or []
     content = ""
-    if choices and isinstance(choices[0], dict):
-        content = str((choices[0].get("message") or {}).get("content") or "")
+    if is_anthropic:
+        blocks = data.get("content") or []
+        content = "".join(
+            str(b.get("text") or "") for b in blocks if isinstance(b, dict) and b.get("type") == "text"
+        )
+    else:
+        choices = data.get("choices") or []
+        if choices and isinstance(choices[0], dict):
+            content = str((choices[0].get("message") or {}).get("content") or "")
 
     return {
         "content": content,

@@ -35,14 +35,13 @@
 本项目深度结合 `.eprj3` 文件夹化源码解析与 `lceda-pro` CLI 实时控制，**不使用预设结果替代真实运行**，核心接入链路如下：
 
 1. **`.eprj3` 双向同步工程源码解析**：
-   - 遵循 V3 最终一致性日志格式（`{"type","id","ticket"}||{...}|`），按 `(type, id)` 取最大 `ticket` 并过滤 `||""` 与 `DELETE_DOC` 删除记录，直接读取 `.eprj3`、`sch/<名称>/*.esch2` 与 `pcb/*.epcb2` 中的元件、属性、引脚、导线及网络标签。
+   - 遵循 V3/V4 最终一致性日志格式（`{"type","id","ticket"}||{...}|`），按 `(type, id)` 取最大 `ticket` 并过滤 `||""` 与 `DELETE_DOC` 删除记录，直接读取 `.eprj3`、`sch/<名称>/*.esch2` 与 `pcb/*.epcb2` 中的元件、属性、引脚、导线及网络标签。
 2. **`lceda-pro` CLI 会话控制与扩展 API 调用**：
    - 通过 `lceda-pro open --path <project.eprj3>` 与 `lceda-pro invoke --session <id> --ext-uuid eda` 驱动本地嘉立创EDA专业版客户端：
-   - **`SCH_Netlist.getNetlist()` / `SCH_ManufactureData.getNetlistFile()`**：获取编辑器官方生成的精确原理图网表，作为外设拓扑与引脚映射的唯一客观真值源；
-   - **`SCH_PrimitiveComponent.getAll()` 与 `SCH_PrimitiveComponent.getAllPinsByPrimitiveId()`**：读取器件位号、器件属性、LCSC 编号及引脚准确电气属性；
+   - **`SCH_ManufactureData.getNetlistFile()` / `SCH_Netlist.getNetlist()`**：获取编辑器官方生成的精确原理图网表（如 Protel2 格式），作为外设拓扑与引脚映射的唯一客观真值源；
+   - **`SCH_PrimitiveComponent.getAll()`**：读取当前原理图器件的位号、图元 ID 与属性信息；
    - **`SCH_Drc.check()`**：触发真实原理图电气规则检查，提前拦截未连接、网络冲突或驱动风险；
-   - **`SCH_SelectControl.doSelectPrimitives()` / `doCrossProbeSelect()` 与 `PCB_SelectControl.doCrossProbeSelect()`**：在嘉立创EDA 原理图与 PCB 编辑器中实时高亮并交叉定位存在冲突、悬空或改版变更的关键器件；
-   - **`SCH_ManufactureData.getPngFile()`**：导出原理图渲染图用于报告归档与复核留痕。
+   - **`SCH_SelectControl.doSelectPrimitives()` / `doCrossProbeSelect()` / `zoomToSelectedPrimitives()`**（及规划扩展至 `PCB_SelectControl.doCrossProbeSelect()` 跨视图联动）：在嘉立创EDA 原理图编辑器中实时高亮、选中并居中定位存在冲突、悬空或改版变更的关键器件。
 
 ---
 
@@ -50,7 +49,7 @@
 
 | 目标编号 | 核心目标 | 量化验收方法 |
 | :--- | :--- | :--- |
-| **G1** | **`.eprj3` V3 日志规范解析与容错** | 支持真实 `.eprj3` 目录结构、高 `ticket` 覆盖、`\|\|""` 与 `DELETE_DOC` 删除语义；遇到损坏 JSON 行不崩溃并输出结构化诊断告警。 |
+| **G1** | **`.eprj3` V3/V4 日志规范解析与容错** | 支持真实 `.eprj3` 目录结构、高 `ticket` 覆盖、`\|\|""` 与 `DELETE_DOC` 删除语义；遇到损坏 JSON 行不崩溃并输出结构化诊断告警。 |
 | **G2** | **CLI 真实网表提取、假连接体检与人话 DRC** | 通过 `lceda-pro` 成功拉取 `SCH_Netlist` 与 `SCH_Drc` 结果，构建 `MCU引脚 ↔ 网络 ↔ 外设器件` 拓扑图，自动检出重复引脚、悬空网络、网络标签大小写/近似拼写假连接（如 `VCC_3V3` vs `Vcc_3V3`）与缺失位号/封装异常，并将 DRC 报错翻译为可定位的修复建议。 |
 | **G3** | **零幻觉引脚定义与 Bring-up 代码生成** | 基于真实网表拓扑生成 `board_pins.h` 引脚宏定义与板级最小自检代码（LED/按键/UART/I2C），并通过确定性一致性校验器断言：生成代码中的每个引脚名、外设极性 100% 源自网表。 |
 | **G4** | **改版语义 Diff 与编辑器高亮联动** | 对比两版 `.eprj3` 工程过滤坐标/ticket 噪音，输出引脚与外设变更清单及固件 Diff 补丁，并调用 `SCH_SelectControl` / `PCB_SelectControl` 在编辑器中实时高亮变更或异常器件。 |
@@ -74,7 +73,7 @@
 
 ## 6. 多厂商全球大模型接入与实测矩阵
 
-- **接入方式**：通过零第三方依赖的标准 OpenAI 兼容客户端（`src/pinbridge_eda/llm_client.py`）接入多厂商推理 API，支持低 Token 拓扑压缩与零幻觉校验门禁自动纠错闭环，并封装为标准 `Agent Skill`（`skills/pinbridge-eda/SKILL.md`）。
+- **接入方式**：通过零第三方依赖的多厂商大模型推理客户端（`src/pinbridge_eda/llm_client.py`）统一接入 OpenAI 兼容协议及原生 Anthropic 协议，依托本地拓扑剪枝与零幻觉门禁自修复闭环，不仅适配主流旗舰大模型，也确保高性价比/轻量国产模型稳定产出 0 幻觉可用代码；同步封装为标准 `Agent Skill`（`skills/pinbridge-eda/SKILL.md`）。
 - **实测厂商矩阵（10 家全球模型，确保 ≥ 6 家全量通过）**：使用完全相同的 3 套测试工程与统一评估脚本，横向实测以下 10 家全球主流大模型厂商并保留首轮通过率、自修复后通过率、耗时与 Token 消耗日志：
   1. **Google**（Gemini 系列）
   2. **Anthropic**（Claude 系列）

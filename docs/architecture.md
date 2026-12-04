@@ -11,7 +11,8 @@
 ```text
 +-------------------------------------------------------------------+
 | 5. 交互与双形态交付层                                             |
-|    - 独立 CLI Agent（pinbridge probe / analyze / generate / diff / highlight / bench） |
+|    - 独立 CLI Agent（pinbridge: probe / analyze / generate /      |
+|      diff / highlight / bench）                                   |
 |    - 标准 Agent Skill（skills/pinbridge-eda/SKILL.md）            |
 +-------------------------------------------------------------------+
                                   │
