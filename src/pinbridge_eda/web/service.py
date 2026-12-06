@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import os
 import re
 import time
 import urllib.parse
@@ -84,17 +85,61 @@ def validate_project_path(path_str: str) -> Path:
     return target
 
 
+def _example_catalog() -> list[tuple[str, str, str, Path]]:
+    ex_root = _repo_root() / "examples"
+    return [
+        (
+            "01_normal_stm32_board",
+            "示例1 · 正常开发板（STM32）",
+            "健康电路板 · 验证零幻觉生成代码与编译通过",
+            ex_root / "01_normal_stm32_board",
+        ),
+        (
+            "02_faulty_diagnostics_board",
+            "示例2 · 故障排错板（故意带错）",
+            "含假连接/重名/损坏行 · 验证安全拦截与人话诊断",
+            ex_root / "02_faulty_diagnostics_board",
+        ),
+        (
+            "03_revision_v1",
+            "示例3 · 改版对比（V1 旧版）",
+            "改版前基准工程 · 与 V2 一起测硬件改版 Diff",
+            ex_root / "03_revision_v1_v2" / "v1",
+        ),
+        (
+            "03_revision_v2",
+            "示例3 · 改版对比（V2 新版）",
+            "改版后新工程（换脚/改封装/新增电阻/挪坐标噪音）",
+            ex_root / "03_revision_v1_v2" / "v2",
+        ),
+    ]
+
+
+def _friendly_display_name(project_root: str, fallback: str) -> str:
+    """将内置公开测试样例的路径映射为通俗易懂的中文展示名称。"""
+    norm_target = os.path.normcase(os.path.normpath(str(project_root or "")))
+    for _key, friendly_name, _desc, path in _example_catalog():
+        if os.path.normcase(os.path.normpath(str(path))) == norm_target:
+            return friendly_name
+    return fallback
+
+
+def _normalize_recent_projects(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    normalized: list[dict[str, Any]] = []
+    for item in items:
+        copied = dict(item)
+        copied["name"] = _friendly_display_name(
+            str(copied.get("path") or ""),
+            str(copied.get("name") or ""),
+        )
+        normalized.append(copied)
+    return normalized
+
+
 def list_public_examples() -> list[dict[str, str]]:
     """列出仓库 examples/ 中的公开可复现样例工程（绝不扫描用户个人工程目录）。"""
-    ex_root = _repo_root() / "examples"
-    candidates = [
-        ("01_normal_stm32_board", "01_normal_stm32_board", "公开样例 · 正常 STM32 多外设板", ex_root / "01_normal_stm32_board"),
-        ("02_faulty_diagnostics_board", "02_faulty_diagnostics_board", "公开样例 · 含假连接与解析告警故障板", ex_root / "02_faulty_diagnostics_board"),
-        ("03_revision_v1", "rev_v1 (03_revision)", "改版基准 V1", ex_root / "03_revision_v1_v2" / "v1"),
-        ("03_revision_v2", "rev_v2 (03_revision)", "改版对比 V2", ex_root / "03_revision_v1_v2" / "v2"),
-    ]
     out: list[dict[str, str]] = []
-    for key, name, desc, path in candidates:
+    for key, name, desc, path in _example_catalog():
         if path.is_dir():
             out.append({"key": key, "name": name, "desc": desc, "path": str(path)})
     return out
@@ -160,7 +205,7 @@ def get_status() -> dict[str, Any]:
         "eda": probe_eda_status(),
         "compiler": {"name": compiler[0], "path": compiler[1]} if compiler else None,
         "examples": list_public_examples(),
-        "recent_projects": load_recent_projects(),
+        "recent_projects": _normalize_recent_projects(load_recent_projects()),
         "active_model": models_pub.get("active"),
         "configured_model_count": len(models_pub.get("configured") or []),
     }
@@ -336,11 +381,17 @@ def run_analyze(
     diagnostics_cards = _enrich_diagnostics(analysis, drc_zh)
     smt_summary = _build_smt_summary(analysis)
 
+    display_name = _friendly_display_name(
+        str(analysis.get("project_root") or ""),
+        str(analysis.get("project_name") or Path(analysis["project_root"]).name),
+    )
+    analysis["project_name"] = display_name
+
     health = analysis.get("project_health") or {}
     if not health.get("is_orphan_index") and health.get("has_schematics"):
         record_recent_project(
             {
-                "name": analysis.get("project_name") or Path(analysis["project_root"]).name,
+                "name": display_name,
                 "path": analysis["project_root"],
                 "mcu": (analysis.get("mcu") or {}).get("name") or "",
                 "components": analysis.get("component_count", 0),
@@ -359,7 +410,7 @@ def run_analyze(
         "smt_summary": smt_summary,
         "live": live_data,
         "live_fallback_hint": live_hint,
-        "recent_projects": load_recent_projects(),
+        "recent_projects": _normalize_recent_projects(load_recent_projects()),
     }
 
 

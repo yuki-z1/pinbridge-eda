@@ -100,8 +100,10 @@ class WebServerTest(unittest.TestCase):
         status_json = json.loads(raw.decode("utf-8"))
         self.assertTrue(status_json["ok"])
         self.assertTrue(status_json["service_ready"])
+        ex_keys = [item["key"] for item in status_json["examples"]]
         ex_names = [item["name"] for item in status_json["examples"]]
-        self.assertIn("01_normal_stm32_board", ex_names)
+        self.assertIn("01_normal_stm32_board", ex_keys)
+        self.assertTrue(any("示例1" in n for n in ex_names))
 
         # 正常工程分析：真实坐标 + pcb_skipped + smt_summary
         normal_dir = ROOT / "examples" / "01_normal_stm32_board"
