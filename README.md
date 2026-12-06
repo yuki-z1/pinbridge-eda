@@ -20,7 +20,7 @@
 - **平价模型与旗舰模型同等高水准**：本地网表剪枝使提示词体积大幅压缩，结合“裁判拦截 + 自动自修复”闭环，让高性价比/轻量国产模型也能稳定达到 100% 零幻觉通过率，避免画板/写码场景下“只靠昂贵顶配模型才能跑通”的门槛。
 - **嘉立创 BOM / SMT 贴片友好度体检**：自动统计立创基础库（`Basic Part`）与扩展库（`Extended Part`）占比，识别缺封装/缺 C 码器件并提示替换基础库降低贴片换料费用。
 - **改版语义 Diff 引擎（`diff_engine.py`）**：彻底过滤器件/导线坐标移动、匿名网络编号抖动与 `ticket` 递增噪音，精准检出主控换脚、器件 BOM 增删改，输出标准 Unified Diff 补丁与画布联动高亮目标清单。
-- **统一总入口 CLI（`pinbridge`）与 `Agent Skill`**：支持 `probe / analyze / generate / diff / highlight / bench` 6 大子命令（全部支持 `--json`），内置 3 套公开可复现 `.eprj3` 样例（`examples/`）、分层跑分脚本（`benchmarks/`）与 11 家全球模型厂商兼容模板（含 `MiniMax M4`）。
+- **统一总入口 CLI（`pinbridge`）、`Agent Skill` 与零依赖本地网页工作台**：支持 `probe / analyze / generate / verify / diff / highlight / bench / web` 8 大子命令（全部支持 `--json`），提供离线双击可用的纯标准库本地工作台（`start_workbench.bat` / `pinbridge web`）、输入防呆与分级报错（孤立 `.eprj3` 真实文件清单、子目录自动向上定位、`--mcu` 手动指定、缺 PCB 跳过板图检查），内置 3 套公开可复现 `.eprj3` 样例（`examples/`）、分层跑分脚本（`benchmarks/`）与 11 家全球模型厂商兼容模板（含 `MiniMax M4`）。
 
 ## 目录结构
 
@@ -48,15 +48,16 @@ pinbridge-eda/
 │   └── pinbridge_eda/
 │       ├── __init__.py
 │       ├── __main__.py        # python -m pinbridge_eda 入口
-│       ├── cli.py             # 统一总入口 CLI（probe/analyze/generate/diff/highlight/bench）
+│       ├── cli.py             # 统一总入口 CLI（probe/analyze/generate/verify/diff/highlight/bench/web）
 │       ├── cli_probe.py       # 本机 lceda-pro CLI 环境与 API 探测
 │       ├── diff_engine.py     # 改版语义 Diff 引擎与 Unified Diff 补丁生成
 │       ├── eda_bridge.py      # lceda-pro 会话、在线网表、DRC 与画布高亮桥接
-│       ├── eprj3_parser.py    # .eprj3 多文档容器最终一致性解析器
-│       ├── firmware_gen.py    # board_pins.h / 自检代码生成与人话 DRC
-│       ├── llm_client.py      # 零依赖 OpenAI 兼容多厂商模型客户端与自修复闭环
-│       ├── topology_engine.py # 确定性网表拓扑恢复与假连接体检引擎
-│       └── verifier.py        # 零幻觉校验门禁与 C 编译器语法检查
+│       ├── eprj3_parser.py    # .eprj3 多文档容器最终一致性解析器（含孤立索引防呆）
+│       ├── firmware_gen.py    # board_pins.h / 自检代码生成、分级门禁与人话 DRC
+│       ├── llm_client.py      # 零依赖多厂商模型客户端（OpenAI/Anthropic 与 sk-sp- 错配拦截）
+│       ├── topology_engine.py # 确定性网表拓扑恢复、坐标提取与假连接体检引擎
+│       ├── verifier.py        # 零幻觉校验门禁与 C 编译器语法检查
+│       └── web/               # 零第三方依赖本地网页工作台（http.server 纯 JSON + 静态前端解耦）
 ├── tests/
 │   └── test_cli.py            # 统一 CLI 6 个子命令单元测试
 │   ├── test_diff_engine.py    # 噪音过滤、信号换脚与补丁生成单元测试
@@ -103,12 +104,16 @@ $env:PYTHONPATH = "src"
 # 1) 探测本机 lceda-pro CLI 与 API 环境
 python -m pinbridge_eda probe
 
-# 2) 解析 .eprj3 工程并执行假连接体检（加 --live 可同时拉取在线网表与 SCH_Drc）
-python -m pinbridge_eda analyze <project_dir>
+# 2) 解析 .eprj3 工程并执行假连接体检（支持 --project 别名、--mcu 手动指定主控、--live 在线兜底）
+python -m pinbridge_eda analyze <project_dir> --mcu U1
+python -m pinbridge_eda analyze --project <project_dir> --live
 
 # 3) 生成 board_pins.h、bringup_test.c 与含 SMT 摘要的 report.md（可选 --provider 启用 LLM 自修复闭环）
-python -m pinbridge_eda generate examples/01_normal_stm32_board --out outputs/ex01_normal
+python -m pinbridge_eda generate examples/01_normal_stm32_board --out outputs/ex01_normal --mcu U1
 python -m pinbridge_eda generate examples/01_normal_stm32_board --out outputs/ex01_llm --provider deepseek
+
+# 3.1) 外部编程宿主编写固件后，一键过零幻觉与 C 编译校验
+python -m pinbridge_eda verify <project_dir> --header outputs/ex01_normal/board_pins.h --source outputs/ex01_normal/bringup_test.c
 
 # 4) 对比 V1/V2 工程改版语义差异，输出补丁并在编辑器中联动高亮
 python -m pinbridge_eda diff examples/03_revision_v1_v2/v1 examples/03_revision_v1_v2/v2 --out outputs/ex03_diff
@@ -117,10 +122,33 @@ python -m pinbridge_eda diff <v1_dir> <v2_dir> --highlight
 # 5) 在运行中的嘉立创EDA原理图画布中按位号/网络高亮定位
 python -m pinbridge_eda highlight --components U1,U5 --nets IMU_CS
 
-# 6) 查看预置的 11 家全球模型并执行分层横向跑分（--dry-run 可离线验证 3 套样例基线与压缩率）
+# 6) 查看预置的 11 家全球模型并执行分层横向跑分（仅限按量 API；--dry-run 可离线验证 3 套样例基线与压缩率）
 python -m pinbridge_eda bench --list-providers
 python benchmarks/run_benchmark.py --dry-run
+
+# 7) 启动零第三方依赖本地网页工作台（也可在 Windows 双击根目录 start_workbench.bat）
+python -m pinbridge_eda web --host 127.0.0.1 --port 8765
 ```
+
+## 已购 Token Plan / Coding Plan 用户零额外花费接入指南
+
+如果您已订阅编程套餐（例如阿里云百炼 Coding Plan / Token Plan 或火山方舟 Coding Plan），**无需任何反代、破译或额外按量充值**：
+
+1. **推荐工作流（零反代直接复用个人编程宿主）**：直接在您个人合法授权的编程宿主（CLI / IDE 插件等）中启用本仓库 [Agent Skill](skills/pinbridge-eda/SKILL.md)，让宿主通过标准命令调用本地硬件工具完成取数与校验：
+   - `pinbridge analyze <project_dir> --json`（本地提取网表拓扑与诊断，无大模型费用）
+   - `pinbridge diff <v1_dir> <v2_dir> --json`（改版差异对比）
+   - `pinbridge highlight ...`（联动嘉立创画布定位）
+   - `pinbridge verify <project_dir> --header board_pins.h --source bringup_test.c`（编程宿主写完固件后过零幻觉与 C 编译核验）
+2. **工作台 / `generate` 直连专属端点与防错配拦截**：
+   - 阿里云百炼 Coding Plan（密钥常以 `sk-sp-` 开头）：
+     - OpenAI 兼容：`https://coding.dashscope.aliyuncs.com/v1`
+     - Anthropic 兼容：`https://coding.dashscope.aliyuncs.com/apps/anthropic`
+   - 火山方舟 Coding Plan：
+     - OpenAI 兼容：`https://ark.cn-beijing.volces.com/api/coding/v3`
+     - Anthropic 兼容：`https://ark.cn-beijing.volces.com/api/coding`
+   - 系统内置 `sk-sp-` 错配拦截：一旦检测到 `sk-sp-` 订阅密钥被填写到按量计费地址（如 `dashscope.aliyuncs.com/compatible-mode/v1`），工作台与客户端会在请求发出前硬阻断并提示改填订阅专属地址，避免产生意外按量扣费。
+3. **合规红线**：
+   - **严禁将 Token Plan / Coding Plan 订阅密钥或专属端点用于 `pinbridge bench` 或 `benchmarks/run_benchmark.py` 等自动化批量压测**（CLI 与跑分脚本已内置自动拦截）。订阅套餐仅限于您个人在官方许可环境下交互式开发使用。
 
 ## 安全与隐私说明
 
@@ -141,4 +169,5 @@ python benchmarks/run_benchmark.py --dry-run
 - [x] 引脚头文件 `board_pins.h`、Bring-up 自检代码生成、人话 DRC 与零幻觉校验门禁（官方四层板信号引脚覆盖率 `100%` 且通过 `sdcc 4.5.0` 编译检查）
 - [x] 改版语义 Diff 引擎（`diff_engine.py`）、统一总入口 CLI（`cli.py`）与完善版 `Agent Skill`
 - [x] 3 套公开可复现 `.eprj3` 样例（[examples/](examples/README.md)）、嘉立创 BOM SMT 友好度报告与旗舰/平价模型分层跑分脚本（[benchmarks/](benchmarks/README.md)）
+- [x] 输入防呆与门禁分级报错、`verify` 校验子命令、Token Plan / Coding Plan 合规防错配护栏与零依赖本地网页工作台（`pinbridge web` / `start_workbench.bat`，34 项单元测试全绿）
 - [ ] 多厂商真实 API 跑分数据归档与项目演示视频录制（[video_plan.md](docs/video_plan.md)）
