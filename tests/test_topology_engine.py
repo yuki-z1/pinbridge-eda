@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from pinbridge_eda.topology_engine import analyze_project, transform_pin_tip
+from pinbridge_eda.topology_engine import _detect_pcb_layers, analyze_project, transform_pin_tip
 
 
 def _build_synthetic_board(root: Path, include_faults: bool = False) -> Path:
@@ -197,6 +197,29 @@ class TestTopologyEngine(unittest.TestCase):
             self.assertIn("SINGLE_PIN_NET", by_code)
             self.assertIn("DUPLICATE_DESIGNATOR", by_code)
             self.assertEqual(by_code["DUPLICATE_DESIGNATOR"]["targets"], ["R99"])
+
+    def test_detect_pcb_layers_ignores_unused_inner_and_non_copper_layers(self) -> None:
+        fake_parsed = {
+            "pcbs": [
+                {
+                    "records": {
+                        'LAYER:["LAYER",1]': {"data": {"layerType": "TOP", "layerName": "Top Layer", "use": True}},
+                        'LAYER:["LAYER",2]': {"data": {"layerType": "BOTTOM", "layerName": "Bottom Layer", "use": True}},
+                        'LAYER:["LAYER",3]': {"data": {"layerType": "TOP_SILK", "layerName": "Top Silkscreen Layer", "use": True}},
+                        'LAYER:["LAYER",54]': {"data": {"layerType": "3D_SHELL_TOP", "layerName": "3D Top Layer", "use": True}},
+                        'LAYER:["LAYER",15]': {"data": {"layerType": "SIGNAL", "layerName": "Inner1", "use": True}},
+                        'LAYER:["LAYER",16]': {"data": {"layerType": "SIGNAL", "layerName": "Inner2", "use": True}},
+                        **{
+                            f'LAYER:["LAYER",{16 + i}]': {
+                                "data": {"layerType": "SIGNAL", "layerName": f"Inner{2 + i}", "use": False}
+                            }
+                            for i in range(1, 9)
+                        },
+                    }
+                }
+            ]
+        }
+        self.assertEqual(_detect_pcb_layers(fake_parsed), 4)
 
 
 if __name__ == "__main__":

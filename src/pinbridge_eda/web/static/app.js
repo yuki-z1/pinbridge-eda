@@ -544,12 +544,14 @@
     var focusPart = null;
     if (S.locatePart) {
       var curCard = cards.find(function (c) { return c.id === S.locateId; });
-      var tone = (curCard && curCard.severity === "bad") ? "bad" : "warn";
+      var tone = curCard ? (curCard.severity === "bad" ? "bad" : "warn") : "ok";
       tones[S.locatePart] = tone;
       focusPart = S.locatePart;
-      $("canvasTip").textContent = "已定位：" + S.locatePart + " · " + (curCard ? curCard.title : "");
+      $("canvasTip").textContent = "已定位：" + S.locatePart + (curCard ? " · " + curCard.title : " · 器件高亮");
     } else {
-      $("canvasTip").textContent = "点左边任意一条诊断的「定位」，这里会高亮对应器件。";
+      $("canvasTip").textContent = cards.length
+        ? "点左边诊断的「定位」，或直接点击画布中的任意器件。"
+        : "直接点击画布中的任意器件（如 U1），即可聚焦并联动嘉立创定位。";
     }
     var preview = ana.layout_preview || { components: [], wires: [], bounds: {} };
     if (!(preview.components || []).length) {
@@ -642,7 +644,7 @@
     var off = isIncompleteProject() || !S.locatePart;
     btn.classList.remove("ok");
     btn.classList.toggle("is-off", off);
-    btn.title = off ? "先选一条带器件位号的诊断「定位」" : "将高亮同步到嘉立创真实画布";
+    btn.title = off ? "先点诊断「定位」或直接点击画布中的任意器件" : "将高亮同步到嘉立创真实画布";
     btn.textContent = "同步到嘉立创画布";
   }
 
@@ -1406,12 +1408,18 @@
       var pid = node.getAttribute("data-part");
       var cards = (S.analyzeData && S.analyzeData.diagnostics_cards) || [];
       var match = cards.find(function (c) { return c.target_part === pid; });
+      S.locatePart = pid;
+      S.locateId = match ? match.id : null;
+      renderCheckPage();
       if (match) {
-        S.locateId = match.id;
-        S.locatePart = pid;
-        renderCheckPage();
         var cardEl = document.querySelector('#diagList .diag[data-diag="' + match.id + '"]');
         if (cardEl) cardEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+      var eda = S.status && S.status.eda;
+      if (!S.syncing && eda && eda.cli_found && S.projectPath && !isIncompleteProject()) {
+        syncToEda({ components: [pid] }, S.projectPath, { button: $("btnSync"), silentOffline: false });
+      } else {
+        toast("已定位到 " + pid);
       }
     });
 

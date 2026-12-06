@@ -741,7 +741,7 @@ def run_schematic_diagnostics(parsed_project: dict[str, Any], topology: dict[str
 
 
 def _detect_pcb_layers(parsed: dict[str, Any]) -> int | None:
-    """从已解析 PCB 文档中尽量推断铜层数（仅在有 PCB 文档且含铜层定义时返回）。"""
+    """从已解析 PCB 文档中推断已启用的真实铜层数（过滤 use=False 预留内层与非铜层）。"""
     pcbs = parsed.get("pcbs") or []
     if not pcbs:
         return None
@@ -752,9 +752,16 @@ def _detect_pcb_layers(parsed: dict[str, Any]) -> int | None:
             if not key.startswith("LAYER:"):
                 continue
             data = rec.get("data") or {}
-            layer_type = str(data.get("type") or data.get("layerType") or "").upper()
-            name = str(data.get("name") or "").upper()
-            if "COPPER" in layer_type or "SIGNAL" in layer_type or name in {"TOP", "BOTTOM"} or name.startswith("INNER"):
+            if data.get("use") is False:
+                continue
+            layer_type = str(data.get("layerType") or data.get("type") or "").strip().upper()
+            layer_name = str(data.get("layerName") or data.get("name") or "").strip().upper()
+            is_copper = (
+                layer_type in {"TOP", "BOTTOM", "SIGNAL", "PLANE", "INNER", "COPPER"}
+                or layer_name in {"TOP", "TOP LAYER", "BOTTOM", "BOTTOM LAYER"}
+                or layer_name.startswith("INNER")
+            )
+            if is_copper:
                 copper_layers += 1
         if copper_layers > 0:
             return copper_layers
