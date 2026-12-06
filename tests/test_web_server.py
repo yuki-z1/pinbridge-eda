@@ -118,6 +118,13 @@ class WebServerTest(unittest.TestCase):
         self.assertIn("total_count", res["smt_summary"])
         self.assertIn("basic_count", res["smt_summary"])
 
+        # 连续分析 3 个不同样例后，recent_projects 最多保留最近 2 条
+        faulty_dir = ROOT / "examples" / "02_faulty_diagnostics_board"
+        v1_dir = ROOT / "examples" / "03_revision_v1_v2" / "v1"
+        self._post_json("/api/analyze", {"project_path": str(faulty_dir)})
+        _, third_res = self._post_json("/api/analyze", {"project_path": str(v1_dir)})
+        self.assertEqual(len(third_res["recent_projects"]), 2)
+
         # 孤立 .eprj3 索引文件分析
         orphan_dir = Path(self._tmp.name) / "lonely_index"
         orphan_dir.mkdir(parents=True, exist_ok=True)

@@ -255,9 +255,10 @@
 
   function renderProjectMenu() {
     var html = "";
-    if (S.recentProjects && S.recentProjects.length) {
+    var recentList = (S.recentProjects || []).slice(0, 2);
+    if (recentList.length) {
       html += '<div class="menu-cap">最近本地工程（仅本机缓存）</div>';
-      S.recentProjects.forEach(function (rp) {
+      recentList.forEach(function (rp) {
         var cur = S.projectPath && rp.path === S.projectPath;
         html += '<button class="menu-item" data-pick-path="' + esc(rp.path) + '" type="button"><span>' +
           '<span class="t">' + esc(rp.name) + "</span>" +

@@ -43,8 +43,11 @@ def _write_json(path: Path, payload: Any) -> None:
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+MAX_RECENT_PROJECTS = 2
+
+
 def load_recent_projects() -> list[dict[str, Any]]:
-    """读取最近打开工程列表（最多 10 条，按最近时间倒序）。"""
+    """读取最近打开工程列表（最多 2 条，按最近时间倒序）。"""
     path = get_data_dir() / "recent_projects.json"
     data = _read_json(path, [])
     if not isinstance(data, list):
@@ -53,11 +56,11 @@ def load_recent_projects() -> list[dict[str, Any]]:
     for item in data:
         if isinstance(item, dict) and item.get("path"):
             valid.append(item)
-    return valid[:10]
+    return valid[:MAX_RECENT_PROJECTS]
 
 
 def record_recent_project(entry: dict[str, Any]) -> list[dict[str, Any]]:
-    """写入最近工程缓存，按规范化路径去重并保持最多 10 条。"""
+    """写入最近工程缓存，按规范化路径去重并保持最多 2 条。"""
     target_path = str(entry.get("path") or "").strip()
     if not target_path:
         return load_recent_projects()
@@ -74,7 +77,7 @@ def record_recent_project(entry: dict[str, Any]) -> list[dict[str, Any]]:
         "nets": int(entry.get("nets") or 0),
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
-    updated = [new_entry, *filtered][:10]
+    updated = [new_entry, *filtered][:MAX_RECENT_PROJECTS]
     _write_json(get_data_dir() / "recent_projects.json", updated)
     return updated
 
