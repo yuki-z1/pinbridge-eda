@@ -1,0 +1,242 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from pinbridge_eda.web.server import create_server
+
+
+class WebServerTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self._old_home = os.environ.get("PINBRIDGE_HOME")
+        os.environ["PINBRIDGE_HOME"] = str(Path(self._tmp.name) / "pinbridge_home")
+
+        self.server = create_server("127.0.0.1", 0)
+        self.port = self.server.server_address[1]
+        self.base_url = f"http://127.0.0.1:{self.port}"
+        self._thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self._thread.start()
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self._thread.join(timeout=2)
+        if self._old_home is None:
+            os.environ.pop("PINBRIDGE_HOME", None)
+        else:
+            os.environ["PINBRIDGE_HOME"] = self._old_home
+        self._tmp.cleanup()
+
+    def _get(self, path: str) -> tuple[int, str, bytes]:
+        req = urllib.request.Request(f"{self.base_url}{path}", method="GET")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return resp.status, resp.headers.get("Content-Type", ""), resp.read()
+
+    def _post_json(self, path: str, payload: dict) -> tuple[int, dict]:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.base_url}{path}",
+            data=data,
+            headers={"Content-Type": "application/json; charset=utf-8"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            try:
+                body = json.loads(exc.read().decode("utf-8"))
+            finally:
+                exc.close()
+            return exc.code, body
+
+    def test_static_assets_and_decoupling_hygiene(self) -> None:
+        for route, expected_mime in [
+            ("/", "text/html"),
+            ("/style.css", "text/css"),
+            ("/app.js", "application/javascript"),
+        ]:
+            status, ctype, raw = self._get(route)
+            self.assertEqual(status, 200)
+            self.assertIn(expected_mime, ctype)
+            self.assertGreater(len(raw), 100)
+
+        web_py_dir = SRC / "pinbridge_eda" / "web"
+        for py_file in web_py_dir.glob("*.py"):
+            content = py_file.read_text(encoding="utf-8")
+            self.assertIsNone(
+                re.search(r"<\s*(div|style|script|html|body)\b", content, re.IGNORECASE),
+                f"{py_file.name} 不应包含 HTML/CSS/JS 标签拼接",
+            )
+
+        static_dir = web_py_dir / "static"
+        external_ref_re = re.compile(
+            r"""(?:src|href)\s*=\s*["']https?://|@import\s+url\(["']?https?://|fetch\(\s*["']https?://""",
+            re.IGNORECASE,
+        )
+        for st_file in [static_dir / "index.html", static_dir / "style.css", static_dir / "app.js"]:
+            text = st_file.read_text(encoding="utf-8")
+            self.assertIsNone(external_ref_re.search(text), f"{st_file.name} 不应包含外部 HTTP/HTTPS CDN 或远程脚本引用")
+            self.assertNotIn("sk-demo", text, f"{st_file.name} 不应包含假密钥 Mock 数据")
+
+    def test_status_and_analyze_normal_orphan_and_oversized_guard(self) -> None:
+        status, _, raw = self._get("/api/status")
+        self.assertEqual(status, 200)
+        status_json = json.loads(raw.decode("utf-8"))
+        self.assertTrue(status_json["ok"])
+        self.assertTrue(status_json["service_ready"])
+        ex_names = [item["name"] for item in status_json["examples"]]
+        self.assertIn("01_normal_stm32_board", ex_names)
+
+        # 正常工程分析：真实坐标 + pcb_skipped + smt_summary
+        normal_dir = ROOT / "examples" / "01_normal_stm32_board"
+        code, res = self._post_json("/api/analyze", {"project_path": str(normal_dir)})
+        self.assertEqual(code, 200)
+        self.assertTrue(res["ok"])
+        analysis = res["analysis"]
+        self.assertTrue(analysis["pcb_skipped"])
+        self.assertGreater(len(analysis["layout_preview"]["components"]), 0)
+        self.assertIn("x", analysis["layout_preview"]["components"][0])
+        self.assertIn("y", analysis["layout_preview"]["components"][0])
+        self.assertIn("total_count", res["smt_summary"])
+        self.assertIn("basic_count", res["smt_summary"])
+
+        # 孤立 .eprj3 索引文件分析
+        orphan_dir = Path(self._tmp.name) / "lonely_index"
+        orphan_dir.mkdir(parents=True, exist_ok=True)
+        (orphan_dir / "lonely.eprj3").write_text('["DOCTYPE","PROJECT","1.0"]', encoding="utf-8")
+        code, orphan_res = self._post_json("/api/analyze", {"project_path": str(orphan_dir)})
+        self.assertEqual(code, 200)
+        self.assertTrue(orphan_res["analysis"]["project_health"]["is_orphan_index"])
+        self.assertGreater(len(orphan_res["analysis"]["file_checklist"]), 0)
+
+        # 超过 2000 个文件的目录防呆拦截
+        huge_dir = Path(self._tmp.name) / "huge_dir"
+        huge_dir.mkdir(parents=True, exist_ok=True)
+        for idx in range(2005):
+            (huge_dir / f"f_{idx}.txt").write_bytes(b"1")
+        code, err_res = self._post_json("/api/analyze", {"project_path": str(huge_dir)})
+        self.assertEqual(code, 400)
+        self.assertFalse(err_res["ok"])
+        self.assertIn("2000", err_res["error"])
+
+    def test_generate_diff_highlight_and_layout_check(self) -> None:
+        normal_dir = ROOT / "examples" / "01_normal_stm32_board"
+        faulty_dir = ROOT / "examples" / "02_faulty_diagnostics_board"
+        v1_dir = ROOT / "examples" / "03_revision_v1_v2" / "v1"
+        v2_dir = ROOT / "examples" / "03_revision_v1_v2" / "v2"
+
+        # 生成固件与校验轨迹
+        code, gen_res = self._post_json("/api/generate", {"project_path": str(normal_dir)})
+        self.assertEqual(code, 200)
+        self.assertTrue(gen_res["ok"])
+        self.assertFalse(gen_res["blocked"])
+        self.assertTrue(gen_res["pcb_skipped"])
+        self.assertIn("board_pins_h", gen_res["artifacts"])
+        self.assertIn("bringup_test_c", gen_res["artifacts"])
+        self.assertGreater(len(gen_res["artifacts"]["verify_trace"]), 0)
+
+        # 改版对比
+        code, diff_res = self._post_json(
+            "/api/diff",
+            {"v1_path": str(v1_dir), "v2_path": str(v2_dir)},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(diff_res["ok"])
+        self.assertIn("kpi_counts", diff_res)
+
+        # 离线高亮（Mock list_sessions 返回空列表且不自动启动外部客户端）
+        with (
+            patch("pinbridge_eda.web.service.list_sessions", return_value=[]),
+            patch("pinbridge_eda.web.service.open_project", side_effect=OSError("no gui session")),
+        ):
+            code, hl_res = self._post_json(
+                "/api/highlight",
+                {"components": ["U1"], "project_path": str(normal_dir)},
+            )
+        self.assertEqual(code, 200)
+        self.assertFalse(hl_res["ok"])
+        self.assertTrue(hl_res["offline"])
+
+        # 图面体检：原理图扫描 + 缺 PCB 标记 pcb_skipped=True + 预留双槽位字段
+        code, sch_layout = self._post_json(
+            "/api/layout-check",
+            {"project_path": str(faulty_dir), "kind": "sch"},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(sch_layout["ok"])
+        self.assertGreater(len(sch_layout["items"]), 0)
+        first_item = sch_layout["items"][0]
+        self.assertIn("crop_image_url", first_item)
+        self.assertIn("crop_svg", first_item)
+
+        code, pcb_layout = self._post_json(
+            "/api/layout-check",
+            {"project_path": str(normal_dir), "kind": "pcb"},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(pcb_layout["pcb_skipped"])
+
+    def test_models_empty_and_subscription_mismatch_guard(self) -> None:
+        status, _, raw = self._get("/api/models")
+        self.assertEqual(status, 200)
+        models_state = json.loads(raw.decode("utf-8"))
+        self.assertEqual(models_state["configured"], [])
+        self.assertIsNone(models_state["active"])
+
+        # sk-sp- 错配按量端点 -> 400 阻断
+        code, bad_res = self._post_json(
+            "/api/models",
+            {
+                "action": "save",
+                "kind": "preset",
+                "preset": "aliyun_qwen",
+                "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                "api_key": "sk-sp-test1234567890",
+            },
+        )
+        self.assertEqual(code, 400)
+        self.assertFalse(bad_res["ok"])
+        self.assertTrue(bad_res["blocked_by_mismatch"])
+
+        # 改用百炼 Coding Plan 专属端点 -> 保存成功并脱敏返回
+        code, ok_res = self._post_json(
+            "/api/models",
+            {
+                "action": "save",
+                "kind": "preset",
+                "preset": "aliyun_qwen",
+                "base_url": "https://coding.dashscope.aliyuncs.com/v1",
+                "api_key": "sk-sp-test1234567890",
+            },
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(ok_res["ok"])
+        self.assertEqual(len(ok_res["configured"]), 1)
+
+        _, _, after_raw = self._get("/api/models")
+        after_json = json.loads(after_raw.decode("utf-8"))
+        saved = after_json["configured"][0]
+        self.assertTrue(saved["has_key"])
+        self.assertTrue(saved["is_subscription"])
+        self.assertIn("••••••••", saved["key_masked"])
+        self.assertNotIn("sk-sp-test1234567890", json.dumps(after_json))
+
+
+if __name__ == "__main__":
+    unittest.main()

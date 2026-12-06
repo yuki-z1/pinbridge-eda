@@ -1,0 +1,199 @@
+"""基于 Python 标准库 http.server 的本地网页工作台服务（严禁拼接任何 HTML/CSS）。"""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+import threading
+import urllib.parse
+import webbrowser
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+from pinbridge_eda.eda_bridge import LcedaBridgeError
+from pinbridge_eda.llm_client import LlmClientError
+from pinbridge_eda.web import service
+
+STATIC_DIR = (Path(__file__).resolve().parent / "static").resolve()
+_ALLOWED_MIME = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".md": "text/markdown; charset=utf-8",
+}
+
+
+class WorkbenchHandler(BaseHTTPRequestHandler):
+    """处理纯 JSON API 请求与静态资源读取。"""
+
+    server_version = "PinBridgeWorkbench/0.1"
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        return
+
+    def _send_json(self, status: int, payload: dict[str, Any]) -> None:
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _read_json_body(self) -> dict[str, Any]:
+        length_raw = self.headers.get("Content-Length") or "0"
+        try:
+            length = int(length_raw)
+        except ValueError:
+            raise ValueError("无效的 Content-Length 请求头")
+        if length > 2 * 1024 * 1024:
+            raise ValueError("请求体超过 2MB 上限")
+        if length <= 0:
+            return {}
+        raw = self.rfile.read(length).decode("utf-8", errors="replace")
+        if not raw.strip():
+            return {}
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"请求 JSON 格式错误: {exc.msg}") from exc
+        if not isinstance(data, dict):
+            raise ValueError("请求体必须为 JSON 对象")
+        return data
+
+    def _serve_static(self, rel_path: str) -> None:
+        clean = rel_path.lstrip("/") or "index.html"
+        target = (STATIC_DIR / clean).resolve()
+        if not target.is_relative_to(STATIC_DIR) or not target.is_file():
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"资源不存在: /{clean}"})
+            return
+
+        ext = target.suffix.lower()
+        ctype = _ALLOWED_MIME.get(ext) or mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        data = target.read_bytes()
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self) -> None:  # noqa: N802
+        parsed = urllib.parse.urlparse(self.path)
+        route = parsed.path
+        try:
+            if route == "/api/status":
+                self._send_json(HTTPStatus.OK, service.get_status())
+            elif route == "/api/models":
+                self._send_json(HTTPStatus.OK, service.get_models_state())
+            elif route.startswith("/api/"):
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"未知接口: {route}"})
+            else:
+                self._serve_static("index.html" if route == "/" else route)
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+
+    def do_POST(self) -> None:  # noqa: N802
+        parsed = urllib.parse.urlparse(self.path)
+        route = parsed.path
+        try:
+            body = self._read_json_body()
+            if route == "/api/pick-project":
+                res = service.pick_project_dialog(mode=str(body.get("mode") or "dir"))
+                self._send_json(HTTPStatus.OK, res)
+            elif route == "/api/analyze":
+                res = service.run_analyze(
+                    str(body.get("project_path") or ""),
+                    mcu_designator=body.get("mcu_designator") or None,
+                    live=bool(body.get("live", False)),
+                    session_id=body.get("session_id") or None,
+                )
+                self._send_json(HTTPStatus.OK, res)
+            elif route == "/api/generate":
+                res = service.run_generate(
+                    str(body.get("project_path") or ""),
+                    mcu_designator=body.get("mcu_designator") or None,
+                    allow_warnings=bool(body.get("allow_warnings", False)),
+                    use_llm=bool(body.get("use_llm", False)),
+                )
+                self._send_json(HTTPStatus.OK, res)
+            elif route == "/api/diff":
+                res = service.run_diff(
+                    str(body.get("v1_path") or ""),
+                    str(body.get("v2_path") or ""),
+                    highlight=bool(body.get("highlight", False)),
+                    session_id=body.get("session_id") or None,
+                )
+                self._send_json(HTTPStatus.OK, res)
+            elif route == "/api/highlight":
+                res = service.run_highlight(
+                    components=body.get("components"),
+                    pins=body.get("pins"),
+                    nets=body.get("nets"),
+                    session_id=body.get("session_id") or None,
+                    project_path=body.get("project_path") or None,
+                )
+                self._send_json(HTTPStatus.OK, res)
+            elif route == "/api/layout-check":
+                res = service.run_layout_check(
+                    str(body.get("project_path") or ""),
+                    kind=str(body.get("kind") or "sch"),
+                )
+                self._send_json(HTTPStatus.OK, res)
+            elif route == "/api/models":
+                res = service.mutate_models(body)
+                status = HTTPStatus.BAD_REQUEST if res.get("blocked_by_mismatch") else HTTPStatus.OK
+                self._send_json(status, res)
+            else:
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"未知接口: {route}"})
+        except (ValueError, FileNotFoundError) as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+        except (LcedaBridgeError, LlmClientError) as exc:
+            self._send_json(HTTPStatus.UNPROCESSABLE_ENTITY, {"ok": False, "error": str(exc)})
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+
+
+def create_server(host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
+    """创建本地工作台 HTTP 服务实例；端口若被占用则向后自动探测。"""
+    if port == 0:
+        return ThreadingHTTPServer((host, 0), WorkbenchHandler)
+
+    last_err: OSError | None = None
+    for offset in range(15):
+        try:
+            return ThreadingHTTPServer((host, port + offset), WorkbenchHandler)
+        except OSError as exc:
+            last_err = exc
+    raise OSError(f"无法在 {host}:{port}~{port + 14} 绑定本地服务端口: {last_err}")
+
+
+def serve_workbench(
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    open_browser: bool = True,
+) -> int:
+    """启动本地网页工作台服务并阻塞监听。"""
+    server = create_server(host=host, port=port)
+    actual_port = server.server_address[1]
+    url = f"http://{host}:{actual_port}/"
+    print(f"PinBridge-EDA 本地工作台已启动: {url}")
+    print("提示: 仅绑定本机回环地址，所有工程均在本地只读解析。按 Ctrl+C 停止服务。")
+
+    if open_browser:
+        timer = threading.Timer(0.4, lambda: webbrowser.open(url))
+        timer.daemon = True
+        timer.start()
+
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n已停止 PinBridge-EDA 本地工作台。")
+    finally:
+        server.server_close()
+    return 0

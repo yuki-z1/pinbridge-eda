@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PinBridge-EDA · 本地工作台</title>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<div class="shell">
+  <!-- 左侧 5 栏导航 -->
+  <aside class="side">
+    <div class="brand">
+      <span class="brand-mark">PB</span>
+      <span><b>PinBridge-EDA</b><i>嘉立创 AI 辅助工作台</i></span>
+    </div>
+
+    <nav class="nav" id="nav" data-role="main-nav">
+      <button class="nav-item active" data-page="check" data-role="nav-item" type="button">
+        <svg viewBox="0 0 18 18"><path d="M3 9.4l3.6 3.6L15 4.6"/></svg>电路体检
+      </button>
+      <button class="nav-item" data-page="code" data-role="nav-item" type="button">
+        <svg viewBox="0 0 18 18"><path d="M6.5 5L3 9l3.5 4M11.5 5L15 9l-3.5 4"/></svg>代码与报告
+      </button>
+      <button class="nav-item" data-page="diff" data-role="nav-item" type="button">
+        <svg viewBox="0 0 18 18"><path d="M5 3v12M13 3v12M5 9h8"/></svg>改版对比
+      </button>
+      <button class="nav-item" data-page="layout" data-role="nav-item" type="button">
+        <svg viewBox="0 0 18 18"><rect x="2.8" y="2.8" width="12.4" height="12.4" rx="2.4"/><path d="M2.8 7.4h12.4M7.4 7.4v7.8"/></svg>图面体检<em>可选</em>
+      </button>
+      <button class="nav-item" data-page="model" data-role="nav-item" type="button">
+        <svg viewBox="0 0 18 18"><path d="M9 2.4l5.6 3.2v6.8L9 15.6 3.4 12.4V5.6z"/><path d="M9 9l5.6-3.2M9 9v6.6M9 9L3.4 5.8"/></svg>模型设置
+      </button>
+    </nav>
+
+    <div class="side-foot">
+      <button class="theme-btn" id="themeBtn" data-role="theme-toggle" type="button" aria-pressed="false">
+        <svg class="ico-moon" viewBox="0 0 18 18"><path d="M14.5 10.6A6 6 0 016.9 3.2a6.2 6.2 0 107.6 7.4z"/></svg>
+        <svg class="ico-sun" viewBox="0 0 18 18"><circle cx="9" cy="9" r="3.4"/><path d="M9 2.2v1.8M9 14v1.8M2.2 9H4M14 9h1.8M4.2 4.2l1.3 1.3M12.5 12.5l1.3 1.3M13.8 4.2l-1.3 1.3M5.5 12.5l-1.3 1.3"/></svg>
+        <span id="themeLabel">深色模式</span>
+        <span class="now" id="themeNow">当前 浅色</span>
+      </button>
+      <div class="conn" id="serviceStatus" data-role="service-status">
+        <span class="dot" id="serviceDot"></span>
+        <span>本地服务已就绪</span>
+      </div>
+      <div class="conn-sub" data-role="readonly-notice">本地只读 · 不上传工程文件</div>
+    </div>
+  </aside>
+
+  <div class="main">
+    <!-- 顶部极简单行工程栏（切到模型设置页时自动隐藏） -->
+    <header class="top" id="top" data-role="top-bar">
+      <div class="proj-wrap">
+        <button class="proj" id="projBtn" data-role="project-picker-trigger" type="button">
+          <span class="nm" id="topName">未选择工程</span>
+          <span class="meta" id="topMeta">请选择工程目录</span>
+          <svg viewBox="0 0 12 12"><path d="M2.5 4.5L6 8l3.5-3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <div class="menu" id="projMenu" data-role="project-menu"></div>
+      </div>
+
+      <span class="conn-chip" id="edaChip" data-role="eda-status">
+        <span class="dot gray" id="edaDot"></span>
+        <span id="edaStatusText">正在检测嘉立创客户端…</span>
+      </span>
+
+      <div class="top-right">
+        <button class="model-chip" id="modelChip" data-role="active-model-chip" type="button" title="当前生效模型 · 点击去设置">
+          <svg viewBox="0 0 18 18"><path d="M9 2.4l5.6 3.2v6.8L9 15.6 3.4 12.4V5.6z"/><path d="M9 9l5.6-3.2M9 9v6.6M9 9L3.4 5.8"/></svg>
+          <span class="mc-name" id="modelChipName">未配置模型</span>
+        </button>
+        <span class="top-note" id="topNote">上次体检 --:--:--</span>
+        <div class="run-wrap">
+          <button class="btn" id="btnRun" data-role="run-check" type="button">一键体检</button>
+          <div class="run-bar" id="runBar"><i></i><i></i><i></i><i></i></div>
+        </div>
+      </div>
+    </header>
+
+    <div class="wrap">
+      <!-- ============ 1. 电路体检（默认首页） ============ -->
+      <section class="page active" id="p-check" data-page="check">
+        <div class="phead">
+          <h1>电路体检</h1>
+          <p>先看整体状态，再逐条排查问题。每条都写清原因与改法，点「定位」可在图上找到它。</p>
+        </div>
+
+        <div class="card hero" id="hero" data-role="hero-summary"></div>
+
+        <div class="guide hidden" id="orphanCard" data-role="incomplete-guide"></div>
+
+        <div class="cols" id="checkCols">
+          <div class="col">
+            <div class="card-head" style="margin:18px 2px 12px">
+              <h2>体检诊断</h2>
+              <span class="sub" id="diagCount"></span>
+            </div>
+            <div id="diagList" data-role="diagnostics-list"></div>
+          </div>
+
+          <div class="col">
+            <div class="card" style="margin-top:18px">
+              <div class="card-head">
+                <h2>画布定位预览</h2>
+                <span class="sub">按工程真实器件坐标渲染 · 悬停预高亮，点击定位</span>
+              </div>
+              <div class="canvas-area" id="canvasBox" data-role="canvas-preview"></div>
+              <div class="cv-legend">
+                <span><span class="dot bad"></span>红 · 阻断</span>
+                <span><span class="dot warn"></span>黄 · 建议</span>
+                <span><span class="dot"></span>绿 · 主控 / 正常</span>
+              </div>
+              <div class="canvas-foot">
+                <span id="canvasTip">点左边任意一条诊断的「定位」，这里会高亮对应器件。</span>
+                <button class="btn ghost sm" id="btnSync" data-role="sync-canvas" type="button">同步到嘉立创画布</button>
+              </div>
+            </div>
+            <div class="card" id="savingCard" data-role="smt-summary"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 2. 代码与报告 ============ -->
+      <section class="page" id="p-code" data-page="code">
+        <div class="phead">
+          <h1>代码与报告</h1>
+          <p>根据当前工程在本机生成的 4 份配套文件，全部经过零幻觉核对，可以直接复制或下载。</p>
+        </div>
+        <div class="code-layout">
+          <div class="file-list" id="fileList" data-role="artifact-tabs"></div>
+          <div class="card code-card">
+            <div class="code-head">
+              <div>
+                <div class="n" id="fName">board_pins.h</div>
+                <div class="d" id="fDesc"></div>
+              </div>
+              <div class="acts">
+                <div class="seg hidden" id="traceSeg">
+                  <button class="active" data-tmode="timeline" type="button">时间线</button>
+                  <button data-tmode="raw" type="button">原始日志</button>
+                </div>
+                <button class="btn ghost sm" id="btnCopy" data-role="copy-artifact" type="button">
+                  <svg viewBox="0 0 16 16"><rect x="5" y="5" width="8" height="9" rx="1.5"/><path d="M3 11V3.5A1.5 1.5 0 014.5 2H11"/></svg>
+                  <span>复制</span>
+                </button>
+                <button class="btn ghost sm" id="btnDl" data-role="download-artifact" type="button">下载</button>
+              </div>
+            </div>
+            <div class="trace-wrap hidden" id="traceView" data-role="verify-trace"></div>
+            <pre class="code" id="codeBox" data-role="artifact-code"></pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 3. 改版对比 ============ -->
+      <section class="page" id="p-diff" data-page="diff">
+        <div class="phead">
+          <h1>改版对比</h1>
+          <p>只比对会影响电路连接的语义变更。纯坐标移动与 ticket 递增噪音会自动过滤。</p>
+        </div>
+        <div class="card cmp-bar">
+          <span class="pick">基准 V1 <select class="select" id="selV1" data-role="diff-v1"></select></span>
+          <span class="arrow">→</span>
+          <span class="pick">对比 V2 <select class="select" id="selV2" data-role="diff-v2"></select></span>
+          <span class="spacer">
+            <button class="btn ghost" id="btnRunDiff" data-role="run-diff" type="button">对比两版</button>
+            <button class="btn ghost" id="btnHlAll" data-role="diff-highlight-all" type="button">画布高亮改动</button>
+          </span>
+        </div>
+        <div class="kpis" id="cmpKpis" data-role="diff-kpis"></div>
+        <div class="cols">
+          <div class="col">
+            <div class="card-head" style="margin:18px 2px 12px">
+              <h2>变更明细</h2>
+              <span class="sub" id="chgCount"></span>
+            </div>
+            <div id="chgList" data-role="diff-changes"></div>
+            <div id="noiseHint"></div>
+          </div>
+          <div class="col">
+            <div class="card" style="margin-top:18px">
+              <div class="card-head">
+                <h2>改动定位预览</h2>
+                <span class="sub" id="diffCanvasTip">点变更项的「定位」或右上角「画布高亮改动」</span>
+              </div>
+              <div class="canvas-area" id="diffCanvas" data-role="diff-canvas"></div>
+              <div class="cv-legend">
+                <span><span class="dot"></span>绿 · 新增</span>
+                <span><span class="dot bad"></span>红 · 移除</span>
+                <span><span class="dot warn"></span>黄 · 变更 / 换脚</span>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-head">
+                <h2>Unified Diff 补丁</h2>
+                <span class="right">
+                  <div class="seg" id="diffSeg">
+                    <button class="active" data-file="pins" type="button">board_pins.h</button>
+                    <button data-file="bom" type="button">bom.csv</button>
+                  </div>
+                </span>
+              </div>
+              <div class="diff-box" id="diffBox" data-role="diff-patch"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 4. 图面体检（可选） ============ -->
+      <section class="page" id="p-layout" data-page="layout">
+        <div class="phead">
+          <h1>图面体检 <span class="tag">可选</span></h1>
+          <p>先按坐标筛出可疑区域，再局部裁切复核排版与工艺建议，绝不改动任何电路连线。</p>
+        </div>
+        <div class="bound">
+          <b>边界说明：</b>图面体检只检查原理图与 PCB 排版工艺，<b>不会改动任何电路连线</b>。不开也可以用纯文本模型跑完主流程。
+        </div>
+        <div class="toolbar">
+          <div class="seg" id="laySeg">
+            <button class="active" data-kind="sch" type="button">原理图排版</button>
+            <button data-kind="pcb" type="button">PCB 图面</button>
+          </div>
+          <span class="spacer"></span>
+          <button class="switch on" id="laySwitch" data-role="layout-toggle" type="button"><span class="track"><i></i></span>启用图面体检</button>
+        </div>
+        <div id="layBox" data-role="layout-items"></div>
+      </section>
+
+      <!-- ============ 5. 模型设置 ============ -->
+      <section class="page" id="p-model" data-page="model">
+        <div class="phead">
+          <h1>模型设置</h1>
+          <p>填入提供商的 API 密钥即可启用大模型增强。密钥仅保存在本机用户目录，绝不回传或提交到代码库。</p>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>已配置</h2>
+            <span class="sub" id="cfgCount"></span>
+          </div>
+          <div id="cfgList" data-role="configured-models"></div>
+          <div class="card-head" style="margin-top:24px">
+            <h2>未配置</h2>
+            <span class="sub">点「添加」填入密钥即可使用</span>
+          </div>
+          <div id="uncfgList" data-role="unconfigured-models"></div>
+        </div>
+
+        <div class="card form-card" id="formCard">
+          <div class="card-head">
+            <h2 id="formTitle">添加模型</h2>
+            <span class="right"><button class="link hidden" id="cancelEdit" type="button">取消编辑</button></span>
+          </div>
+          <div class="seg" id="formSeg">
+            <button class="active" data-form="preset" type="button">预设提供商</button>
+            <button data-form="custom" type="button">自定义 API</button>
+          </div>
+
+          <div id="formPreset">
+            <p class="form-desc">从内置目录选择提供商并填入 API 密钥；支持阿里云百炼 Token Plan / Coding Plan 与火山方舟 Coding Plan 专属端点。</p>
+            <div class="field">
+              <label class="label" for="pProvider">提供商</label>
+              <select class="select" id="pProvider"></select>
+            </div>
+            <div class="field">
+              <label class="label" for="pKey">API 密钥 <button class="qmark" id="pTipBtn" type="button">?</button></label>
+              <input class="input" id="pKey" type="password" placeholder="填入 API 密钥（如 sk-... 或 sk-sp-...）" autocomplete="off" spellcheck="false">
+              <div class="tip hidden" id="pTip">
+                <span class="txt">密钥仅保存在本机 <code>~/.pinbridge-eda</code>。订阅套餐密钥（如 <code>sk-sp-</code> 开头）必须配合官方订阅专属端点，切勿指向按量付费地址。</span>
+              </div>
+              <div class="help" id="pKeyHint"></div>
+              <div id="pGuard"></div>
+            </div>
+          </div>
+
+          <div id="formCustom" class="hidden">
+            <p class="form-desc">连接兼容 OpenAI Chat Completions 或 Anthropic Messages 协议的自部署或第三方中转端点。</p>
+            <div class="field">
+              <label class="label" for="cId">Provider ID</label>
+              <input class="input" id="cId" type="text" placeholder="custom-gateway" autocomplete="off" spellcheck="false">
+              <div class="help">以小写字母开头，仅含小写字母、数字和连字符。</div>
+              <div class="help err" id="cIdErr"></div>
+            </div>
+            <div class="field">
+              <label class="label" for="cName">显示名称</label>
+              <input class="input" id="cName" type="text" placeholder="例如：本地 / 自建网关" autocomplete="off">
+            </div>
+            <div class="field">
+              <label class="label" for="cBase">API 地址</label>
+              <input class="input" id="cBase" type="text" placeholder="https://example.com/v1" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="field">
+              <label class="label" for="cProto">API 协议</label>
+              <select class="select" id="cProto">
+                <option value="openai">OpenAI Chat Completions</option>
+                <option value="anthropic">Anthropic Messages</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="label" for="cKey">API 密钥</label>
+              <input class="input" id="cKey" type="password" placeholder="输入 API 密钥" autocomplete="off" spellcheck="false">
+              <div id="cGuard"></div>
+            </div>
+          </div>
+
+          <button class="adv-toggle" id="advToggle" type="button">
+            <svg viewBox="0 0 12 12"><path d="M2.5 4.5L6 8l3.5-3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            高级参数（端点与模型目录）
+          </button>
+          <div class="adv hidden" id="advBody">
+            <div class="field" id="advBaseField">
+              <label class="label" for="advBase">API 地址 <span class="sub" id="subQuickWrap"></span></label>
+              <input class="input" id="advBase" type="text" placeholder="" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="field">
+              <label class="label" for="advRetry">重试策略</label>
+              <select class="select" id="advRetry">
+                <option value="default">默认（仅临时错误重试）</option>
+                <option value="all">全部重试（最多 3 次）</option>
+                <option value="none">不重试</option>
+              </select>
+            </div>
+            <div class="field">
+              <div class="label">模型目录</div>
+              <div id="modelList"></div>
+              <div style="margin-top:10px"><button class="btn ghost sm" id="btnAddModel" type="button">+ 添加模型 ID</button></div>
+            </div>
+          </div>
+
+          <div class="form-foot">
+            <button class="btn ghost" id="btnCancel" type="button">取消</button>
+            <button class="btn" id="btnSave" data-role="save-model" type="button">保存</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<!-- 打开本地工程弹窗 -->
+<div class="modal" id="pathModal" data-role="path-modal">
+  <div class="modal-card">
+    <h3>打开本地工程</h3>
+    <p>选择<b>包含 .eprj3 的工程文件夹</b>或直接选 <code>.eprj3</code> 文件，工作台会在本机只读解析，绝不上传。</p>
+    <div class="field" style="margin-top:18px">
+      <label class="label" for="pathInput">工程路径</label>
+      <input class="input" id="pathInput" type="text" placeholder="例如：D:/eda/rev3-4layer" autocomplete="off" spellcheck="false">
+      <div class="help" id="pathHelp">支持直接粘贴路径，或点击下方按钮调起本机系统选择框。</div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn ghost" id="btnPickDir" data-role="pick-dir-dialog" type="button">选择文件夹…</button>
+      <button class="btn ghost" id="btnPickFile" data-role="pick-file-dialog" type="button">选 .eprj3 文件…</button>
+      <span style="flex:1"></span>
+      <button class="btn ghost" id="pathCancel" type="button">取消</button>
+      <button class="btn" id="pathOk" data-role="confirm-path" type="button">打开</button>
+    </div>
+  </div>
+</div>
+
+<div class="toasts" id="toasts"></div>
+
+<script src="./app.js"></script>
+</body>
+</html>

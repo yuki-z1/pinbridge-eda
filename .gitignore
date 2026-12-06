@@ -34,3 +34,12 @@ tmp/
 .idea/
 .DS_Store
 Thumbs.db
+
+# 本地原型、备忘录与工作台本地缓存
+ui_prototypes/
+pinbridge_eda.md
+.pinbridge/
+.pinbridge_web/
+recent_projects.json
+web_models.json
+
