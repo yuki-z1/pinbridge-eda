@@ -20,6 +20,7 @@ from pinbridge_eda.eda_bridge import (
     list_sessions,
     open_project,
 )
+from pinbridge_eda.eprj3_parser import MultiProjectParentError
 from pinbridge_eda.firmware_gen import generate_firmware_bundle, translate_drc_violations
 from pinbridge_eda.llm_client import (
     LlmClientError,
@@ -74,7 +75,12 @@ def _cmd_probe(args: argparse.Namespace) -> int:
 
 def _cmd_analyze(args: argparse.Namespace) -> int:
     proj_path = _resolve_project_arg(args)
-    analysis = analyze_project(proj_path, mcu_designator=getattr(args, "mcu", None))
+    compact = bool(getattr(args, "compact", False))
+    analysis = analyze_project(
+        proj_path,
+        mcu_designator=getattr(args, "mcu", None),
+        include_layout_preview=not compact,
+    )
     live_data: dict[str, Any] | None = None
     drc_items: list[Any] | None = None
 
@@ -101,6 +107,19 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
         **analysis,
         "drc_zh": drc_zh,
     }
+    if compact:
+        payload["compact"] = True
+        payload.pop("layout_preview", None)
+        mcu_obj = payload.get("mcu")
+        if isinstance(mcu_obj, dict) and isinstance(mcu_obj.get("pins"), list):
+            for p in mcu_obj["pins"]:
+                if p.get("role") == "POWER":
+                    peers_list = p.get("peers") or []
+                    if len(peers_list) > 6:
+                        p["total_peers"] = len(peers_list)
+                        p["peers"] = peers_list[:6]
+                        p["peers_truncated"] = True
+
     if live_hint:
         payload["live_fallback_hint"] = live_hint
     if live_data is not None:
@@ -128,7 +147,9 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
         for p in mcu["pins"]:
             if p.get("net") and p.get("role") != "POWER":
                 peers = ", ".join(f"{x['designator']}.{x['pin_num']}({x['name']})" for x in (p.get("peers") or [])[:3])
-                print(f"  Pin {p['pin_num']:>2} ({p['pin_name']:<12}) [{p['role']:<10}] -> {p['net']} :: {peers}")
+                pol = p.get("polarity_summary")
+                pol_suffix = f" | 极性: {pol}" if pol else ""
+                print(f"  Pin {p['pin_num']:>2} ({p['pin_name']:<12}) [{p['role']:<10}] -> {p['net']} :: {peers}{pol_suffix}")
     if live_data is not None:
         print(
             f"实时编辑器: session={live_data['session_id']} | 在线器件={live_data['component_count']} | "
@@ -422,6 +443,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_analyze.add_argument("--mcu", help="手动指定主控芯片位号（如 U1）")
     p_analyze.add_argument("--live", action="store_true", help="同时连接活跃编辑器会话获取在线网表与 SCH_Drc")
     p_analyze.add_argument("--session", help="指定 lceda-pro 会话 ID")
+    p_analyze.add_argument(
+        "--compact",
+        action="store_true",
+        help="精简 AI 输出模式：跳过 layout_preview 图元坐标数据并压缩电源脚冗余 peers，避免撑爆上下文窗口",
+    )
     p_analyze.add_argument("--json", action="store_true", help="输出结构化 JSON")
     p_analyze.set_defaults(func=_cmd_analyze)
 
@@ -505,6 +531,28 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
+    except MultiProjectParentError as exc:
+        if getattr(args, "json", False):
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "code": "MULTI_PROJECT_PARENT_DIR",
+                        "error": str(exc),
+                        "parent_dir": exc.parent_dir,
+                        "discovered_projects": exc.discovered_projects,
+                        "hint": exc.hint,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        else:
+            print(str(exc), file=sys.stderr)
+            if exc.discovered_projects:
+                sample_dir = exc.discovered_projects[0]["project_dir"]
+                print(f'示例命令: python -m pinbridge_eda analyze "{sample_dir}" --compact --json', file=sys.stderr)
+        return 2
     except (LcedaBridgeError, LlmClientError, ValueError, FileNotFoundError) as exc:
         if getattr(args, "json", False):
             print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2))

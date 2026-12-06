@@ -85,6 +85,12 @@ class WebServerTest(unittest.TestCase):
             )
 
         static_dir = web_py_dir / "static"
+        index_html = (static_dir / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn("uncfgList", index_html)
+        self.assertIn("agent-guide-card", index_html)
+        self.assertIn("btnCopyAppDir", index_html)
+        self.assertIn("btnOpenAppDir", index_html)
+
         external_ref_re = re.compile(
             r"""(?:src|href)\s*=\s*["']https?://|@import\s+url\(["']?https?://|fetch\(\s*["']https?://""",
             re.IGNORECASE,
@@ -100,10 +106,16 @@ class WebServerTest(unittest.TestCase):
         status_json = json.loads(raw.decode("utf-8"))
         self.assertTrue(status_json["ok"])
         self.assertTrue(status_json["service_ready"])
+        self.assertEqual(status_json["app_dir"], str(ROOT.resolve()))
         ex_keys = [item["key"] for item in status_json["examples"]]
         ex_names = [item["name"] for item in status_json["examples"]]
+        by_key = {item["key"]: item for item in status_json["examples"]}
         self.assertIn("01_normal_stm32_board", ex_keys)
         self.assertTrue(any("示例1" in n for n in ex_names))
+        self.assertFalse(by_key["01_normal_stm32_board"]["diff_only"])
+        self.assertFalse(by_key["02_faulty_diagnostics_board"]["diff_only"])
+        self.assertTrue(by_key["03_revision_v1"]["diff_only"])
+        self.assertTrue(by_key["03_revision_v2"]["diff_only"])
 
         # 正常工程分析：真实坐标 + pcb_skipped + smt_summary
         normal_dir = ROOT / "examples" / "01_normal_stm32_board"
@@ -182,7 +194,7 @@ class WebServerTest(unittest.TestCase):
         self.assertFalse(hl_res["ok"])
         self.assertTrue(hl_res["offline"])
 
-        # 图面体检：原理图扫描 + 缺 PCB 标记 pcb_skipped=True + 预留双槽位字段
+        # 图面体检：原理图扫描 + 缺 PCB 标记 pcb_skipped=True + 局部真实坐标数据包（不含内部开发排期文案）
         code, sch_layout = self._post_json(
             "/api/layout-check",
             {"project_path": str(faulty_dir), "kind": "sch"},
@@ -193,6 +205,15 @@ class WebServerTest(unittest.TestCase):
         first_item = sch_layout["items"][0]
         self.assertIn("crop_image_url", first_item)
         self.assertIn("crop_svg", first_item)
+        self.assertIn("crop_region", first_item)
+        self.assertIn("target_type", first_item)
+        self.assertNotIn("第 3 周", json.dumps(sch_layout, ensure_ascii=False))
+
+        # 诊断卡片 title 与 why 不得完全复读
+        _, faulty_ana = self._post_json("/api/analyze", {"project_path": str(faulty_dir)})
+        self.assertGreater(len(faulty_ana["diagnostics_cards"]), 0)
+        for card in faulty_ana["diagnostics_cards"]:
+            self.assertNotEqual(card["title"], card["why"], "诊断卡片标题与原因解释不应完全重复")
 
         code, pcb_layout = self._post_json(
             "/api/layout-check",
@@ -245,6 +266,39 @@ class WebServerTest(unittest.TestCase):
         self.assertTrue(saved["is_subscription"])
         self.assertIn("••••••••", saved["key_masked"])
         self.assertNotIn("sk-sp-test1234567890", json.dumps(after_json))
+
+        # action="test" 验证已配置模型连通探测
+        with patch(
+            "pinbridge_eda.web.service.make_openai_client",
+            return_value=lambda _msgs: {"content": "OK", "model": "qwen3-coder-plus", "latency_ms": 128},
+        ):
+            t_code, t_res = self._post_json("/api/models", {"action": "test", "id": saved["id"]})
+        self.assertEqual(t_code, 200)
+        self.assertTrue(t_res["ok"])
+        self.assertEqual(t_res["latency_ms"], 128)
+        self.assertEqual(t_res["reply_preview"], "OK")
+
+    def test_models_app_dir_and_open_app_dir_endpoint(self) -> None:
+        status, _, raw = self._get("/api/models")
+        self.assertEqual(status, 200)
+        models_json = json.loads(raw.decode("utf-8"))
+        self.assertEqual(models_json["app_dir"], str(ROOT.resolve()))
+
+        # Mock 系统打开文件夹与置顶调用，确保测试不会真的弹出桌面资源管理器窗口
+        with (
+            patch("pinbridge_eda.web.service.subprocess.Popen") as mock_popen,
+            patch("pinbridge_eda.web.service._bring_explorer_window_to_front", return_value=True) as mock_focus,
+        ):
+            code, res = self._post_json("/api/open-app-dir", {})
+            self.assertEqual(code, 200)
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["path"], str(ROOT.resolve()))
+            self.assertEqual(res["parent_dir"], str(ROOT.resolve().parent))
+            self.assertEqual(mock_popen.call_count, 1)
+            if sys.platform == "win32":
+                self.assertTrue(res["focused"])
+                mock_popen.assert_called_once_with(["explorer.exe", f"/select,{ROOT.resolve()}"])
+                mock_focus.assert_called_once_with(ROOT.resolve().parent.name)
 
     def test_home_only_session_status_and_auto_open_highlight(self) -> None:
         normal_dir = ROOT / "examples" / "01_normal_stm32_board"

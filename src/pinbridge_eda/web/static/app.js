@@ -72,6 +72,9 @@
     },
     mutateModels: function (payload) {
       return Api.request("/api/models", "POST", payload);
+    },
+    openAppDir: function () {
+      return Api.request("/api/open-app-dir", "POST", {});
     }
   };
 
@@ -108,6 +111,11 @@
     layOn: true,
     layData: null,
     layOpen: {},
+    llmRunning: false,
+    picking: false,
+    pickTarget: "main",
+    customDiffProjects: [],
+    lastStatusPoll: 0,
     modelsState: { active: null, configured: [], presets: [], subscription_endpoints: {} },
     form: "preset",
     editing: null,
@@ -213,22 +221,28 @@
     $("topNote").textContent = "上次体检 " + S.lastCheck;
     $("top").classList.toggle("hidden", S.page === "model");
 
-    // 嘉立创连接状态
+    // 嘉立创连接状态（短文本防挤屏，完整说明写入悬停 title）
     var eda = (S.status && S.status.eda) || {};
     var dot = $("edaDot");
     var txt = $("edaStatusText");
+    var chipEl = $("edaChip");
+    var shortVer = (eda.version || "").replace(/^(\d+\.\d+\.\d+)\..+$/, "$1");
     if (eda.connected) {
       dot.className = "dot";
-      txt.textContent = "嘉立创 " + (eda.version || "") + " 已连接";
+      txt.textContent = "嘉立创 " + (shortVer ? shortVer + " · " : "") + "已连接";
+      chipEl.title = (eda.message || "已连接嘉立创工程") + " · 点击重新检测";
     } else if (eda.home_only) {
       dot.className = "dot warn";
-      txt.textContent = "嘉立创 " + (eda.version || "") + " 在主页面（点定位自动打开工程）";
+      txt.textContent = "嘉立创 " + (shortVer ? shortVer + " · " : "") + "主页面";
+      chipEl.title = "仅停留在嘉立创主页面：点「定位」会自动打开真实工程 · 点击重新检测";
     } else if (eda.cli_found) {
       dot.className = "dot warn";
-      txt.textContent = "嘉立创未启动（点定位可拉起 / 离线可用）";
+      txt.textContent = "嘉立创未启动 · 离线可用";
+      chipEl.title = "已安装客户端但未启动：点真实工程「定位」可自动拉起 · 点击重新检测";
     } else {
       dot.className = "dot gray";
-      txt.textContent = "未检测到嘉立创客户端（离线可用）";
+      txt.textContent = "未检测到客户端 · 离线可用";
+      chipEl.title = "未在本机检测到嘉立创专业版/国际版 CLI（本地体检与代码生成照常可用）· 点击重新检测";
     }
 
     // 当前生效模型轻展示位
@@ -269,7 +283,7 @@
     }
 
     html += '<div class="menu-cap">公开测试样例（examples/）</div>';
-    (S.examples || []).forEach(function (ex) {
+    (S.examples || []).filter(function (ex) { return !ex.diff_only; }).forEach(function (ex) {
       var cur = S.projectPath && ex.path === S.projectPath;
       html += '<button class="menu-item" data-pick-path="' + esc(ex.path) + '" type="button"><span>' +
         '<span class="t">' + esc(ex.name) + "</span>" +
@@ -744,6 +758,21 @@
         '<div class="n">' + esc(f.name) + '</div><div class="d">' + esc(f.desc) + "</div></button>";
     }).join("");
 
+    var llmBtn = $("btnLlmGen");
+    if (llmBtn) {
+      var act = S.modelsState && S.modelsState.active;
+      var cannotRun = S.llmRunning || isIncompleteProject() || !S.projectPath;
+      llmBtn.disabled = cannotRun;
+      if (S.llmRunning) {
+        llmBtn.innerHTML = '<svg class="spin" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" stroke-dasharray="26 12"/></svg><span>AI 生成中…</span>';
+      } else {
+        llmBtn.textContent = (act && act.model) ? ("AI 增强生成 (" + act.model + ")") : "AI 增强生成";
+      }
+      llmBtn.title = (act && act.model)
+        ? ("调用已配置模型 " + act.model + " 增强重写并通过零幻觉逐行校验")
+        : "尚未配置大模型密钥 · 点击前往「模型设置」";
+    }
+
     var cur = FILES.find(function (f) { return f.id === S.file; }) || FILES[0];
     $("fName").textContent = cur.name;
     $("fDesc").textContent = cur.desc;
@@ -796,7 +825,7 @@
   function renderDiffSelectors() {
     var list = [];
     var seen = {};
-    (S.examples || []).concat(S.recentProjects || []).forEach(function (item) {
+    (S.customDiffProjects || []).concat(S.examples || []).concat(S.recentProjects || []).forEach(function (item) {
       if (item.path && !seen[item.path]) {
         seen[item.path] = true;
         list.push({ label: item.name, path: item.path });
@@ -922,26 +951,65 @@
   }
 
   /* =========================================================
-   * 9. 页面渲染：4. 图面体检（可选，预留双字段槽位）
+   * 9. 页面渲染：4. 图面体检（可选，局部真实坐标 SVG + 实景槽位）
    * ========================================================= */
+  function renderLocalCropSvg(region, severity) {
+    if (!region || !region.bounds) return "";
+    var b = region.bounds;
+    var spanX = Math.max(20, b.max_x - b.min_x);
+    var spanY = Math.max(20, b.max_y - b.min_y);
+    var W = 420, H = 190, pad = 22;
+    var scale = Math.min((W - pad * 2) / spanX, (H - pad * 2) / spanY);
+    var ox = pad + (W - pad * 2 - spanX * scale) / 2;
+    var oy = pad + (H - pad * 2 - spanY * scale) / 2;
+    function mx(x) { return +(ox + (x - b.min_x) * scale).toFixed(1); }
+    function my(y) { return +(oy + (b.max_y - y) * scale).toFixed(1); }
+
+    var wiresHtml = (region.wires || []).map(function (w) {
+      return '<line class="cv-wire" x1="' + mx(w.x1) + '" y1="' + my(w.y1) + '" x2="' + mx(w.x2) + '" y2="' + my(w.y2) + '"/>';
+    }).join("");
+
+    var compsHtml = (region.components || []).map(function (c) {
+      var cx = mx(c.x), cy = my(c.y);
+      return '<g><rect class="cv-part" x="' + (cx - 18) + '" y="' + (cy - 10) + '" width="36" height="20" rx="4"/>' +
+        '<text class="cv-t" x="' + cx + '" y="' + (cy + 3) + '">' + esc(c.designator) + "</text></g>";
+    }).join("");
+
+    var mk = region.marker || {};
+    var tx = mx(mk.x || 0), ty = my(mk.y || 0);
+    var tone = severity === "bad" ? "bad" : (severity === "ok" ? "ok" : "warn");
+    var markerHtml = '<rect class="crop-marker ' + tone + '" x="' + (tx - 24) + '" y="' + (ty - 16) + '" width="48" height="32" rx="6"/>' +
+      '<circle class="crop-dot ' + tone + '" cx="' + tx + '" cy="' + ty + '" r="3.5"/>' +
+      (mk.label ? '<text class="cv-t hl ' + tone + '" x="' + tx + '" y="' + Math.max(12, ty - 20) + '">' + esc(mk.label) + "</text>" : "");
+
+    return '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="局部真实坐标视口">' +
+      '<rect class="cv-board" x="4" y="4" width="' + (W - 8) + '" height="' + (H - 8) + '" rx="10"/>' +
+      wiresHtml + compsHtml + markerHtml + "</svg>";
+  }
+
   function cropSlotHtml(it) {
     var hasImg = !!it.crop_image_url;
     var hasSvg = !!it.crop_svg;
+    var hasRegion = !!it.crop_region;
     var stageBody = "";
+    var badgeText = "局部坐标视口";
     if (hasImg) {
       stageBody = '<img src="' + esc(it.crop_image_url) + '" alt="' + esc(it.name) + ' 局部实景裁切">';
+      badgeText = "实景截图";
     } else if (hasSvg) {
       stageBody = it.crop_svg;
+    } else if (hasRegion) {
+      stageBody = renderLocalCropSvg(it.crop_region, it.severity);
     } else {
-      stageBody = '<div class="crop-placeholder">图面裁切视口已就绪（坐标 ' + esc(it.crop_coord || "—") +
-        "），当前保留 <code>crop_image_url</code> / <code>crop_svg</code> 双字段槽位，第 3 周接入局部实景截图。</div>";
+      stageBody = '<div class="crop-placeholder">暂无可绘制的局部坐标记录（坐标 ' + esc(it.crop_coord || "—") + "）。</div>";
+      badgeText = "无坐标数据";
     }
     return '<div class="crop">' +
       '<div class="crop-head"><span>' + esc(it.crop_layer || "图面") + '</span>' +
-      '<span class="crop-badge' + (hasImg ? " real" : "") + '">' + (hasImg ? "实景截图" : "视口槽位已就绪") + "</span></div>" +
+      '<span class="crop-badge' + (hasImg ? " real" : "") + '">' + badgeText + "</span></div>" +
       '<div class="crop-stage">' + stageBody + "</div>" +
       '<div class="crop-info"><span class="mono">坐标 · ' + esc(it.crop_coord || "—") + "</span>" +
-      '<button class="btn quiet sm" data-croplocate="' + esc(it.target_ref || "") + '" type="button">在嘉立创定位</button></div></div>';
+      '<button class="btn quiet sm" data-croplocate="' + esc(it.target_ref || "") + '" data-croptype="' + esc(it.target_type || "component") + '" type="button">在嘉立创定位</button></div></div>';
   }
 
   function renderLayoutPage() {
@@ -989,40 +1057,37 @@
     var st = S.modelsState || { active: null, configured: [], presets: [] };
     var cfg = st.configured || [];
     var actId = st.active && st.active.id;
-    $("cfgCount").textContent = cfg.length + " 个 · 密钥仅保存于本机";
+    $("cfgCount").textContent = cfg.length ? (cfg.length + " 个 · 点击卡片切换当前生效 · 密钥仅保存于本机") : "密钥仅保存于本机";
 
     if (!cfg.length) {
-      $("cfgList").innerHTML = '<div class="dashed">当前未配置任何本机模型密钥。不填密钥也能免费使用离线确定性体检与代码生成；如需大模型语义增强，请在下方填入密钥。</div>';
+      $("cfgList").innerHTML = '<div class="dashed">暂未保存 API 模型；可在下方添加，或直接滑到底部通过本地 AI Agent 免填 API 使用。</div>';
     } else {
       $("cfgList").innerHTML = cfg.map(function (m) {
         var isAct = actId === m.id;
         var isEd = S.editing === m.id;
-        return '<div class="mrow" data-mid="' + esc(m.id) + '">' +
+        var mList = m.models || [];
+        var curModel = (isAct && st.active && st.active.model) ? st.active.model : (mList[0] || "");
+        var modelPickHtml = mList.length > 1
+          ? '<select class="select model-pick" data-model-pick="' + esc(m.id) + '" title="切换当前选用的模型 ID">' +
+            mList.map(function (mn) {
+              return '<option value="' + esc(mn) + '"' + (mn === curModel ? " selected" : "") + ">" + esc(mn) + "</option>";
+            }).join("") + "</select>"
+          : "";
+        return '<div class="mrow clickable' + (isAct ? " is-active" : "") + '" data-mid="' + esc(m.id) + '" title="' + (isAct ? "当前生效模型" : "点击设为当前生效模型") + '">' +
           '<div class="info"><div class="mtop"><b>' + esc(m.name) + "</b>" +
-            '<span class="chip ok">已配置</span>' +
+            (isAct ? '<span class="chip ok">✓ 当前生效</span>' : '<span class="chip">点击切换</span>') +
             (m.is_subscription ? '<span class="tag">订阅套餐</span>' : "") +
-            (isAct ? '<span class="chip ink">当前生效</span>' : "") +
             (isEd ? '<span class="chip ink">编辑中</span>' : "") +
-          '</div><div class="sub">' + esc((m.models || []).join(" · ") || "默认模型") +
+          '</div><div class="sub">' + esc(mList.join(" · ") || "默认模型") +
             " · " + esc(m.base_url) + " · 密钥 " + esc(m.key_masked || "已保存") + "</div></div>" +
           '<div class="acts">' +
-            (!isAct ? '<button class="btn quiet sm" data-use="' + esc(m.id) + '" type="button">设为当前</button>' : "") +
+            modelPickHtml +
+            '<button class="btn ghost sm" data-test="' + esc(m.id) + '" type="button">测试连接</button>' +
             '<button class="btn quiet sm" data-edit="' + esc(m.id) + '" type="button">编辑</button>' +
             '<button class="btn danger sm" data-del="' + esc(m.id) + '" type="button">删除</button>' +
           "</div></div>";
       }).join("");
     }
-
-    var usedPresets = cfg.filter(function (m) { return m.kind === "preset"; }).map(function (m) { return m.preset; });
-    var uncfg = (st.presets || []).filter(function (p) { return usedPresets.indexOf(p.id) < 0; });
-    $("uncfgList").innerHTML = uncfg.length
-      ? uncfg.map(function (p) {
-          return '<div class="mrow"><div class="info"><div class="mtop"><b>' + esc(p.name) + '</b><span class="chip">未配置</span>' +
-            (p.subscription_endpoints ? '<span class="tag">支持订阅端点</span>' : "") + "</div>" +
-            '<div class="sub">' + esc(p.base_url) + "</div></div>" +
-            '<div class="acts"><button class="btn ghost sm" data-add="' + esc(p.id) + '" type="button">添加</button></div></div>';
-        }).join("")
-      : '<div class="dashed">内置预设提供商已全部配置。</div>';
 
     var sel = $("pProvider");
     var curVal = sel.value;
@@ -1031,6 +1096,11 @@
     }).join("");
     if (curVal) sel.value = curVal;
     updateSubQuickButtons();
+
+    var appDir = (st && st.app_dir) || (S.status && S.status.app_dir) || "";
+    if ($("appDirPath")) {
+      $("appDirPath").textContent = appDir || "未获取到程序目录";
+    }
   }
 
   function updateSubQuickButtons() {
@@ -1132,21 +1202,26 @@
       S.recentProjects = anaRes.recent_projects || S.recentProjects;
       S.locatePart = null;
       S.locateId = null;
+      S.layData = null;
+      S.layOpen = {};
       S.lastCheck = nowStr();
       if (anaRes.live_fallback_hint) toast(anaRes.live_fallback_hint, "warn");
       if (anaRes.analysis && anaRes.analysis.resolved_from_subdir) {
         toast("检测到传入子目录，已自动定位到工程根目录");
       }
+      if (mcu) toast("已切换主控为 " + mcu);
       var incomplete = isIncompleteProject();
       if (incomplete) {
         S.generateData = null;
         renderTop(); renderCheckPage(); renderCodePage();
+        if (S.page === "layout" && S.layOn) refreshLayoutCheck();
         return null;
       }
       return Api.generate(path, mcu, false, false).then(function (genRes) {
         S.generateData = genRes;
         S.ranOnce = true;
         renderTop(); renderCheckPage(); renderCodePage();
+        if (S.page === "layout" && S.layOn) refreshLayoutCheck();
       });
     }).catch(function (err) {
       toast(err.message || "读取工程失败", "bad");
@@ -1240,11 +1315,49 @@
     window.scrollTo({ top: 0, behavior: "auto" });
   }
 
-  function openPathModal() {
+  function refreshEdaStatus(showToast) {
+    var now = Date.now();
+    if (!showToast && (now - (S.lastStatusPoll || 0) < 5000)) return;
+    S.lastStatusPoll = now;
+    Api.getStatus().then(function (st) {
+      if (st && st.ok) {
+        S.status = st;
+        renderTop();
+        if (showToast) {
+          var eda = st.eda || {};
+          toast(eda.message || "已刷新嘉立创连接状态", eda.connected ? undefined : "warn");
+        }
+      }
+    }).catch(function () {
+      if (showToast) toast("刷新连接状态失败", "bad");
+    });
+  }
+
+  function applySelectedPath(target, pathStr) {
+    var clean = String(pathStr || "").trim().replace(/^["']+|["']+$/g, "");
+    if (!clean) return;
+    if (target === "v1" || target === "v2") {
+      var label = clean.split(/[\\/]/).pop() || clean;
+      S.customDiffProjects = S.customDiffProjects.filter(function (x) { return x.path !== clean; });
+      S.customDiffProjects.unshift({ label: label, name: label, path: clean });
+      if (target === "v1") S.v1Path = clean;
+      else S.v2Path = clean;
+      renderDiffSelectors();
+      if (S.v1Path && S.v2Path && S.v1Path !== S.v2Path) runDiffNow();
+      return;
+    }
+    S.mcuOverride = null;
+    loadProject(clean, null).then(function () { goPage("check"); });
+  }
+
+  function openPathModal(target) {
+    S.pickTarget = (typeof target === "string" && (target === "v1" || target === "v2")) ? target : "main";
     $("pathModal").classList.add("open");
     $("pathInput").value = "";
     $("pathHelp").className = "help";
-    $("pathHelp").textContent = "支持直接粘贴路径，或点击下方按钮调起本机系统选择框。";
+    $("pathHelp").textContent = S.pickTarget === "main"
+      ? "支持直接粘贴路径（自动去引号），或点下方系统选择框。"
+      : ("正在为改版对比挑选「" + S.pickTarget.toUpperCase() + "」工程目录或 .eprj3 文件。");
     setTimeout(function () { $("pathInput").focus(); }, 40);
   }
   function closePathModal() { $("pathModal").classList.remove("open"); }
@@ -1313,6 +1426,14 @@
       }
     });
 
+    $("edaChip").addEventListener("click", function () {
+      refreshEdaStatus(true);
+    });
+    window.addEventListener("focus", function () { refreshEdaStatus(false); });
+    document.addEventListener("visibilitychange", function () {
+      if (!document.hidden) refreshEdaStatus(false);
+    });
+
     $("btnRun").addEventListener("click", runCheckAnimated);
 
     $("projBtn").addEventListener("click", function (e) {
@@ -1325,7 +1446,7 @@
       if (!b) return;
       var p = b.getAttribute("data-pick-path");
       $("projMenu").classList.remove("open");
-      if (p === "__open__") openPathModal();
+      if (p === "__open__") openPathModal("main");
       else {
         S.mcuOverride = null;
         loadProject(p, null);
@@ -1338,21 +1459,32 @@
     $("pathCancel").addEventListener("click", closePathModal);
     $("pathModal").addEventListener("click", function (e) { if (e.target === this) closePathModal(); });
     $("pathOk").addEventListener("click", function () {
-      var v = $("pathInput").value.trim();
+      var v = $("pathInput").value.trim().replace(/^["']+|["']+$/g, "");
       if (!v) {
         $("pathHelp").className = "help err";
         $("pathHelp").textContent = "请先填写工程目录或 .eprj3 文件路径。";
         return;
       }
       closePathModal();
-      S.mcuOverride = null;
-      loadProject(v, null).then(function () { goPage("check"); });
+      applySelectedPath(S.pickTarget, v);
     });
     $("pathInput").addEventListener("keydown", function (e) { if (e.key === "Enter") $("pathOk").click(); });
 
-    function doNativePick(mode) {
+    function doNativePick(mode, target) {
+      if (S.picking) return;
+      var pickTarget = target || S.pickTarget || "main";
+      S.picking = true;
+      var lockBtns = [$("btnPickDir"), $("btnPickFile"), $("btnPickV1"), $("btnPickV2")];
+      lockBtns.forEach(function (b) { if (b) b.disabled = true; });
+      if ($("pathModal").classList.contains("open")) {
+        $("pathHelp").className = "help";
+        $("pathHelp").textContent = "请在弹出的系统窗口中选择…";
+      } else {
+        toast("请在弹出的系统选择框中挑选工程目录…");
+      }
       Api.pickProject(mode).then(function (res) {
         if (res.dialog_unavailable) {
+          if (!$("pathModal").classList.contains("open")) openPathModal(pickTarget);
           $("pathHelp").className = "help err";
           $("pathHelp").textContent = res.message;
           return;
@@ -1360,15 +1492,23 @@
         if (res.cancelled || !res.path) return;
         $("pathInput").value = res.path;
         closePathModal();
-        S.mcuOverride = null;
-        loadProject(res.path, null).then(function () { goPage("check"); });
+        applySelectedPath(pickTarget, res.path);
       }).catch(function (err) {
-        $("pathHelp").className = "help err";
-        $("pathHelp").textContent = err.message || "打开系统选择框失败";
+        if ($("pathModal").classList.contains("open")) {
+          $("pathHelp").className = "help err";
+          $("pathHelp").textContent = err.message || "打开系统选择框失败";
+        } else {
+          toast(err.message || "打开系统选择框失败", "bad");
+        }
+      }).finally(function () {
+        S.picking = false;
+        lockBtns.forEach(function (b) { if (b) b.disabled = false; });
       });
     }
-    $("btnPickDir").addEventListener("click", function () { doNativePick("dir"); });
-    $("btnPickFile").addEventListener("click", function () { doNativePick("file"); });
+    $("btnPickDir").addEventListener("click", function () { doNativePick("dir", S.pickTarget); });
+    $("btnPickFile").addEventListener("click", function () { doNativePick("file", S.pickTarget); });
+    $("btnPickV1").addEventListener("click", function () { doNativePick("dir", "v1"); });
+    $("btnPickV2").addEventListener("click", function () { doNativePick("dir", "v2"); });
 
     // 诊断 ↔ 画布预览双向联动
     $("diagList").addEventListener("click", function (e) {
@@ -1449,6 +1589,33 @@
       var b = e.target.closest("[data-jump]");
       if (b) goPage(b.getAttribute("data-jump"));
     });
+    $("btnLlmGen").addEventListener("click", function () {
+      if (S.llmRunning || !S.projectPath || isIncompleteProject()) return;
+      var act = S.modelsState && S.modelsState.active;
+      if (!act || !act.id) {
+        toast("请先配置并激活一个大模型密钥，再使用 AI 增强生成", "warn");
+        goPage("model");
+        return;
+      }
+      S.llmRunning = true;
+      renderCodePage();
+      toast("正在调用 " + (act.model || act.name) + " 进行 AI 增强生成与零幻觉自修复…");
+      Api.generate(S.projectPath, S.mcuOverride, false, true).then(function (genRes) {
+        S.generateData = genRes;
+        S.ranOnce = true;
+        renderTop();
+        if (genRes.blocked) {
+          toast("当前工程存在安全阻断，请先看「电路体检」修复问题", "bad");
+        } else {
+          toast("AI 增强生成完成，已通过零幻觉与语法校验");
+        }
+      }).catch(function (err) {
+        toast(err.message || "AI 增强生成失败", "bad");
+      }).finally(function () {
+        S.llmRunning = false;
+        renderCodePage();
+      });
+    });
     $("btnCopy").addEventListener("click", function () {
       var raw = $("codeBox").dataset.raw;
       if (!raw) { toast("当前没有可复制的内容", "warn"); return; }
@@ -1465,9 +1632,27 @@
     });
 
     // 改版对比
-    $("selV1").addEventListener("change", function () { S.v1Path = this.value; });
-    $("selV2").addEventListener("change", function () { S.v2Path = this.value; });
+    $("selV1").addEventListener("change", function () {
+      S.v1Path = this.value;
+      if (S.diffData && S.v1Path && S.v2Path && S.v1Path !== S.v2Path) runDiffNow();
+    });
+    $("selV2").addEventListener("change", function () {
+      S.v2Path = this.value;
+      if (S.diffData && S.v1Path && S.v2Path && S.v1Path !== S.v2Path) runDiffNow();
+    });
     $("btnRunDiff").addEventListener("click", runDiffNow);
+    $("btnCopyDiff").addEventListener("click", function () {
+      if (!S.diffData) { toast("请先对比两版工程", "warn"); return; }
+      var raw = S.diffFile === "pins" ? (S.diffData.header_patch || "") : (S.diffData.bom_patch || "");
+      if (!raw) { toast("当前补丁为空，无需复制", "warn"); return; }
+      copyText(raw, "已复制 " + (S.diffFile === "pins" ? "board_pins.patch" : "bom.patch"));
+    });
+    $("btnDlDiff").addEventListener("click", function () {
+      if (!S.diffData) { toast("请先对比两版工程", "warn"); return; }
+      var raw = S.diffFile === "pins" ? (S.diffData.header_patch || "") : (S.diffData.bom_patch || "");
+      if (!raw) { toast("当前补丁为空，无需下载", "warn"); return; }
+      downloadText(S.diffFile === "pins" ? "board_pins.patch" : "bom.patch", raw);
+    });
     $("btnHlAll").addEventListener("click", function () {
       S.hlAll = !S.hlAll; S.hlPart = null;
       this.textContent = S.hlAll ? "取消高亮" : "画布高亮改动";
@@ -1526,17 +1711,46 @@
       var loc = e.target.closest("[data-croplocate]");
       if (loc) {
         var ref = loc.getAttribute("data-croplocate");
+        var kind = loc.getAttribute("data-croptype") || "component";
         if (!ref) { toast("该项暂无特定位号，已记录视口位置"); return; }
-        syncToEda({ components: [ref] }, S.projectPath, {});
+        var targets = (kind === "net") ? { nets: [ref] } : { components: [ref] };
+        syncToEda(targets, S.projectPath, {});
       }
     });
 
     // 模型设置
+    $("cfgList").addEventListener("change", function (e) {
+      var pick = e.target.closest("[data-model-pick]");
+      if (!pick) return;
+      var id = pick.getAttribute("data-model-pick");
+      var chosenModel = pick.value;
+      Api.mutateModels({ action: "set_active", id: id, model: chosenModel }).then(function (st) {
+        S.modelsState = st; renderModelsPage(); renderTop(); renderCodePage();
+        toast("已切换当前生效模型为 " + chosenModel);
+      }).catch(function (err) {
+        toast(err.message || "切换模型失败", "bad");
+      });
+    });
     $("cfgList").addEventListener("click", function (e) {
+      var ts = e.target.closest("[data-test]");
+      if (ts) {
+        var tid = ts.getAttribute("data-test");
+        ts.disabled = true;
+        ts.textContent = "测试中…";
+        Api.mutateModels({ action: "test", id: tid }).then(function (res) {
+          toast(res.message || (res.ok ? "连接成功" : "连接测试失败"), res.ok ? undefined : "bad");
+        }).catch(function (err) {
+          toast(err.message || "连接测试失败", "bad");
+        }).finally(function () {
+          ts.disabled = false;
+          ts.textContent = "测试连接";
+        });
+        return;
+      }
       var us = e.target.closest("[data-use]");
       if (us) {
         Api.mutateModels({ action: "set_active", id: us.getAttribute("data-use") }).then(function (st) {
-          S.modelsState = st; renderModelsPage(); renderTop();
+          S.modelsState = st; renderModelsPage(); renderTop(); renderCodePage();
           toast("已切换当前生效模型");
         });
         return;
@@ -1544,7 +1758,7 @@
       var dl = e.target.closest("[data-del]");
       if (dl) {
         Api.mutateModels({ action: "delete", id: dl.getAttribute("data-del") }).then(function (st) {
-          S.modelsState = st; renderModelsPage(); renderTop();
+          S.modelsState = st; renderModelsPage(); renderTop(); renderCodePage();
           toast("已从本机删除模型配置");
         });
         return;
@@ -1577,19 +1791,47 @@
         renderModelCatalog();
         renderModelsPage();
         $("formCard").scrollIntoView({ behavior: "smooth", block: "start" });
+        return;
+      }
+      if (e.target.closest("select, button, option")) return;
+      var row = e.target.closest(".mrow[data-mid]");
+      if (!row) return;
+      var mid = row.getAttribute("data-mid");
+      var curActId = S.modelsState && S.modelsState.active && S.modelsState.active.id;
+      if (mid && mid !== curActId) {
+        Api.mutateModels({ action: "set_active", id: mid }).then(function (st) {
+          S.modelsState = st; renderModelsPage(); renderTop(); renderCodePage();
+          toast("已切换当前生效模型");
+        }).catch(function (err) {
+          toast(err.message || "切换模型失败", "bad");
+        });
       }
     });
 
-    $("uncfgList").addEventListener("click", function (e) {
-      var b = e.target.closest("[data-add]");
-      if (!b) return;
-      resetModelForm();
-      $("pProvider").value = b.getAttribute("data-add");
-      var p = presetMeta($("pProvider").value);
-      $("advBase").placeholder = p ? p.base_url : "";
-      updateSubQuickButtons();
-      $("formCard").scrollIntoView({ behavior: "smooth", block: "start" });
-      setTimeout(function () { $("pKey").focus(); }, 180);
+    $("btnCopyAppDir").addEventListener("click", function () {
+      var dirText = ($("appDirPath").textContent || "").trim();
+      if (!dirText || dirText === "未获取到程序目录") {
+        toast("尚未获取到程序位置", "warn");
+        return;
+      }
+      var btn = $("btnCopyAppDir");
+      copyText(dirText, "已复制程序所在位置", function () {
+        btn.textContent = "✓ 已复制";
+        setTimeout(function () { btn.textContent = "一键复制程序位置"; }, 1500);
+      });
+    });
+
+    $("btnOpenAppDir").addEventListener("click", function () {
+      var btn = $("btnOpenAppDir");
+      if (btn.disabled) return;
+      btn.disabled = true;
+      Api.openAppDir().then(function (res) {
+        toast(res.message || "已打开程序文件夹");
+      }).catch(function (err) {
+        toast(err.message || "打开程序文件夹失败", "bad");
+      }).finally(function () {
+        btn.disabled = false;
+      });
     });
 
     $("cancelEdit").addEventListener("click", function () { resetModelForm(); renderModelsPage(); });
@@ -1605,6 +1847,17 @@
       checkFormMismatch();
     });
     $("pTipBtn").addEventListener("click", function () { $("pTip").classList.toggle("hidden"); });
+    function bindKeyEye(btnId, inpId) {
+      $(btnId).addEventListener("click", function () {
+        var inp = $(inpId);
+        var show = inp.type === "password";
+        inp.type = show ? "text" : "password";
+        this.textContent = show ? "隐藏" : "显示";
+        this.setAttribute("aria-pressed", show ? "true" : "false");
+      });
+    }
+    bindKeyEye("pKeyEye", "pKey");
+    bindKeyEye("cKeyEye", "cKey");
     $("pKey").addEventListener("input", checkFormMismatch);
     $("advBase").addEventListener("input", checkFormMismatch);
     $("cBase").addEventListener("input", checkFormMismatch);
@@ -1664,6 +1917,7 @@
         resetModelForm();
         renderModelsPage();
         renderTop();
+        renderCodePage();
         toast("已保存模型配置到本机");
       }).catch(function (err) {
         if (S.form === "custom") $("cIdErr").textContent = err.message;

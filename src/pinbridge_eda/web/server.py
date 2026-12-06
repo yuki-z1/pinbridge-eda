@@ -149,6 +149,13 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 res = service.mutate_models(body)
                 status = HTTPStatus.BAD_REQUEST if res.get("blocked_by_mismatch") else HTTPStatus.OK
                 self._send_json(status, res)
+            elif route == "/api/open-app-dir":
+                client_ip = (self.client_address[0] or "").strip() if self.client_address else ""
+                if client_ip not in {"127.0.0.1", "::1", "localhost"}:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "仅允许本机回环地址打开程序目录"})
+                    return
+                res = service.open_app_dir()
+                self._send_json(HTTPStatus.OK, res)
             else:
                 self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"未知接口: {route}"})
         except (ValueError, FileNotFoundError) as exc:

@@ -419,6 +419,11 @@ def build_project_topology(parsed_project: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _has_signal_token(text: str, keywords: tuple[str, ...]) -> bool:
+    """按英文字符边界匹配信号关键字，兼容 SCL1/CS1 等数字后缀并防止 SCLK 误命中 SCL。"""
+    return any(re.search(rf"(?<![A-Z]){re.escape(kw)}(?![A-Z])", text) for kw in keywords)
+
+
 def _classify_signal_role(pin_name: str, net_name: str | None, peer_designators: list[str]) -> str:
     """根据引脚名、网络名与对端器件类型推断信号功能角色。"""
     if not net_name:
@@ -432,9 +437,9 @@ def _classify_signal_role(pin_name: str, net_name: str | None, peer_designators:
         return "USB"
     if any(k in combined for k in ("SWDIO", "SWCLK", "SWD", "JTAG", "TMS", "TCK")):
         return "SWD"
-    if any(k in combined for k in ("SCL", "SDA", "I2C")):
+    if _has_signal_token(combined, ("SCL", "SDA", "I2C")):
         return "I2C"
-    if any(k in combined for k in ("SCK", "SCLK", "MOSI", "MISO", "SPI", "NSS", "_CS", "CS_")):
+    if _has_signal_token(combined, ("SCLK", "SCK", "MOSI", "MISO", "SPI", "NSS", "CS", "CSN")):
         return "SPI"
     if any(k in combined for k in ("UART", "USART", "TXD", "RXD", "_TX", "_RX", "TX_", "RX_")):
         return "UART"
@@ -509,6 +514,424 @@ def list_mcu_candidates(topology: dict[str, Any], limit: int = 10) -> list[dict[
     return candidates[:limit]
 
 
+_GND_TOKENS = frozenset({"GND", "VSS", "AGND", "DGND", "PGND", "SGND", "GNDA", "GNDD", "EARTH", "PE"})
+_PWR_TOKENS = frozenset(
+    {
+        "VCC",
+        "VDD",
+        "AVCC",
+        "AVDD",
+        "DVCC",
+        "DVDD",
+        "PVDD",
+        "IOVDD",
+        "VDDIO",
+        "VBUS",
+        "VBAT",
+        "VIN",
+        "VREF",
+        "3V3",
+        "5V",
+        "1V8",
+        "2V5",
+        "12V",
+        "24V",
+        "V3P3",
+        "V5P0",
+        "V1P8",
+    }
+)
+_PWR_EXCLUDE_TOKENS = frozenset({"EN", "CTRL", "PG", "PGOOD", "FLT", "FAULT", "DET", "ADC", "MON", "SENSE", "SW"})
+_PWR_VOLTAGE_RE = re.compile(r"^\+?\d+(?:[._P]\d+)?V$|^V\d+(?:P\d+)?$")
+
+
+def _split_net_tokens(net_name: str | None) -> list[str]:
+    if not net_name:
+        return []
+    return [tok for tok in re.split(r"[^A-Za-z0-9.+]+", net_name.strip().upper()) if tok]
+
+
+def _is_ground_net(net_name: str | None) -> bool:
+    if not net_name:
+        return False
+    upper = net_name.strip().upper()
+    if upper in _GND_TOKENS:
+        return True
+    tokens = _split_net_tokens(upper)
+    return any(tok in _GND_TOKENS for tok in tokens)
+
+
+def _is_power_rail_net(net_name: str | None) -> bool:
+    if not net_name or _is_ground_net(net_name):
+        return False
+    upper = net_name.strip().upper()
+    tokens = _split_net_tokens(upper)
+    if not tokens:
+        return False
+    if any(tok in _PWR_EXCLUDE_TOKENS for tok in tokens):
+        return False
+    for tok in tokens:
+        clean_tok = tok.lstrip("+")
+        if clean_tok in _PWR_TOKENS:
+            return True
+        if clean_tok.startswith(("VCC", "VDD", "AVCC", "AVDD", "DVCC", "DVDD", "VBUS", "VBAT")):
+            return True
+        if _PWR_VOLTAGE_RE.match(clean_tok):
+            return True
+    return False
+
+
+def _classify_component_kind(comp: dict[str, Any]) -> str:
+    des = str(comp.get("designator") or "").strip().upper()
+    name = str(comp.get("name") or "").strip().upper()
+    pins = comp.get("pins") or []
+    is_ic_des = des.startswith(("U", "IC"))
+    if des.startswith("LED") or (des.startswith("D") and "LED" in name):
+        return "LED"
+    if des.startswith(("SW", "KEY", "BTN")) or re.match(r"^K\d+$", des) or (
+        not is_ic_des and any(k in name for k in ("KEY", "BUTTON", "TACT", "SWITCH"))
+    ):
+        return "SWITCH"
+    if des.startswith(("RN", "RP")) and len(pins) > 2:
+        return "OTHER"
+    if des.startswith("R") and not des.startswith("RN"):
+        return "RESISTOR"
+    if des.startswith("C"):
+        return "CAPACITOR"
+    if des.startswith(("D", "ZD", "TVS")):
+        return "DIODE"
+    if des.startswith(("J", "P", "CN", "HDR", "USB", "CON")) or any(
+        k in name for k in ("HDR", "HEADER", "CONN", "TYPE-C", "USB_C")
+    ):
+        return "CONNECTOR"
+    if is_ic_des or len(pins) >= 4:
+        return "IC"
+    return "OTHER"
+
+
+def _component_label(comp: dict[str, Any]) -> str:
+    des = str(comp.get("designator") or "").strip()
+    name = str(comp.get("name") or "").strip()
+    if name and name.upper() != des.upper():
+        return f"{des}({name})"
+    return des
+
+
+def _get_component_supply_rails(
+    comp: dict[str, Any],
+    components_by_des: dict[str, list[dict[str, Any]]],
+) -> list[str]:
+    des = str(comp.get("designator") or "").strip().upper()
+    group = components_by_des.get(des) or [comp]
+    rails: list[str] = []
+    seen: set[str] = set()
+    for unit in group:
+        for p in unit.get("pins") or []:
+            p_net = p.get("net")
+            if p_net and _is_power_rail_net(p_net) and p_net not in seen:
+                seen.add(p_net)
+                rails.append(p_net)
+                if len(rails) >= 2:
+                    return rails
+    return rails
+
+
+def _get_two_pin_other_net(comp: dict[str, Any], current_net: str, current_pin_num: str) -> tuple[str | None, str]:
+    pins = comp.get("pins") or []
+    if len(pins) != 2:
+        return None, ""
+    for p in pins:
+        if str(p.get("pin_num") or "") != current_pin_num:
+            return p.get("net"), str(p.get("pin_name") or "")
+    for p in pins:
+        if p.get("net") != current_net:
+            return p.get("net"), str(p.get("pin_name") or "")
+    return None, ""
+
+
+def _resolve_two_hop_termination(
+    start_net: str,
+    exclude_comp_ids: set[str],
+    topology: dict[str, Any],
+) -> tuple[str, str | None, str | None]:
+    """沿 LED/开关 另一端网络做一度/二度追踪，判断接地、接电源轨或经电阻端接。"""
+    if _is_ground_net(start_net):
+        return "GND", start_net, None
+    if _is_power_rail_net(start_net):
+        return "POWER", start_net, None
+
+    nets = topology.get("nets") or {}
+    components = topology.get("components") or {}
+    for member in (nets.get(start_net) or {}).get("pins") or []:
+        cid = member.get("comp_id")
+        if not cid or cid in exclude_comp_ids:
+            continue
+        comp = components.get(cid)
+        if not comp or _classify_component_kind(comp) != "RESISTOR":
+            continue
+        other_net, _ = _get_two_pin_other_net(comp, start_net, str(member.get("pin_num") or ""))
+        res_label = _component_label(comp)
+        if _is_ground_net(other_net):
+            return "GND", other_net, res_label
+        if _is_power_rail_net(other_net):
+            return "POWER", other_net, res_label
+    return "OTHER", start_net, None
+
+
+def _analyze_pin_polarity(
+    pin: dict[str, Any],
+    net_name: str | None,
+    role: str,
+    mcu_comp_ids: set[str],
+    topology: dict[str, Any],
+    components_by_des: dict[str, list[dict[str, Any]]],
+) -> tuple[str, list[str]]:
+    """对主控非电源引脚追踪一度/二度对端元件与电源极性，生成 AI 友好的接线摘要。"""
+    if not net_name or role == "POWER":
+        return "", []
+
+    nets = topology.get("nets") or {}
+    components = topology.get("components") or {}
+
+    pullups: list[tuple[str, str]] = []
+    pulldowns: list[tuple[str, str]] = []
+    filter_caps: list[tuple[str, str]] = []
+    led_notes: list[str] = []
+    switch_notes: list[str] = []
+    ic_notes: list[str] = []
+    seen_ic_keys: set[tuple[str, str]] = set()
+    drive_hints: list[str] = []
+
+    def _add_hint(hint: str) -> None:
+        if hint and hint not in drive_hints:
+            drive_hints.append(hint)
+
+    def _scan_pull_resistors(target_net: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+        pu: list[tuple[str, str]] = []
+        pd: list[tuple[str, str]] = []
+        for m in (nets.get(target_net) or {}).get("pins") or []:
+            cid = m.get("comp_id")
+            c = components.get(cid) if cid else None
+            if not c or _classify_component_kind(c) != "RESISTOR":
+                continue
+            onet, _ = _get_two_pin_other_net(c, target_net, str(m.get("pin_num") or ""))
+            if _is_power_rail_net(onet) and onet:
+                pu.append((_component_label(c), onet))
+            elif _is_ground_net(onet) and onet:
+                pd.append((_component_label(c), onet))
+        return pu, pd
+
+    def _inspect_led(comp: dict[str, Any], attach_net: str, attach_pin_num: str, attach_pin_name: str, series_res: str | None = None) -> None:
+        label = _component_label(comp)
+        other_net, other_pin_name = _get_two_pin_other_net(comp, attach_net, attach_pin_num)
+        if not other_net:
+            led_notes.append(f"{label} 对端未连接")
+            return
+
+        term_kind, rail_name, hop2_res = _resolve_two_hop_termination(other_net, {comp["id"]}, topology)
+        pin_u = attach_pin_name.upper()
+        other_pin_u = other_pin_name.upper()
+        other_net_u = other_net.upper()
+        res_via = series_res or hop2_res
+
+        if term_kind == "GND":
+            _add_hint("active_high")
+            if "KATHODE" in other_net_u or "CATHODE" in other_net_u or other_pin_u in {"K", "CATHODE", "-"} or pin_u in {"A", "ANODE", "+"}:
+                role_text = "阴极"
+            else:
+                role_text = "另一端"
+            if series_res and hop2_res:
+                led_notes.append(f"经 {series_res} 串联 {label}，{role_text}经 {hop2_res} 接地（高电平有效）")
+            elif series_res:
+                led_notes.append(f"经限流电阻 {series_res} 接 {label}，{role_text}接地（高电平有效）")
+            elif hop2_res:
+                led_notes.append(f"{label} {role_text}经限流电阻 {hop2_res} 接地（高电平有效）")
+            else:
+                led_notes.append(f"{label} {role_text}直接接地（高电平有效）")
+        elif term_kind == "POWER":
+            _add_hint("active_low")
+            if "ANODE" in other_net_u or other_pin_u in {"A", "ANODE", "+"} or pin_u in {"K", "CATHODE", "-"}:
+                role_text = "阳极"
+            else:
+                role_text = "另一端"
+            if res_via:
+                led_notes.append(f"{label} {role_text}经限流电阻 {res_via} 接 {rail_name}（低电平有效）")
+            else:
+                led_notes.append(f"{label} {role_text}接 {rail_name}（低电平有效）")
+        else:
+            led_notes.append(f"{label} 另一端连至网络 {other_net}")
+
+    def _inspect_switch(comp: dict[str, Any], attach_net: str, attach_pin_num: str, series_res: str | None = None) -> None:
+        label = _component_label(comp)
+        other_nets: list[str] = []
+        for p in comp.get("pins") or []:
+            if str(p.get("pin_num") or "") == attach_pin_num:
+                continue
+            p_net = p.get("net")
+            if p_net and p_net != attach_net and p_net not in other_nets:
+                other_nets.append(p_net)
+
+        if not other_nets:
+            switch_notes.append(f"{label} 对端未连接")
+            return
+
+        chosen_kind = "OTHER"
+        chosen_rail: str | None = None
+        chosen_res: str | None = None
+        for onet in other_nets:
+            tkind, trail, tres = _resolve_two_hop_termination(onet, {comp["id"]}, topology)
+            if tkind in {"GND", "POWER"}:
+                chosen_kind, chosen_rail, chosen_res = tkind, trail, tres
+                break
+
+        local_pu = list(pullups)
+        local_pd = list(pulldowns)
+        if attach_net != net_name:
+            pu2, pd2 = _scan_pull_resistors(attach_net)
+            local_pu.extend(pu2)
+            local_pd.extend(pd2)
+
+        if chosen_kind == "GND":
+            _add_hint("active_low")
+            gnd_via = f"经 {chosen_res} 接地" if chosen_res else "接地"
+            series_prefix = f"经 {series_res} 连至 " if series_res else ""
+            if local_pu:
+                pu_label, pu_rail = local_pu[0]
+                _add_hint(f"external_pullup:{pu_rail}")
+                switch_notes.append(f"{series_prefix}{label} 另一端{gnd_via}，经 {pu_label} 上拉至 {pu_rail}（低电平有效）")
+            else:
+                _add_hint("needs_internal_pullup")
+                switch_notes.append(f"{series_prefix}{label} 另一端{gnd_via}且无外部上拉（低电平有效，建议开启 MCU 内部上拉）")
+        elif chosen_kind == "POWER":
+            _add_hint("active_high")
+            pwr_via = f"经 {chosen_res} 接 {chosen_rail}" if chosen_res else f"接 {chosen_rail}"
+            series_prefix = f"经 {series_res} 连至 " if series_res else ""
+            if local_pd:
+                pd_label, _ = local_pd[0]
+                _add_hint("external_pulldown")
+                switch_notes.append(f"{series_prefix}{label} 另一端{pwr_via}，经 {pd_label} 下拉至 GND（高电平有效）")
+            else:
+                _add_hint("needs_internal_pulldown")
+                switch_notes.append(f"{series_prefix}{label} 另一端{pwr_via}且无外部下拉（高电平有效，建议开启 MCU 内部下拉）")
+        else:
+            switch_notes.append(f"{label} 另一端连至网络 {', '.join(other_nets[:2])}")
+
+    direct_members = [
+        m
+        for m in (nets.get(net_name) or {}).get("pins") or []
+        if not (m.get("comp_id") in mcu_comp_ids and str(m.get("pin_num") or "") == str(pin.get("pin_num") or ""))
+    ]
+
+    # 先收集直接上拉/下拉/滤波器件，供后续 LED / 按键 / I2C 判断使用
+    series_resistors: list[tuple[dict[str, Any], str, str]] = []
+    direct_leds: list[tuple[dict[str, Any], str, str]] = []
+    direct_switches: list[tuple[dict[str, Any], str]] = []
+    direct_ics: list[tuple[dict[str, Any], str]] = []
+
+    for member in direct_members:
+        cid = member.get("comp_id")
+        comp = components.get(cid) if cid else None
+        if not comp:
+            continue
+        kind = _classify_component_kind(comp)
+        m_pin_num = str(member.get("pin_num") or "")
+        m_pin_name = str(member.get("pin_name") or "")
+        label = _component_label(comp)
+
+        if kind == "RESISTOR":
+            other_net, _ = _get_two_pin_other_net(comp, net_name, m_pin_num)
+            if _is_power_rail_net(other_net) and other_net:
+                pullups.append((label, other_net))
+            elif _is_ground_net(other_net) and other_net:
+                pulldowns.append((label, other_net))
+            elif other_net:
+                series_resistors.append((comp, label, other_net))
+        elif kind == "CAPACITOR":
+            other_net, _ = _get_two_pin_other_net(comp, net_name, m_pin_num)
+            if _is_ground_net(other_net) and other_net:
+                filter_caps.append((label, other_net))
+        elif kind == "LED":
+            direct_leds.append((comp, m_pin_num, m_pin_name))
+        elif kind == "SWITCH":
+            direct_switches.append((comp, m_pin_num))
+        elif kind in {"IC", "CONNECTOR"}:
+            direct_ics.append((comp, m_pin_name))
+
+    # 二度追踪串联电阻之后的 LED / 按键 / IC
+    for res_comp, res_label, mid_net in series_resistors:
+        for hop2_m in (nets.get(mid_net) or {}).get("pins") or []:
+            h_cid = hop2_m.get("comp_id")
+            if not h_cid or h_cid == res_comp["id"] or h_cid in mcu_comp_ids:
+                continue
+            h_comp = components.get(h_cid)
+            if not h_comp:
+                continue
+            h_kind = _classify_component_kind(h_comp)
+            h_pin_num = str(hop2_m.get("pin_num") or "")
+            h_pin_name = str(hop2_m.get("pin_name") or "")
+            if h_kind == "LED":
+                _inspect_led(h_comp, mid_net, h_pin_num, h_pin_name, series_res=res_label)
+            elif h_kind == "SWITCH":
+                _inspect_switch(h_comp, mid_net, h_pin_num, series_res=res_label)
+            elif h_kind in {"IC", "CONNECTOR"}:
+                ic_key = (str(h_comp.get("designator") or ""), h_pin_name)
+                if ic_key not in seen_ic_keys:
+                    seen_ic_keys.add(ic_key)
+                    rails = _get_component_supply_rails(h_comp, components_by_des)
+                    rail_suffix = f"（供电 {'/'.join(rails)}）" if rails else ""
+                    pin_suffix = f".{h_pin_name}" if h_pin_name and h_pin_name != h_pin_num else f".{h_pin_num}"
+                    ic_notes.append(f"经 {res_label} 连至 {_component_label(h_comp)}{pin_suffix}{rail_suffix}")
+
+    for comp, m_pin_num, m_pin_name in direct_leds:
+        _inspect_led(comp, net_name, m_pin_num, m_pin_name)
+
+    for comp, m_pin_num in direct_switches:
+        _inspect_switch(comp, net_name, m_pin_num)
+
+    for comp, m_pin_name in direct_ics:
+        des = str(comp.get("designator") or "")
+        ic_key = (des, m_pin_name)
+        if ic_key in seen_ic_keys:
+            continue
+        seen_ic_keys.add(ic_key)
+        rails = _get_component_supply_rails(comp, components_by_des)
+        rail_suffix = f"（供电 {'/'.join(rails)}）" if rails else ""
+        pin_suffix = f".{m_pin_name}" if m_pin_name else ""
+        ic_notes.append(f"连至 {_component_label(comp)}{pin_suffix}{rail_suffix}")
+
+    segments: list[str] = []
+    segments.extend(led_notes)
+    segments.extend(switch_notes)
+    segments.extend(ic_notes[:3])
+
+    if role == "I2C":
+        _add_hint("open_drain")
+        if pullups:
+            pu_desc = "、".join(f"{lbl}->{rail}" for lbl, rail in pullups[:2])
+            for _, rail in pullups[:2]:
+                _add_hint(f"external_pullup:{rail}")
+            if len(pullups) == 1:
+                segments.append(f"I2C 总线经 {pullups[0][0]} 上拉至 {pullups[0][1]}（须配开漏输出）")
+            else:
+                segments.append(f"I2C 总线已上拉（{pu_desc}，须配开漏输出）")
+        else:
+            _add_hint("missing_external_pullup")
+            segments.append("未检测到外部上拉电阻（I2C 须配开漏并启用内部上拉或外补上拉）")
+    elif not switch_notes:
+        if pullups:
+            for _, rail in pullups[:2]:
+                _add_hint(f"external_pullup:{rail}")
+            segments.append(f"经 {pullups[0][0]} 上拉至 {pullups[0][1]}")
+        if pulldowns:
+            _add_hint("external_pulldown")
+            segments.append(f"经 {pulldowns[0][0]} 下拉至 {pulldowns[0][1]}")
+
+    if filter_caps:
+        segments.append(f"经 {filter_caps[0][0]} 接地滤波")
+
+    return "；".join(segments), drive_hints
+
+
 def extract_mcu_pinmap(
     topology: dict[str, Any],
     mcu_designator: str | None = None,
@@ -550,6 +973,11 @@ def extract_mcu_pinmap(
 
     mcu_des = best_comp["designator"]
     pin_mappings: list[dict[str, Any]] = []
+    components_by_des: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for comp in components.values():
+        des = str(comp.get("designator") or "").strip().upper()
+        if des:
+            components_by_des[des].append(comp)
 
     def _pin_sort_key(p: dict[str, Any]) -> tuple[int, Any]:
         num = str(p.get("pin_num") or "")
@@ -572,6 +1000,14 @@ def extract_mcu_pinmap(
                 )
         peer_des_list = [p["designator"] for p in peers]
         role = _classify_signal_role(pin["pin_name"], net_name, peer_des_list)
+        polarity_summary, drive_hints = _analyze_pin_polarity(
+            pin,
+            net_name,
+            role,
+            merged_ids,
+            topology,
+            components_by_des,
+        )
         pin_mappings.append(
             {
                 "pin_num": pin["pin_num"],
@@ -579,6 +1015,8 @@ def extract_mcu_pinmap(
                 "net": net_name,
                 "role": role,
                 "peers": peers,
+                "polarity_summary": polarity_summary,
+                "drive_hints": drive_hints,
             }
         )
 
@@ -843,6 +1281,7 @@ def _build_layout_preview(
 def analyze_project(
     project_path: str | Path,
     mcu_designator: str | None = None,
+    include_layout_preview: bool = True,
 ) -> dict[str, Any]:
     """对 .eprj3 工程执行端到端解析、网表拓扑提取、MCU 引脚映射与体检。"""
     parsed = parse_eprj3_project(project_path)
@@ -850,7 +1289,7 @@ def analyze_project(
     mcu = extract_mcu_pinmap(topology, mcu_designator=mcu_designator)
     diagnostics = run_schematic_diagnostics(parsed, topology)
     health = parsed.get("project_health") or {}
-    return {
+    result = {
         "project_name": topology["project_name"] or Path(parsed["project_root"]).name,
         "project_root": parsed["project_root"],
         "index_file": parsed.get("index_file"),
@@ -869,8 +1308,10 @@ def analyze_project(
         "mcu": mcu,
         "mcu_candidates": list_mcu_candidates(topology),
         "diagnostics": diagnostics,
-        "layout_preview": _build_layout_preview(parsed, topology, mcu),
     }
+    if include_layout_preview:
+        result["layout_preview"] = _build_layout_preview(parsed, topology, mcu)
+    return result
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -11,11 +11,47 @@ from __future__ import annotations
 
 import json
 import re
+from collections import deque
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 _TEMPLATE_RE = re.compile(r"^=\{(.+?)\}$")
+_SKIP_SCAN_DIRS = frozenset(
+    {
+        ".git",
+        "__pycache__",
+        "node_modules",
+        "outputs",
+        ".venv",
+        "venv",
+        "build",
+        "dist",
+    }
+)
+
+
+class MultiProjectParentError(ValueError):
+    """传入目录本身非单个工程，但其子目录下包含一个或多个 .eprj3 工程时抛出。"""
+
+    def __init__(
+        self,
+        parent_dir: str | Path,
+        discovered_projects: list[dict[str, str]],
+        hint: str | None = None,
+    ) -> None:
+        self.parent_dir = str(parent_dir)
+        self.discovered_projects = list(discovered_projects)
+        self.hint = hint or "请改用上方列出的具体子工程目录（或直接传入对应的 .eprj3 文件路径）重新执行命令。"
+        lines = [
+            f"检测到传入目录为多工程父目录（当前目录本身不是单个 .eprj3 工程）: {self.parent_dir}",
+            f"在子目录下共扫描到 {len(self.discovered_projects)} 个 .eprj3 工程，请指定其中一个：",
+        ]
+        for idx, item in enumerate(self.discovered_projects, start=1):
+            label = f"{item['rel_path']} ({item['name']})" if item.get("name") else item["rel_path"]
+            lines.append(f"  {idx}. {label} -> {item['project_dir']}")
+        lines.append(f"提示: {self.hint}")
+        super().__init__("\n".join(lines))
 
 
 @dataclass
@@ -475,6 +511,69 @@ def parse_log_document(path: str | Path) -> ParsedLogDocument:
     return doc
 
 
+def discover_child_projects(
+    root_dir: Path,
+    max_depth: int = 3,
+    max_dirs: int = 300,
+    limit: int = 30,
+) -> list[dict[str, str]]:
+    """广度优先扫描多工程父目录下的 .eprj3 子工程列表。"""
+    if not root_dir.is_dir():
+        return []
+
+    discovered: list[dict[str, str]] = []
+    queue: deque[tuple[Path, int]] = deque()
+    try:
+        children = sorted(root_dir.iterdir(), key=lambda p: p.name.lower())
+    except OSError:
+        return []
+
+    for child in children:
+        if child.is_dir() and child.name not in _SKIP_SCAN_DIRS and not child.name.startswith("."):
+            queue.append((child, 1))
+
+    visited_dirs = 0
+    while queue and visited_dirs < max_dirs and len(discovered) < limit:
+        sub, depth = queue.popleft()
+        visited_dirs += 1
+
+        try:
+            index_files = sorted(sub.glob("*.eprj3"))
+        except OSError:
+            continue
+
+        if index_files:
+            idx_file = index_files[0]
+            proj_name = sub.name
+            try:
+                raw_meta = json.loads(idx_file.read_text(encoding="utf-8"))
+                if isinstance(raw_meta, dict) and str(raw_meta.get("name") or "").strip():
+                    proj_name = str(raw_meta["name"]).strip()
+            except (OSError, json.JSONDecodeError):
+                pass
+            discovered.append(
+                {
+                    "name": proj_name,
+                    "rel_path": str(sub.relative_to(root_dir)),
+                    "project_dir": str(sub),
+                    "index_file": str(idx_file),
+                }
+            )
+            continue
+
+        if depth < max_depth:
+            try:
+                sub_children = sorted(sub.iterdir(), key=lambda p: p.name.lower())
+            except OSError:
+                continue
+            for nxt in sub_children:
+                if nxt.is_dir() and nxt.name not in _SKIP_SCAN_DIRS and not nxt.name.startswith("."):
+                    queue.append((nxt, depth + 1))
+
+    discovered.sort(key=lambda item: item["rel_path"].lower())
+    return discovered[:limit]
+
+
 def _resolve_project_root(target: Path) -> tuple[Path, bool]:
     """解析工程根目录；若用户误选进子目录（如 sch/ 或 sch/MainSch/），自动向上查找工程根。"""
     if not target.exists():
@@ -498,6 +597,11 @@ def _resolve_project_root(target: Path) -> tuple[Path, bool]:
         grand = parent.parent
         if grand != parent and (any(grand.glob("*.eprj3")) or any(grand.glob("sch/*/*.esch2"))):
             return grand, True
+
+    if target.is_dir():
+        discovered = discover_child_projects(root)
+        if discovered:
+            raise MultiProjectParentError(root, discovered)
 
     return root, False
 

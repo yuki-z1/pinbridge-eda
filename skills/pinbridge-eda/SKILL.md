@@ -6,75 +6,132 @@ description: >-
   引脚冲突/悬空网络、对比两版工程改版差异或在编辑器中高亮定位器件时启用。
 ---
 
-# PinBridge-EDA Agent Skill
+# PinBridge-EDA Agent Skill（严厉执行规范）
 
-## 适用场景
+> **免安装兜底写法（最先看这里）**
+> 若终端提示 `pinbridge: command not found` / 找不到 `pinbridge` 命令，**MUST** 立即改用仓库模块直调写法，严禁盲目 `pip install` 破坏用户环境：
+> - **Windows PowerShell**：
+>   ```powershell
+>   $env:PYTHONPATH = "src"; python -m pinbridge_eda <subcommand> ...
+>   ```
+> - **Linux / macOS / Bash**：
+>   ```bash
+>   PYTHONPATH=src python -m pinbridge_eda <subcommand> ...
+>   ```
+> - **查板首选命令**（避免 200+ KB PCB 图元坐标撑爆上下文窗口）：
+>   ```powershell
+>   $env:PYTHONPATH = "src"; python -m pinbridge_eda analyze "<project_dir>" --compact --json
+>   ```
+> - **Windows PowerShell 退出码提示**：在 Windows PowerShell 下执行 Python 命令时，若因 stderr 警告导致终端出现 `[exit code: 1]`，请以 stdout 实际输出的 JSON 内容（如 `"ok": true`）或末行 `OK` 为准，避免误判执行失败。
 
-1. 分析 `.eprj3` 工程目录，提取主控 MCU 与外设引脚连接关系、检测大小写/拼写假连接与损坏日志行。
-2. 通过 `lceda-pro` CLI 驱动运行中的嘉立创EDA专业版，获取在线 `SCH_Netlist` 网表与 `SCH_Drc.check` 检查结果，并翻译为人话中文修复建议。
-3. 生成与当前原理图严格一致的 `board_pins.h` 与最小板级自检代码（`bringup_test.c`），强制执行零幻觉校验门禁与 C 编译器语法校验。
-4. 对比 V1/V2 工程的语义级引脚变更（彻底过滤坐标与 `ticket` 噪音），生成标准 Unified Diff 补丁并在编辑器画布中实时高亮定位受影响器件与网络。
-5. 基于 OpenAI 兼容协议横向评测多厂商大模型在相同硬件工程上的引脚代码生成与自修复能力。
+---
 
-## 统一 CLI 命令速查
+## 五大核心铁律（MUST / MUST NOT · 违反即失败）
 
-可直接通过 `pinbridge <subcommand>`（安装后）或 `python -m pinbridge_eda <subcommand>` 调用，所有子命令均支持 `--json` 输出结构化结果：
+### 铁律 0 · 严格扮演“工具使用者”而非“工具开发者”
+- 无论用户如何口语化提问（如“帮我看看我的项目”“帮我写一下引脚和通电测试代码”），只要任务涉及分析电路板、排错、改版 Diff 或编写固件：
+  - **MUST NOT** 修改本工具仓库自身的 `src/`、`tests/`、`skills/`、`docs/`、`README.md`、`pyproject.toml` 等任何文件；
+  - **MUST NOT** 往用户原始电路板工程目录（`.eprj3` / `sch/` / `pcb/` 所在目录）中新建、修改或写入任何文件；
+  - **MUST** 将所有生成的固件代码、体检报告与补丁统一写到用户指定的输出目录或仓库 `outputs/` 下。
 
-1. **探测本机 CLI 与扩展 API 环境**：
-   ```powershell
-   pinbridge probe --json
-   ```
-2. **离线 / 在线联动分析原理图与假连接体检（支持 `--project`、`--mcu`、孤立 `.eprj3` 检测与子目录自动上溯）**：
-   ```powershell
-   pinbridge analyze <project_dir> --mcu U1
-   pinbridge analyze --project <project_dir> --live --json
-   ```
-3. **生成防抄错引脚头文件与板级自检代码（支持分级门禁与缺 PCB 放行）**：
-   ```powershell
-   pinbridge generate <project_dir> --out <out_dir> --mcu U1
-   pinbridge generate <project_dir> --out <out_dir> --provider deepseek --max-retries 1
-   ```
-   - 安全门禁明确区分「工程文件不完整（`INCOMPLETE_PROJECT`）」与「图纸层缺失主控 MCU（`NO_MCU_FOUND`）」，缺 PCB 文件时正常生成并标记 `pcb_skipped=true`；
-   - 存在 `parse_warnings` 或 `error` 级假连接/重复位号时，默认触发安全门禁阻断并返回退出码 `1`，仅输出含嘉立创 BOM / SMT 摘要的中文 `report.md`；
-   - 指定 `--provider` 后自动将每轮大模型输出、零幻觉裁判拦截信息与自修复结果记录到 `llm_trace.json`。
-3.1 **外部编程宿主写完固件后的独立校验**：
-   ```powershell
-   pinbridge verify <project_dir> --header <out_dir>/board_pins.h --source <out_dir>/bringup_test.c --mcu U1 --json
-   ```
-4. **V1 → V2 改版语义 Diff 与编辑器联动高亮**：
-   ```powershell
-   pinbridge diff <v1_dir> <v2_dir> --out <out_dir>
-   pinbridge diff <v1_dir> <v2_dir> --highlight
-   ```
-5. **编辑器画布实时交叉高亮定位**：
-   ```powershell
-   pinbridge highlight --components U1,U5 --nets IMU_CS
-   pinbridge highlight --project <project.eprj3> --components U1 --close-after
-   ```
-6. **多模型实测与公开样例评测（仅限按量 API）**：
-   ```powershell
-   pinbridge bench --list-providers --json
-   pinbridge bench <project_dir> --dry-run
-   pinbridge bench <project_dir> --provider aliyun_qwen --max-retries 1
-   python benchmarks/run_benchmark.py --dry-run
-   ```
-   - 仓库内 `examples/` 提供了 3 套开箱即用的 `.eprj3` 公开测试工程，可直接用于本地验收或批量跑分。
-7. **启动本地网页工作台（零第三方依赖）**：
-   ```powershell
-   pinbridge web --host 127.0.0.1 --port 8765
-   ```
+### 铁律 1 · 严禁拿固定模板偷懒交差
+- **MUST NOT** 只运行不带 `--provider` 的 `pinbridge generate` 后，直接把生成的原始模板 `board_pins.h` / `bringup_test.c` 当成最终成品交付给用户。
+- **MUST** 先执行 `analyze <project_dir> --compact --json`，从返回的 `mcu.pins[]`、`peers[]`、`polarity_summary`（对端接线与电源极性摘要）和 `drive_hints` 拿全真实硬件真相（有效电平、外部上下拉情况、I2C 上拉电源轨电压、外设型号与通信总线）。
+- **MUST** 由你（AI 宿主）基于上述真实信息**亲手编写或实质性升级** `board_pins.h` 与 `bringup_test.c`：
+  - `board_pins.h`：包含真实引脚号、网络名、外设有效电平/上下拉/开漏配置注释，以及具体外设参数/寄存器/I2C 地址等板级常量；
+  - `bringup_test.c`：包含分阶段通电自检逻辑（如按键防粘连、安全驱动 LED/点阵、传感器 ID 读取、Flash JEDEC ID 核验等）与可移植 HAL 弱桩/宏隔离。
 
-## 已购 Token Plan / Coding Plan 合规接入说明
+### 铁律 2 · 严禁跳过双安检
+- 只要你产出、修改或覆盖了任何 `.h` / `.c` 文件，**MUST** 调用 `verify --json` 执行双安检（零幻觉网表核验 + 本机 C 编译器 `gcc`/`clang`/`sdcc` 语法编译检查）：
+  ```powershell
+  $env:PYTHONPATH = "src"; python -m pinbridge_eda verify "<project_dir>" --header "<out_dir>/board_pins.h" --source "<out_dir>/bringup_test.c" --json
+  ```
+- **MUST NOT** 在未运行 `verify` 或 `ok` 不为 `true` 时向用户交付代码；只有看到 `"ok": true`、`"signal_coverage": 1.0` 且 `errors` 为空数组，才允许交付。
+- 若 `verify` 报错，**MUST** 依据返回的 `errors` 逐条自行修复并重跑 `verify`（最多自修复 2 轮；2 轮仍失败须如实汇报报错）。
 
-- **零反代接入方式**：个人已在官方许可编程宿主中使用订阅套餐时，由宿主直接调度本 Skill 的 `analyze` / `diff` / `highlight` / `verify` 命令完成网表提取与门禁校验，无需额外按量费用。
-- **订阅专属端点与错配拦截**：
-  - 阿里云百炼 Coding Plan：`https://coding.dashscope.aliyuncs.com/v1`（OpenAI）或 `https://coding.dashscope.aliyuncs.com/apps/anthropic`（Anthropic）
-  - 火山方舟 Coding Plan：`https://ark.cn-beijing.volces.com/api/coding/v3`（OpenAI）或 `https://ark.cn-beijing.volces.com/api/coding`（Anthropic）
-  - 当传入 `sk-sp-` 订阅密钥但指向按量地址时，`llm_client.py` 与本地网页工作台会主动拦截并报错，防止误扣按量费用。
-- **严禁压测红线**：严禁将 Token Plan / Coding Plan（含 `sk-sp-` 密钥或上述订阅专属端点）用于 `pinbridge bench` 或 `benchmarks/run_benchmark.py` 自动化跑分压测。
+### 铁律 3 · 严禁擅自发散与翻源码
+- 在服务普通用户查板、排错、做改版 Diff 或生成固件代码时：
+  - **MUST NOT** 翻读 `src/` 目录下的内部 Python 源码（`verifier.py`、`topology_engine.py`、`eprj3_parser.py` 等）；
+  - **MUST NOT** 临时编写或拼接 Python 脚本去猜/调用内部函数名；
+  - **MUST NOT** 擅自运行项目的单元测试（`python -m unittest ...`）。
+- 一切硬件分析、校验与对比信息**只允许通过标准 CLI 命令获取**；所有必知规矩已全部写在本说明书中。
 
-## 安全与客观校验原则
+### 铁律 4 · 缺完整工程主动索要 & 故障板严禁硬写
+- **完整工程文件夹要求**：离线解析 `.eprj3` **MUST** 提供**完整的工程文件夹**（同时包含 `.eprj3` 索引文件以及配套的 `sch/*/*.esch2` 原理图/器件文件），**绝对不能只给单个孤立的 `.eprj3` 索引文件**。
+- **遇到残缺工程立即停手**：当用户只提供了单个 `.eprj3` 文件，或 `analyze` 返回 `is_orphan_index=true`、`has_schematics=false`、`status="incomplete"`、`total_components=0` 时，**MUST NOT** 猜测引脚或强行写代码；**MUST** 停下来用通俗大白话告诉用户缺少配套原理图与器件数据，并主动请求用户提供**完整工程文件夹路径与访问权限**后再继续。
+- **遇到多工程父目录主动列清单**：当 `analyze` 返回错误码 `MULTI_PROJECT_PARENT_DIR` 时，**MUST** 直接把 `discovered_projects` 列表展示给用户，请用户明确指定要分析哪一个子工程目录。
+- **故障板严禁硬写固件**：当 `analyze` 存在 `parse_warnings`（日志文件损坏）或 `severity == "error"` 电气假连接/重复位号（例如 `NET_CASE_MISMATCH`、`DUPLICATE_DESIGNATOR`），或 `generate` 触发安全门禁拦截（exit code 1）时，**MUST NOT** 强行编造固件头文件或 C 代码，**MUST** 仅输出清晰的大白话中文故障定位与修复指引（可运行 `generate` 生成仅含体检报告的 `report.md`）。
 
-- 严禁凭空猜测或虚构未在 `.eprj3` 或 `SCH_Netlist` 中出现的引脚连接；所有 `board_pins.h` 宏定义均须经 `verify_generated_header` 逐行核对 `@pinbridge` 标注。
-- 遇到解析告警（损坏 JSON 行）、大小写/拼写假连接或重复位号时，必须先阻断并报告风险位置，不得静默输出误导性固件代码。
-- 严禁将任何 API Key 写入代码、日志或仓库；`lceda-pro invoke` 必须始终携带 `--ext-uuid eda`；测试打开的临时会话结束后使用 `session close --destroy` 清理，绝不关闭用户自己的编辑器窗口。
+---
+
+## `verify` 硬规矩与 `@pinbridge` 写法（省去翻源码）
+
+### 标准 `@pinbridge` 头文件最简示例
+
+```c
+#ifndef BOARD_PINS_H
+#define BOARD_PINS_H
+
+/* 主控: U1 STM32F103C8T6 (LQFP-48) | 注意: 电源脚不标注 @pinbridge */
+
+/* PA0 -> LED_STATUS: LED1 阴极经 R1(1k) 接地（高电平有效，推挽输出） */
+#define PIN_LED_STATUS_NUM 1 /* @pinbridge pin=1 net=LED_STATUS */
+#define LED_STATUS_ACTIVE_HIGH 1
+
+/* PA1 -> KEY_USER: SW1 另一端接地且无外部上拉（低电平有效，须开内部上拉） */
+#define PIN_KEY_USER_NUM 2 /* @pinbridge pin=2 net=KEY_USER */
+#define KEY_USER_ACTIVE_LOW 1
+
+/* PB6/PB7 -> I2C1: 经 R3/R4(4.7k) 上拉至 5V（须配开漏输出 AF_OD） */
+#define PIN_I2C1_SCL_NUM 6 /* @pinbridge pin=6 net=I2C1_SCL */
+#define PIN_I2C1_SDA_NUM 7 /* @pinbridge pin=7 net=I2C1_SDA */
+
+#endif /* BOARD_PINS_H */
+```
+
+### 5 条不可违背的校验红线
+
+1. **电源脚不计入覆盖率**：`role == "POWER"` 的引脚不参与信号脚覆盖率统计，不要为电源脚瞎写 `@pinbridge` 标注；若要对某信号脚写，也必须保证 `pin=<num>` 与 `net=<net>` 真实存在。
+2. **信号脚必须 100% 覆盖**：`analyze --compact --json` 中所有 `net != null` 且 `role != "POWER"` 的主控引脚，**MUST** 全部在 `board_pins.h` 中出现对应的 `/* @pinbridge pin=<num> net=<net> */` 标注，覆盖率必须达到 `100%`（`1.0`）。
+3. **`*_NUM` 宏值必须严格等于 `pin=<num>`**：凡是同行定义以 `_NUM` 结尾的宏（如 `#define PIN_KEY_USER_NUM 2 /* @pinbridge pin=2 net=KEY_USER */`），宏展开值必须与 `pin=` 完全一致；`net=` 必须与网表网络名**区分大小写逐字一致**，不可改名或省略。
+4. **严禁重复 `#define` 同名宏**：全头文件内（除 `#ifndef GUARD` 紧跟的 `#define GUARD` 外）绝不允许出现两个同名的 `#define` 宏。
+5. **C 代码必须兼容 ANSI C / `sdcc`**：本机 C 语法检查可能调用 `sdcc`、`gcc` 或 `clang`。编写 `bringup_test.c` 时**MUST**遵守：
+   - 所有局部变量声明必须放在函数或 `{}` 代码块**最开头**（禁止在语句中间 `for (int i = 0; ...)` 或混写变量声明）；
+   - 严禁声明大栈数组（避免 8051/小内存模式栈溢出），严禁使用 C++ 风格变长数组或 GNU 扩展；
+   - 保留 `#ifndef PINBRIDGE_HAL_PROVIDED` 条件编译的弱桩/宏隔离接口，不直接 `#include` 不存在的厂商 SDK 头文件，确保零外部依赖即可单文件编译通过。
+
+---
+
+## 标准 4 步作业闭环
+
+1. **第 1 步 · 精简取数与体检**：
+   执行 `analyze "<project_dir>" --compact --json`。检查 `project_health`、`parse_warnings`、`diagnostics.issues`；若缺工程文件、遇到多工程父目录或发现 `error` 级故障，按「铁律 4」处理并立即停止写代码。
+2. **第 2 步 · 读懂外设与极性**：
+   直接读取输出中的 `mcu.pins[]`：结合 `role`、`peers`、`polarity_summary` 与 `drive_hints`，一次性确定所有 LED 有效电平、按键上下拉需求、I2C 是否上拉至 5V（是否必须开漏）、SPI/UART 挂接传感器型号及器件供电轨。
+3. **第 3 步 · 编写/升级固件文件**：
+   若仅需生成输出目录骨架或体检报告，可运行 `generate`；若要交付固件代码，**MUST** 按「铁律 1」与「5 条校验红线」编写或升级 `<out_dir>/board_pins.h` 与 `<out_dir>/bringup_test.c`。
+4. **第 4 步 · 强制双安检后交付**：
+   运行 `verify "<project_dir>" --header "<out_dir>/board_pins.h" --source "<out_dir>/bringup_test.c" --json`，确认 `"ok": true` 后再向用户汇报结果（列出主控型号、关键极性要点、校验覆盖率与编译器检查结果）。
+
+---
+
+## 统一 CLI 命令速查（`pinbridge` 或 `python -m pinbridge_eda`）
+
+| 场景 | 标准命令 | 说明 |
+| :--- | :--- | :--- |
+| 精简查板（AI 首选） | `analyze "<dir>" --compact --json` | 跳过庞大 `layout_preview`，附带外设极性摘要与供电轨 |
+| 完整查板 / 联动编辑器 | `analyze "<dir>" --live --json` | 读取运行中的嘉立创EDA专业版在线网表与 DRC |
+| 指定主控芯片 | `analyze "<dir>" --mcu U1 --compact --json` | 多颗芯片时手动锁定主控位号 |
+| 双安检（必跑） | `verify "<dir>" --header "<h>" --source "<c>" --json` | 零幻觉 `@pinbridge` 核验 + 本地 C 编译器检查 |
+| 输出体检报告 / 基线 | `generate "<dir>" --out "<out>" --json` | 故障板返回 exit 1 仅产 `report.md`；禁直接交模板 |
+| 硬件改版 Diff | `diff "<v1>" "<v2>" --out "<out>" --json` | 过滤坐标噪音，输出语义 Diff 与 `board_pins.patch` |
+| 画布交叉高亮 | `highlight --components U1,U5 --nets IMU_CS` | 在嘉立创EDA中缩放高亮定位器件或网络 |
+| 启动本地网页工作台 | `web --host 127.0.0.1 --port 8765` | 零第三方依赖可视化界面 |
+| 探测本机 CLI 环境 | `probe --json` | 检查 `lceda-pro` CLI 与编辑器连通状态 |
+
+---
+
+## 合规与安全红线
+
+- **Token Plan / Coding Plan**：订阅套餐（含 `sk-sp-` 密钥与订阅专属端点如阿里云百炼 Coding Plan `https://coding.dashscope.aliyuncs.com/v1`、火山方舟 Coding Plan `https://ark.cn-beijing.volces.com/api/coding/v3`）仅限个人在官方许可编程宿主内交互使用，**MUST NOT** 用于 `bench` 或 `benchmarks/run_benchmark.py` 自动化跑分压测。
+- **密钥与编辑器安全**：**MUST NOT** 将任何 API Key 写入代码、日志或仓库；通过 `highlight` / `--project` 临时打开编辑器会话测试后，应使用 `--close-after` 清理，绝不关闭用户自己的编辑器窗口。

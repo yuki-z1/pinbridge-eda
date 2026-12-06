@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from pinbridge_eda.firmware_gen import generate_firmware_bundle, translate_drc_violations
+from pinbridge_eda.firmware_gen import generate_firmware_bundle, render_bringup_test_c, translate_drc_violations
 from pinbridge_eda.llm_client import (
     _is_native_anthropic_endpoint,
     chat_completion,
@@ -306,6 +306,129 @@ class TestFirmwareGenAndVerifier(unittest.TestCase):
         self.assertTrue(_is_native_anthropic_endpoint("https://coding.dashscope.aliyuncs.com/apps/anthropic"))
         self.assertTrue(_is_native_anthropic_endpoint("https://ark.cn-beijing.volces.com/api/coding"))
         self.assertFalse(_is_native_anthropic_endpoint("https://coding.dashscope.aliyuncs.com/v1"))
+
+    def test_suffix_numbered_i2c_and_sclk_boundary_matching(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "bus_board"
+            root.mkdir(parents=True, exist_ok=True)
+            (root / "BusBoard.eprj3").write_text(json.dumps({"name": "BusBoard", "format": "folder"}), encoding="utf-8")
+            sch_dir = root / "sch" / "Main"
+            sch_dir.mkdir(parents=True, exist_ok=True)
+
+            lines = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_mcu8"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"docType":2}|',
+                '{"type":"PIN","ticket":3,"id":"p1"}||{"x":-40,"y":20}|',
+                '{"type":"ATTR","ticket":4,"id":"a1"}||{"parentId":"p1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":5,"id":"a2"}||{"parentId":"p1","key":"Pin Name","value":"PB6"}|',
+                '{"type":"PIN","ticket":6,"id":"p2"}||{"x":-40,"y":10}|',
+                '{"type":"ATTR","ticket":7,"id":"a3"}||{"parentId":"p2","key":"Pin Number","value":"2"}|',
+                '{"type":"ATTR","ticket":8,"id":"a4"}||{"parentId":"p2","key":"Pin Name","value":"PB7"}|',
+                '{"type":"PIN","ticket":9,"id":"p3"}||{"x":-40,"y":0}|',
+                '{"type":"ATTR","ticket":10,"id":"a5"}||{"parentId":"p3","key":"Pin Number","value":"3"}|',
+                '{"type":"ATTR","ticket":11,"id":"a6"}||{"parentId":"p3","key":"Pin Name","value":"PB10"}|',
+                '{"type":"PIN","ticket":12,"id":"p4"}||{"x":-40,"y":-10}|',
+                '{"type":"ATTR","ticket":13,"id":"a7"}||{"parentId":"p4","key":"Pin Number","value":"4"}|',
+                '{"type":"ATTR","ticket":14,"id":"a8"}||{"parentId":"p4","key":"Pin Name","value":"PB11"}|',
+                '{"type":"PIN","ticket":15,"id":"p5"}||{"x":40,"y":20}|',
+                '{"type":"ATTR","ticket":151,"id":"a9"}||{"parentId":"p5","key":"Pin Number","value":"5"}|',
+                '{"type":"ATTR","ticket":152,"id":"a10"}||{"parentId":"p5","key":"Pin Name","value":"PB13"}|',
+                '{"type":"PIN","ticket":16,"id":"p6"}||{"x":40,"y":10}|',
+                '{"type":"ATTR","ticket":161,"id":"a11"}||{"parentId":"p6","key":"Pin Number","value":"6"}|',
+                '{"type":"ATTR","ticket":162,"id":"a12"}||{"parentId":"p6","key":"Pin Name","value":"PB12"}|',
+                '{"type":"PIN","ticket":17,"id":"p7"}||{"x":40,"y":0}|',
+                '{"type":"ATTR","ticket":171,"id":"a13"}||{"parentId":"p7","key":"Pin Number","value":"7"}|',
+                '{"type":"ATTR","ticket":172,"id":"a14"}||{"parentId":"p7","key":"Pin Name","value":"PA0"}|',
+                '{"type":"PIN","ticket":18,"id":"p8"}||{"x":40,"y":-10}|',
+                '{"type":"ATTR","ticket":181,"id":"a15"}||{"parentId":"p8","key":"Pin Number","value":"8"}|',
+                '{"type":"ATTR","ticket":182,"id":"a16"}||{"parentId":"p8","key":"Pin Name","value":"GND"}|',
+                '{"type":"DOCHEAD","ticket":20}||{"docType":"SYMBOL","uuid":"sym_2p"}|',
+                '{"type":"META","ticket":21,"id":"META"}||{"docType":2}|',
+                '{"type":"PIN","ticket":22,"id":"sp1"}||{"x":-20,"y":0}|',
+                '{"type":"ATTR","ticket":23,"id":"sa1"}||{"parentId":"sp1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":24,"id":"sa2"}||{"parentId":"sp1","key":"Pin Name","value":"SCL"}|',
+                '{"type":"PIN","ticket":25,"id":"sp2"}||{"x":20,"y":0}|',
+                '{"type":"ATTR","ticket":26,"id":"sa3"}||{"parentId":"sp2","key":"Pin Number","value":"2"}|',
+                '{"type":"ATTR","ticket":27,"id":"sa4"}||{"parentId":"sp2","key":"Pin Name","value":"SDA"}|',
+                '{"type":"DOCHEAD","ticket":30}||{"docType":"SCH_PAGE"}|',
+                '{"type":"META","ticket":31,"id":"META"}||{"title":"P1"}|',
+                '{"type":"COMPONENT","ticket":32,"id":"u1"}||{"x":200,"y":200}|',
+                '{"type":"ATTR","ticket":33,"id":"ua1"}||{"parentId":"u1","key":"Designator","value":"U1"}|',
+                '{"type":"ATTR","ticket":34,"id":"ua2"}||{"parentId":"u1","key":"Manufacturer Part","value":"CH32V203C8T6"}|',
+                '{"type":"ATTR","ticket":35,"id":"ua3"}||{"parentId":"u1","key":"CPU Core","value":"RISC-V"}|',
+                '{"type":"ATTR","ticket":36,"id":"ua4"}||{"parentId":"u1","key":"Symbol","value":"sym_mcu8"}|',
+                '{"type":"ATTR","ticket":37,"id":"ua5"}||{"parentId":"u1","key":"Supplier Footprint","value":"LQFP-48"}|',
+                '{"type":"COMPONENT","ticket":38,"id":"u2"}||{"x":60,"y":220}|',
+                '{"type":"ATTR","ticket":39,"id":"u2a1"}||{"parentId":"u2","key":"Designator","value":"U2"}|',
+                '{"type":"ATTR","ticket":40,"id":"u2a2"}||{"parentId":"u2","key":"Value","value":"HT16K33A"}|',
+                '{"type":"ATTR","ticket":41,"id":"u2a3"}||{"parentId":"u2","key":"Symbol","value":"sym_2p"}|',
+                '{"type":"COMPONENT","ticket":42,"id":"u3"}||{"x":60,"y":200}|',
+                '{"type":"ATTR","ticket":43,"id":"u3a1"}||{"parentId":"u3","key":"Designator","value":"U3"}|',
+                '{"type":"ATTR","ticket":44,"id":"u3a2"}||{"parentId":"u3","key":"Value","value":"W25Q64"}|',
+                '{"type":"ATTR","ticket":45,"id":"u3a3"}||{"parentId":"u3","key":"Symbol","value":"sym_2p"}|',
+                '{"type":"WIRE","ticket":50,"id":"w1"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":51,"id":"l1"}||{"startX":120,"startY":220,"endX":160,"endY":220,"lineGroup":"w1"}|',
+                '{"type":"ATTR","ticket":52,"id":"wa1"}||{"parentId":"w1","key":"NET","value":"SCL1"}|',
+                '{"type":"WIRE","ticket":53,"id":"w2"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":54,"id":"l2"}||{"startX":120,"startY":210,"endX":160,"endY":210,"lineGroup":"w2"}|',
+                '{"type":"ATTR","ticket":55,"id":"wa2"}||{"parentId":"w2","key":"NET","value":"SDA1"}|',
+                '{"type":"WIRE","ticket":56,"id":"w3"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":57,"id":"l3"}||{"startX":120,"startY":200,"endX":160,"endY":200,"lineGroup":"w3"}|',
+                '{"type":"ATTR","ticket":58,"id":"wa3"}||{"parentId":"w3","key":"NET","value":"SCL2"}|',
+                '{"type":"WIRE","ticket":59,"id":"w4"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":60,"id":"l4"}||{"startX":120,"startY":190,"endX":160,"endY":190,"lineGroup":"w4"}|',
+                '{"type":"ATTR","ticket":61,"id":"wa4"}||{"parentId":"w4","key":"NET","value":"SDA2"}|',
+                '{"type":"WIRE","ticket":62,"id":"w5"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":63,"id":"l5"}||{"startX":240,"startY":220,"endX":260,"endY":220,"lineGroup":"w5"}|',
+                '{"type":"ATTR","ticket":64,"id":"wa5"}||{"parentId":"w5","key":"NET","value":"SCLK"}|',
+                '{"type":"WIRE","ticket":65,"id":"w6"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":66,"id":"l6"}||{"startX":240,"startY":210,"endX":260,"endY":210,"lineGroup":"w6"}|',
+                '{"type":"ATTR","ticket":67,"id":"wa6"}||{"parentId":"w6","key":"NET","value":"FLASH_CS"}|',
+                '{"type":"WIRE","ticket":68,"id":"w7"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":69,"id":"l7"}||{"startX":240,"startY":200,"endX":260,"endY":200,"lineGroup":"w7"}|',
+                '{"type":"ATTR","ticket":70,"id":"wa7"}||{"parentId":"w7","key":"NET","value":"LED_STAT"}|',
+            ]
+            (sch_dir / "P1.esch2").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            res = generate_firmware_bundle(root, Path(tmp) / "out")
+            self.assertTrue(res["ok"], res)
+            self.assertTrue(res["syntax_check"]["ok"], res["syntax_check"])
+
+            summary = res["bringup_summary"]
+            self.assertEqual(summary["i2c_bus_count"], 2)
+            self.assertEqual(summary["spi_bus_count"], 1)
+            self.assertGreaterEqual(summary["generated_test_count"], 3)
+
+            pins_by_net = {p["net"]: p for p in res["analysis"]["mcu"]["pins"] if p.get("net")}
+            self.assertEqual(pins_by_net["SCLK"]["role"], "SPI")
+            self.assertEqual(pins_by_net["SCL1"]["role"], "I2C")
+
+            src_text = Path(res["files"]["source"]).read_text(encoding="utf-8")
+            self.assertIn('pinbridge_i2c_probe("SCL1")', src_text)
+            self.assertIn('pinbridge_i2c_probe("SCL2")', src_text)
+            self.assertNotIn('pinbridge_i2c_probe("SCLK")', src_text)
+            self.assertIn("pinbridge_spi_probe(PIN_FLASH_CS_NUM)", src_text)
+
+            report_text = Path(res["files"]["report"]).read_text(encoding="utf-8")
+            self.assertIn("识别总线与外设", report_text)
+            self.assertIn("I2C×2", report_text)
+
+    def test_bringup_template_has_no_always_true_fake_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = _make_sample_board(Path(tmp) / "proj", with_case_fault=False)
+            res = generate_firmware_bundle(proj, Path(tmp) / "out")
+            self.assertTrue(res["ok"], res)
+            src_text = Path(res["files"]["source"]).read_text(encoding="utf-8")
+            self.assertNotIn("(passed >= 0)", src_text)
+            self.assertNotIn("(bringup_test_gpio_and_keys() >= 0)", src_text)
+            self.assertIn("total_stages > 0 && passed == total_stages", src_text)
+            self.assertIn("checked > 0", src_text)
+
+            empty_c = render_bringup_test_c(
+                {"mcu": {"designator": "U1", "name": "EMPTY_MCU", "pins": []}}
+            )
+            self.assertIn("int total_stages = 0;", empty_c)
+            self.assertIn("return (total_stages > 0 && passed == total_stages) ? 0 : 1;", empty_c)
 
 
 if __name__ == "__main__":

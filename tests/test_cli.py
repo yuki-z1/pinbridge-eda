@@ -204,6 +204,73 @@ class TestUnifiedCli(unittest.TestCase):
                 self.assertEqual(code, 2)
                 self.assertIn("合规拦截", json.loads(out)["error"])
 
+    def test_analyze_compact_mode_and_multi_project_parent_prompt(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        ex01 = repo_root / "examples" / "01_normal_stm32_board"
+        examples_parent = repo_root / "examples"
+
+        # 1. --compact --json 跳过 layout_preview 并输出极性摘要，体积严格小于全量模式
+        code_full, out_full, _ = _run_cli(["analyze", str(ex01), "--json"])
+        code_cmp, out_cmp, _ = _run_cli(["analyze", str(ex01), "--compact", "--json"])
+        self.assertEqual(code_full, 0)
+        self.assertEqual(code_cmp, 0)
+        full_data = json.loads(out_full)
+        cmp_data = json.loads(out_cmp)
+        self.assertIn("layout_preview", full_data)
+        self.assertNotIn("layout_preview", cmp_data)
+        self.assertTrue(cmp_data["compact"])
+        self.assertLess(len(out_cmp), len(out_full))
+        cmp_pins = {p["pin_name"]: p for p in cmp_data["mcu"]["pins"]}
+        self.assertIn("polarity_summary", cmp_pins["PA0"])
+        self.assertIn("高电平有效", cmp_pins["PA0"]["polarity_summary"])
+
+        # 2. 电源脚 peers > 6 在 --compact 下会被截断，而信号脚保持完整
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            many_dir = root / "many_pwr"
+            many_dir.mkdir(parents=True, exist_ok=True)
+            proj = _build_synthetic_board(many_dir, include_faults=False)
+            p1_file = proj / "sch" / "Schematic1" / "P1.esch2"
+            extra_lines: list[str] = []
+            for idx in range(1, 9):
+                x_pos = 400 + idx * 20
+                extra_lines.extend(
+                    [
+                        f'{{"type":"COMPONENT","ticket":{200 + idx * 4},"id":"c_cap{idx}"}}||{{"x":{x_pos},"y":100}}|',
+                        f'{{"type":"ATTR","ticket":{201 + idx * 4},"id":"ca{idx}_1"}}||{{"parentId":"c_cap{idx}","key":"Designator","value":"C{idx}"}}|',
+                        f'{{"type":"ATTR","ticket":{202 + idx * 4},"id":"ca{idx}_2"}}||{{"parentId":"c_cap{idx}","key":"Symbol","value":"sym_2pin"}}|',
+                        f'{{"type":"WIRE","ticket":{203 + idx * 4},"id":"w_cap{idx}"}}||{{"zIndex":1}}|',
+                        f'{{"type":"LINE","ticket":{204 + idx * 4},"id":"l_cap{idx}"}}||{{"startX":{x_pos - 20},"startY":100,"endX":{x_pos - 20},"endY":100,"lineGroup":"w_cap{idx}"}}|',
+                        f'{{"type":"ATTR","ticket":{205 + idx * 4},"id":"wa_cap{idx}"}}||{{"parentId":"w_cap{idx}","key":"NET","value":"VCC_3V3"}}|',
+                    ]
+                )
+            p1_file.write_text(p1_file.read_text(encoding="utf-8") + "\n".join(extra_lines) + "\n", encoding="utf-8")
+
+            code_p, out_p, _ = _run_cli(["analyze", str(proj), "--compact", "--json"])
+            self.assertEqual(code_p, 0)
+            pdata = json.loads(out_p)
+            ppins = {p["pin_name"]: p for p in pdata["mcu"]["pins"]}
+            self.assertTrue(ppins["VCC"]["peers_truncated"])
+            self.assertGreater(ppins["VCC"]["total_peers"], 6)
+            self.assertEqual(len(ppins["VCC"]["peers"]), 6)
+            self.assertNotIn("peers_truncated", ppins["PA0"])
+
+        # 3. 传入多工程父目录（examples/）时友好列出子工程并返回 exit code 2
+        code_multi, out_multi, _ = _run_cli(["analyze", str(examples_parent), "--json"])
+        self.assertEqual(code_multi, 2)
+        mdata = json.loads(out_multi)
+        self.assertFalse(mdata["ok"])
+        self.assertEqual(mdata["code"], "MULTI_PROJECT_PARENT_DIR")
+        rel_paths = {item["rel_path"].replace("\\", "/") for item in mdata["discovered_projects"]}
+        self.assertIn("01_normal_stm32_board", rel_paths)
+        self.assertIn("02_faulty_diagnostics_board", rel_paths)
+        self.assertIn("03_revision_v1_v2/v1", rel_paths)
+
+        code_multi_txt, _, err_multi_txt = _run_cli(["analyze", str(examples_parent)])
+        self.assertEqual(code_multi_txt, 2)
+        self.assertIn("多工程父目录", err_multi_txt)
+        self.assertIn("01_normal_stm32_board", err_multi_txt)
+
 
 if __name__ == "__main__":
     unittest.main()

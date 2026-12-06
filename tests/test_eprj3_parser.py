@@ -7,7 +7,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from pinbridge_eda.eprj3_parser import parse_eprj3_project, parse_log_document
+from pinbridge_eda.eprj3_parser import (
+    MultiProjectParentError,
+    discover_child_projects,
+    parse_eprj3_project,
+    parse_log_document,
+)
 
 
 def _write_clean_project(root: Path, broken_lines: list[str] | None = None, include_deleted_page: bool = False) -> Path:
@@ -183,6 +188,37 @@ class TestEprj3Parser(unittest.TestCase):
             self.assertEqual(res_sub["project_root"], str(proj_dir))
             self.assertEqual(len(res_sub["schematics"]), 1)
             self.assertEqual(res_sub["warnings"], [])
+
+    def test_multi_project_parent_dir_raises_friendly_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            d1 = root / "01_board_a"
+            d2 = root / "nested" / "02_board_b"
+            d1.mkdir(parents=True, exist_ok=True)
+            d2.mkdir(parents=True, exist_ok=True)
+            p1 = _write_clean_project(d1)
+            p2 = _write_clean_project(d2)
+            (p1 / "DemoBoard.eprj3").write_text(json.dumps({"name": "BoardA"}), encoding="utf-8")
+            (p2 / "DemoBoard.eprj3").write_text(json.dumps({"name": "BoardB"}), encoding="utf-8")
+
+            found = discover_child_projects(root)
+            self.assertEqual(len(found), 2)
+            self.assertEqual([item["name"] for item in found], ["BoardA", "BoardB"])
+
+            with self.assertRaises(MultiProjectParentError) as ctx:
+                parse_eprj3_project(root)
+            err = ctx.exception
+            self.assertEqual(len(err.discovered_projects), 2)
+            self.assertIn("01_board_a", str(err))
+            self.assertIn("02_board_b", str(err))
+
+            # 孤立 .eprj3 文件仍走原有缺原理图诊断，不被误判为多工程父目录
+            lonely_dir = root / "lonely_single"
+            lonely_dir.mkdir(parents=True, exist_ok=True)
+            lonely_idx = lonely_dir / "Lonely.eprj3"
+            lonely_idx.write_text(json.dumps({"name": "Lonely"}), encoding="utf-8")
+            lonely_res = parse_eprj3_project(lonely_idx)
+            self.assertTrue(lonely_res["project_health"]["is_orphan_index"])
 
 
 if __name__ == "__main__":

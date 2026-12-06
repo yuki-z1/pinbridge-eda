@@ -6,6 +6,8 @@ import difflib
 import json
 import os
 import re
+import subprocess
+import sys
 import time
 import urllib.parse
 from pathlib import Path
@@ -29,6 +31,7 @@ from pinbridge_eda.eda_bridge import (
 from pinbridge_eda.eprj3_parser import parse_eprj3_project
 from pinbridge_eda.firmware_gen import generate_firmware_bundle, translate_drc_violations
 from pinbridge_eda.llm_client import (
+    LlmClientError,
     PROVIDER_PRESETS,
     SUBSCRIPTION_ENDPOINTS,
     check_subscription_endpoint_mismatch,
@@ -141,12 +144,20 @@ def _normalize_recent_projects(items: list[dict[str, Any]]) -> list[dict[str, An
     return normalized
 
 
-def list_public_examples() -> list[dict[str, str]]:
+def list_public_examples() -> list[dict[str, Any]]:
     """列出仓库 examples/ 中的公开可复现样例工程（绝不扫描用户个人工程目录）。"""
-    out: list[dict[str, str]] = []
+    out: list[dict[str, Any]] = []
     for key, name, desc, path in _example_catalog():
         if path.is_dir():
-            out.append({"key": key, "name": name, "desc": desc, "path": str(path)})
+            out.append(
+                {
+                    "key": key,
+                    "name": name,
+                    "desc": desc,
+                    "path": str(path),
+                    "diff_only": key.startswith("03_revision_"),
+                }
+            )
     return out
 
 
@@ -222,12 +233,104 @@ def get_status() -> dict[str, Any]:
         "ok": True,
         "service_ready": True,
         "readonly_notice": "本地只读 · 不上传工程文件",
+        "app_dir": str(_repo_root().resolve()),
         "eda": probe_eda_status(),
         "compiler": {"name": compiler[0], "path": compiler[1]} if compiler else None,
         "examples": list_public_examples(),
         "recent_projects": _normalize_recent_projects(load_recent_projects()),
         "active_model": models_pub.get("active"),
         "configured_model_count": len(models_pub.get("configured") or []),
+    }
+
+
+def _bring_explorer_window_to_front(parent_folder_name: str, wait_sec: float = 1.6) -> bool:
+    """在 Windows 下轮询匹配刚打开的上一级文件资源管理器窗口并瞬间置顶带到前台。"""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        hint = (parent_folder_name or "").strip().lower()
+        enum_proc_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        deadline = time.monotonic() + max(0.3, wait_sec)
+
+        def _find_explorer(allow_fallback: bool) -> int | None:
+            exact_hwnds: list[int] = []
+            fallback_hwnds: list[int] = []
+
+            def _callback(hwnd: int, _lparam: int) -> bool:
+                if not user32.IsWindowVisible(hwnd):
+                    return True
+                cls_buf = ctypes.create_unicode_buffer(64)
+                user32.GetClassNameW(hwnd, cls_buf, 64)
+                if cls_buf.value != "CabinetWClass":
+                    return True
+                length = user32.GetWindowTextLengthW(hwnd)
+                title = ""
+                if length > 0:
+                    t_buf = ctypes.create_unicode_buffer(length + 1)
+                    user32.GetWindowTextW(hwnd, t_buf, length + 1)
+                    title = t_buf.value
+                if hint and hint in title.lower():
+                    exact_hwnds.append(hwnd)
+                else:
+                    fallback_hwnds.append(hwnd)
+                return True
+
+            user32.EnumWindows(enum_proc_type(_callback), 0)
+            if exact_hwnds:
+                return exact_hwnds[0]
+            if allow_fallback and fallback_hwnds:
+                return fallback_hwnds[0]
+            return None
+
+        target_hwnd: int | None = None
+        while time.monotonic() < deadline:
+            target_hwnd = _find_explorer(allow_fallback=False)
+            if target_hwnd:
+                break
+            time.sleep(0.15)
+        if not target_hwnd:
+            target_hwnd = _find_explorer(allow_fallback=True)
+        if not target_hwnd:
+            return False
+
+        if user32.IsIconic(target_hwnd):
+            user32.ShowWindow(target_hwnd, 9)  # SW_RESTORE
+        # 先瞬间置顶再取消常驻置顶，使其稳稳弹出到浏览器前方且不粘着桌面
+        user32.SetWindowPos(target_hwnd, -1, 0, 0, 0, 0, 0x0003)  # HWND_TOPMOST
+        user32.SetWindowPos(target_hwnd, -2, 0, 0, 0, 0, 0x0003)  # HWND_NOTOPMOST
+        user32.BringWindowToTop(target_hwnd)
+        user32.SetForegroundWindow(target_hwnd)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def open_app_dir() -> dict[str, Any]:
+    """在系统文件管理器中打开 PinBridge-EDA 上一级目录并高亮选中程序文件夹。"""
+    app_dir = _repo_root().resolve()
+    if not app_dir.is_dir():
+        raise FileNotFoundError(f"程序目录不存在: {app_dir}")
+    parent_dir = app_dir.parent
+    focused = False
+
+    if sys.platform == "win32":
+        subprocess.Popen(["explorer.exe", f"/select,{app_dir}"])  # noqa: S603,S607
+        focused = _bring_explorer_window_to_front(parent_dir.name)
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", "-R", str(app_dir)])  # noqa: S603,S607
+    else:
+        subprocess.Popen(["xdg-open", str(parent_dir)])  # noqa: S603,S607
+
+    return {
+        "ok": True,
+        "path": str(app_dir),
+        "parent_dir": str(parent_dir),
+        "focused": focused,
+        "message": f"已打开上一级目录并选中 {app_dir.name} 文件夹",
     }
 
 
@@ -313,11 +416,69 @@ def _build_smt_summary(analysis: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _split_diag_title_and_why(
+    code: str,
+    summary_zh: str,
+    targets: list[str],
+) -> tuple[str, str]:
+    """将诊断条目拆分为简洁短标题与通俗危害原因，彻底消除标题与正文复读。"""
+    joined = ", ".join(targets[:3])
+    if code == "NET_CASE_MISMATCH":
+        title = f"网络名大小写不一致：{joined}" if joined else "网络名大小写不一致（高危假连接）"
+        why = (
+            "嘉立创EDA 严格区分网络名大小写，原理图里看起来名字一样，电脑实际会按两条断开的线处理；"
+            "打板回来后芯片供电或通信线直接不通。"
+        )
+        return title, why
+    if code == "NET_TYPO_SUSPECT":
+        pair = " ↔ ".join(targets[:2]) if len(targets) >= 2 else joined
+        title = f"疑似网络名拼写手抖：{pair}" if pair else "检测到疑似拼写手抖的网络名"
+        why = (
+            "这两个网络名字高度相似（极可能少写或写反了字母），导致信号线没连到对端引脚却没有报错。"
+        )
+        return title, why
+    if code == "SINGLE_PIN_NET":
+        title = f"单端悬空网络：{joined}" if joined else "存在仅连 1 个引脚的悬空网络"
+        why = (
+            f"整张原理图里只有 1 个引脚挂在 {joined or '该'} 网络上，信号发出后没有接收端，通常是标签写错或忘记接对端器件。"
+        )
+        return title, why
+    if code == "DUPLICATE_DESIGNATOR":
+        title = f"存在重复器件位号：{joined}" if joined else "检测到重复器件位号"
+        why = (
+            "多颗不同零件用了同一个位号（如都叫 R1），合并网表和导出 BOM 贴片时会产生冲突，也无法对应生成固件引脚。"
+        )
+        return title, why
+    if code == "MISSING_FOOTPRINT":
+        title = f"器件未绑定 PCB 封装：{joined}" if joined else "部分器件缺少 PCB 封装"
+        why = (
+            f"当前共有 {len(targets) or '多'} 颗器件（如 {targets[0] if targets else '部分器件'}）还没指定封装，原理图转 PCB 时会直接漏件或报错。"
+        )
+        return title, why
+    if code == "MISSING_LCSC_ID":
+        title = f"未标注立创商城 C 码：{joined}" if joined else "部分器件缺少立创商城元件编号"
+        why = (
+            "不影响本地画图和生成测试代码，但如果后续要走嘉立创在线 SMT 贴片下单，缺少 C 码无法自动匹配贴片物料。"
+        )
+        return title, why
+    if code.startswith("EDA_DRC_"):
+        title = summary_zh.split("（")[0] if summary_zh else "编辑器 DRC 电气检查提醒"
+        why = summary_zh or "嘉立创编辑器自带电气规则检查发现潜在连接风险，建议到原理图上核实。"
+        return title, why
+
+    clean_summary = (summary_zh or "").strip()
+    if "：" in clean_summary:
+        head, tail = clean_summary.split("：", 1)
+        if head.strip() and tail.strip():
+            return head.strip(), tail.strip()
+    return clean_summary or code, "请按下方修改建议在原理图中核查对应器件与连线。"
+
+
 def _enrich_diagnostics(
     analysis: dict[str, Any],
     drc_zh: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """为前端体检诊断卡片补充可点击定位的目标器件位号与清晰原因说明。"""
+    """为前端体检诊断卡片补充可点击定位的目标器件位号与清晰不重复的原因说明。"""
     comp_set = {
         str(c.get("designator") or "")
         for c in ((analysis.get("layout_preview") or {}).get("components") or [])
@@ -330,13 +491,14 @@ def _enrich_diagnostics(
         code = pw.get("code") or "PARSE_WARNING"
         if code in {"ORPHAN_INDEX_FILE", "MISSING_SCHEMATIC_FILES", "EMPTY_SCHEMATIC"}:
             continue
+        raw_msg = str(pw.get("message") or "").strip()
         items.append(
             {
                 "id": f"pw_{idx}",
                 "code": code,
                 "severity": "bad",
-                "title": f"工程文件存在解析告警（第 {pw.get('line', 0)} 行）",
-                "why": str(pw.get("message") or ""),
+                "title": f"工程源文件第 {pw.get('line', 0)} 行格式异常",
+                "why": f"解析该行时发现不完整或截断记录，直接跳过可能导致漏读器件或网络（底层信息：{raw_msg}）。",
                 "fix": "在嘉立创EDA中重新保存工程，或用 --live 模式直接拉取客户端实时网表。",
                 "meta": f"{Path(str(pw.get('file') or '')).name}:{pw.get('line', 0)}",
                 "target_part": mcu_des or None,
@@ -349,15 +511,18 @@ def _enrich_diagnostics(
         sev_norm = "bad" if sev == "error" else ("info" if sev == "info" else "warn")
         targets = [str(t) for t in (item.get("highlight_targets") or []) if t]
         part = next((t for t in targets if t in comp_set), None) or (targets[0] if targets else (mcu_des or None))
+        code_str = str(item.get("code") or "DIAG")
+        summary_zh = str(item.get("summary_zh") or "")
+        title, why = _split_diag_title_and_why(code_str, summary_zh, targets)
         items.append(
             {
                 "id": f"diag_{idx}",
-                "code": str(item.get("code") or "DIAG"),
+                "code": code_str,
                 "severity": sev_norm,
-                "title": str(item.get("summary_zh") or ""),
-                "why": str(item.get("summary_zh") or ""),
+                "title": title,
+                "why": why,
                 "fix": str(item.get("fix_hint_zh") or ""),
-                "meta": f"{item.get('code')} · {', '.join(targets[:3])}" if targets else str(item.get("code") or ""),
+                "meta": f"{code_str} · {', '.join(targets[:3])}" if targets else code_str,
                 "target_part": part,
                 "targets": targets,
             }
@@ -831,8 +996,70 @@ def run_highlight(
         }
 
 
+def _build_crop_region(
+    sch: dict[str, Any] | None,
+    cx: float,
+    cy: float,
+    marker_label: str,
+    half_span: float = 160.0,
+) -> dict[str, Any] | None:
+    """提取聚焦坐标周边局部真实器件与导线坐标（纯 JSON，供前端渲染高可读矢量视口）。"""
+    if not sch:
+        return None
+    min_x, max_x = cx - half_span, cx + half_span
+    min_y, max_y = cy - half_span * 0.65, cy + half_span * 0.65
+    comps_out: list[dict[str, Any]] = []
+    for comp in sch.get("components") or []:
+        x = float(comp.get("x") or 0.0)
+        y = float(comp.get("y") or 0.0)
+        if min_x <= x <= max_x and min_y <= y <= max_y:
+            comps_out.append(
+                {
+                    "designator": str(comp.get("designator") or ""),
+                    "name": str(comp.get("name") or ""),
+                    "x": round(x, 2),
+                    "y": round(y, 2),
+                }
+            )
+            if len(comps_out) >= 24:
+                break
+
+    wires_out: list[dict[str, float]] = []
+    for w in sch.get("wire_segments") or []:
+        sx, sy = float(w.get("start_x") or 0.0), float(w.get("start_y") or 0.0)
+        ex, ey = float(w.get("end_x") or 0.0), float(w.get("end_y") or 0.0)
+        if (
+            max(sx, ex) >= min_x
+            and min(sx, ex) <= max_x
+            and max(sy, ey) >= min_y
+            and min(sy, ey) <= max_y
+        ):
+            wires_out.append(
+                {
+                    "x1": round(sx, 2),
+                    "y1": round(sy, 2),
+                    "x2": round(ex, 2),
+                    "y2": round(ey, 2),
+                }
+            )
+            if len(wires_out) >= 60:
+                break
+
+    return {
+        "bounds": {
+            "min_x": round(min_x, 2),
+            "max_x": round(max_x, 2),
+            "min_y": round(min_y, 2),
+            "max_y": round(max_y, 2),
+        },
+        "marker": {"x": round(cx, 2), "y": round(cy, 2), "label": marker_label},
+        "components": comps_out,
+        "wires": wires_out,
+    }
+
+
 def run_layout_check(project_path: str, kind: str = "sch") -> dict[str, Any]:
-    """基于真实工程数据扫描可选图面排版关注项，并预留 crop_image_url 与 crop_svg 双字段槽位。"""
+    """基于真实工程数据扫描可选图面排版关注项，返回纯 JSON 局部坐标视口及裁切槽位。"""
     validated = validate_project_path(project_path)
     parsed = parse_eprj3_project(validated)
     health = parsed.get("project_health") or {}
@@ -845,6 +1072,9 @@ def run_layout_check(project_path: str, kind: str = "sch") -> dict[str, Any]:
             "items": [],
             "message": "缺少原理图文件，无法执行图面坐标扫描。",
         }
+
+    schematics = parsed.get("schematics") or []
+    first_sch = schematics[0] if schematics else None
 
     if kind == "pcb":
         pcbs = parsed.get("pcbs") or []
@@ -859,33 +1089,39 @@ def run_layout_check(project_path: str, kind: str = "sch") -> dict[str, Any]:
         pcb_doc = pcbs[0]
         records = pcb_doc.get("records") or {}
         drc_count = sum(1 for k in records if k.startswith("DRC:"))
+        first_comp = ((first_sch or {}).get("components") or [{}])[0] if first_sch else {}
+        cx = float(first_comp.get("x") or 0.0)
+        cy = float(first_comp.get("y") or 0.0)
         items = [
             {
                 "id": "pcb_overview",
                 "name": "PCB 板图记录扫描",
                 "severity": "info" if drc_count == 0 else "warn",
                 "hits": drc_count,
-                "rule": "检查 .epcb2 已解析图元记录与坐标范围",
+                "rule": "检查 .epcb2 已解析图元记录与制造 DRC 条目",
                 "what": f"已读取 PCB 文档（{pcb_doc.get('title') or 'PCB1'}），共 {len(records)} 条图元记录。",
-                "fix": "如需高精度像素截图，请在第 3 周接入 lceda-pro 图面裁切截图。",
+                "fix": "如需核对丝印压焊盘或孔距细节，可在嘉立创客户端打开该板查看 2D/3D 视图。",
                 "crop_image_url": None,
                 "crop_svg": None,
-                "crop_coord": "PCB 原点区",
+                "crop_region": _build_crop_region(first_sch, cx, cy, str(first_comp.get("designator") or "PCB")),
+                "crop_coord": "PCB 主视图区",
                 "crop_layer": f"PCB · {pcb_doc.get('title') or 'PCB1'}",
-                "target_ref": None,
+                "target_ref": str(first_comp.get("designator") or "") or None,
+                "target_type": "component",
             }
         ]
         return {"ok": True, "kind": "pcb", "pcb_skipped": False, "items": items}
 
     # 原理图坐标级轻量筛查
     items: list[dict[str, Any]] = []
-    schematics = parsed.get("schematics") or []
+    sch_by_name: dict[str, dict[str, Any]] = {}
     floating_hits: list[dict[str, Any]] = []
-    coord_buckets: dict[tuple[str, int, int], list[str]] = {}
+    coord_buckets: dict[tuple[str, int, int], list[dict[str, Any]]] = {}
     missing_fp: list[dict[str, Any]] = []
 
     for sch in schematics:
         sname = sch.get("title") or sch.get("schematic") or "Sheet1"
+        sch_by_name[sname] = sch
         wires = sch.get("wire_segments") or []
         for lbl in sch.get("floating_net_labels") or []:
             lx, ly = float(lbl.get("x") or 0.0), float(lbl.get("y") or 0.0)
@@ -904,14 +1140,18 @@ def run_layout_check(project_path: str, kind: str = "sch") -> dict[str, Any]:
             cx = float(comp.get("x") or 0.0)
             cy = float(comp.get("y") or 0.0)
             bucket_key = (sname, int(round(cx / 5.0)), int(round(cy / 5.0)))
-            coord_buckets.setdefault(bucket_key, []).append(des)
+            coord_buckets.setdefault(bucket_key, []).append({"des": des, "x": cx, "y": cy})
             if not comp.get("footprint"):
                 missing_fp.append({"sheet": sname, "des": des, "x": cx, "y": cy})
 
-    overlaps = [(k, v) for k, v in coord_buckets.items() if len(set(v)) > 1]
+    overlaps = [
+        (k, v) for k, v in coord_buckets.items() if len({item["des"] for item in v}) > 1
+    ]
 
     if floating_hits:
         first = floating_hits[0]
+        target_sch = sch_by_name.get(first["sheet"], first_sch)
+        lbl_name = str(first["val"] or "")
         items.append(
             {
                 "id": "sch_floating_label",
@@ -919,17 +1159,22 @@ def run_layout_check(project_path: str, kind: str = "sch") -> dict[str, Any]:
                 "severity": "warn",
                 "hits": len(floating_hits),
                 "rule": "网络标签坐标未落在任意导线线段包围盒内",
-                "what": f"例如标签 {first['val']} 位于 ({first['x']:.1f}, {first['y']:.1f})，附近未检测到重合导线。",
+                "what": f"例如标签 {lbl_name} 位于 ({first['x']:.1f}, {first['y']:.1f})，附近未检测到重合导线。",
                 "fix": "在嘉立创EDA原理图中将该网络标签拖动吸附到导线端点。",
                 "crop_image_url": None,
                 "crop_svg": None,
+                "crop_region": _build_crop_region(target_sch, first["x"], first["y"], lbl_name or "悬空标签"),
                 "crop_coord": f"({first['x']:.1f}, {first['y']:.1f})",
                 "crop_layer": f"原理图 · {first['sheet']}",
-                "target_ref": str(first["val"] or ""),
+                "target_ref": lbl_name,
+                "target_type": "net",
             }
         )
     if overlaps:
-        (sname, bx, by), refs = overlaps[0]
+        (sname, _bx, _by), refs = overlaps[0]
+        target_sch = sch_by_name.get(sname, first_sch)
+        ref_names = sorted({r["des"] for r in refs})
+        cx, cy = refs[0]["x"], refs[0]["y"]
         items.append(
             {
                 "id": "sch_overlap",
@@ -937,17 +1182,20 @@ def run_layout_check(project_path: str, kind: str = "sch") -> dict[str, Any]:
                 "severity": "warn",
                 "hits": len(overlaps),
                 "rule": "同图页器件原点间距 < 5 单位",
-                "what": f"图页 {sname} 中 {', '.join(sorted(set(refs))[:4])} 坐标重合或过近，容易导致位号重叠。",
+                "what": f"图页 {sname} 中 {', '.join(ref_names[:4])} 坐标重合或过近，容易导致位号重叠。",
                 "fix": "适当拉开相邻器件间距，避免位号文字互遮。",
                 "crop_image_url": None,
                 "crop_svg": None,
-                "crop_coord": f"({bx * 5}, {by * 5})",
+                "crop_region": _build_crop_region(target_sch, cx, cy, ref_names[0]),
+                "crop_coord": f"({cx:.1f}, {cy:.1f})",
                 "crop_layer": f"原理图 · {sname}",
-                "target_ref": refs[0],
+                "target_ref": ref_names[0],
+                "target_type": "component",
             }
         )
     if missing_fp:
         first_fp = missing_fp[0]
+        target_sch = sch_by_name.get(first_fp["sheet"], first_sch)
         items.append(
             {
                 "id": "sch_missing_fp",
@@ -959,13 +1207,19 @@ def run_layout_check(project_path: str, kind: str = "sch") -> dict[str, Any]:
                 "fix": "为对应器件绑定标准 PCB 封装后再导出制板。",
                 "crop_image_url": None,
                 "crop_svg": None,
+                "crop_region": _build_crop_region(target_sch, first_fp["x"], first_fp["y"], first_fp["des"]),
                 "crop_coord": f"({first_fp['x']:.1f}, {first_fp['y']:.1f})",
                 "crop_layer": f"原理图 · {first_fp['sheet']}",
                 "target_ref": first_fp["des"],
+                "target_type": "component",
             }
         )
 
     if not items:
+        comps = (first_sch or {}).get("components") or []
+        cx = sum(float(c.get("x") or 0.0) for c in comps[:12]) / max(1, min(12, len(comps))) if comps else 0.0
+        cy = sum(float(c.get("y") or 0.0) for c in comps[:12]) / max(1, min(12, len(comps))) if comps else 0.0
+        first_des = str(comps[0].get("designator") or "") if comps else ""
         items.append(
             {
                 "id": "sch_clean",
@@ -973,13 +1227,15 @@ def run_layout_check(project_path: str, kind: str = "sch") -> dict[str, Any]:
                 "severity": "ok",
                 "hits": 0,
                 "rule": "检查悬空标签、器件坐标重叠与封装缺失",
-                "what": "当前未发现悬空网络标签或器件重叠异常。",
-                "fix": "无需额外处理；第 3 周接入局部实景截图后可进一步复核文字压线。",
+                "what": "当前未发现悬空网络标签、器件重叠或缺失封装异常。",
+                "fix": "排版与引脚标签状态良好，可直接生成固件或导出制板。",
                 "crop_image_url": None,
                 "crop_svg": None,
-                "crop_coord": "—",
-                "crop_layer": f"原理图 · {schematics[0].get('title') or 'Sheet1'}",
-                "target_ref": None,
+                "crop_region": _build_crop_region(first_sch, cx, cy, first_des or "总览"),
+                "crop_coord": f"({cx:.1f}, {cy:.1f})" if comps else "—",
+                "crop_layer": f"原理图 · {(first_sch or {}).get('title') or 'Sheet1'}",
+                "target_ref": first_des or None,
+                "target_type": "component",
             }
         )
 
@@ -1010,11 +1266,12 @@ def _preset_templates() -> list[dict[str, Any]]:
 
 
 def get_models_state() -> dict[str, Any]:
-    """获取本机已配置模型（密钥已脱敏）、未配置预设与订阅端点参考。"""
+    """获取本机已配置模型（密钥已脱敏）、订阅端点参考与程序所在绝对路径。"""
     pub = to_public_models_view(load_models_store())
     return {
         "ok": True,
         **pub,
+        "app_dir": str(_repo_root().resolve()),
         "presets": _preset_templates(),
         "subscription_endpoints": SUBSCRIPTION_ENDPOINTS,
     }
@@ -1035,6 +1292,54 @@ def mutate_models(payload: dict[str, Any]) -> dict[str, Any]:
             protocol=payload.get("protocol") or None,
         )
         return {"ok": True, **res}
+
+    if action == "test":
+        target_id = str(payload.get("id") or "").strip()
+        if target_id:
+            found = next((m for m in configured if m.get("id") == target_id), None)
+            if not found:
+                raise ValueError("未找到指定的模型配置")
+            provider_id = str(found.get("preset") or "custom")
+            api_key = str(found.get("api_key") or "")
+            base_url = str(found.get("base_url") or "")
+            protocol = None if found.get("protocol") in {None, "", "auto"} else str(found.get("protocol"))
+            models_list = found.get("models") or []
+            model_name = str(payload.get("model") or (models_list[0] if models_list else "") or found.get("name") or "")
+        else:
+            provider_id = str(payload.get("preset") or payload.get("custom_id") or "custom").strip()
+            api_key = str(payload.get("api_key") or "").strip()
+            base_url = str(payload.get("base_url") or "").strip()
+            raw_proto = str(payload.get("protocol") or "").strip()
+            protocol = None if raw_proto in {"", "auto"} else raw_proto
+            models_in = [str(m).strip() for m in (payload.get("models") or []) if str(m).strip()]
+            model_name = str(payload.get("model") or (models_in[0] if models_in else "")).strip()
+
+        t0 = time.monotonic()
+        try:
+            client_fn = make_openai_client(
+                provider_id=provider_id,
+                api_key=api_key or None,
+                model=model_name or None,
+                base_url=base_url or None,
+                protocol=protocol,
+            )
+            resp = client_fn([{"role": "user", "content": "请仅回复OK"}])
+            latency_ms = int(resp.get("latency_ms") or round((time.monotonic() - t0) * 1000))
+            reply_text = str(resp.get("content") or "").strip()
+            return {
+                "ok": True,
+                "latency_ms": latency_ms,
+                "model": str(resp.get("model") or model_name),
+                "reply_preview": reply_text[:60],
+                "message": f"连接成功（{latency_ms} ms）",
+            }
+        except LlmClientError as exc:
+            return {
+                "ok": False,
+                "latency_ms": int(round((time.monotonic() - t0) * 1000)),
+                "error": str(exc),
+                "message": f"连接测试失败：{exc}",
+            }
 
     if action == "set_active":
         target_id = str(payload.get("id") or "")

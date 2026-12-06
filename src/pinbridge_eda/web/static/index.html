@@ -60,10 +60,10 @@
         <div class="menu" id="projMenu" data-role="project-menu"></div>
       </div>
 
-      <span class="conn-chip" id="edaChip" data-role="eda-status">
+      <button class="conn-chip" id="edaChip" data-role="eda-status" type="button" title="点击立即重新检测嘉立创客户端状态">
         <span class="dot gray" id="edaDot"></span>
         <span id="edaStatusText">正在检测嘉立创客户端…</span>
-      </span>
+      </button>
 
       <div class="top-right">
         <button class="model-chip" id="modelChip" data-role="active-model-chip" type="button" title="当前生效模型 · 点击去设置">
@@ -140,6 +140,7 @@
                   <button class="active" data-tmode="timeline" type="button">时间线</button>
                   <button data-tmode="raw" type="button">原始日志</button>
                 </div>
+                <button class="btn sm" id="btnLlmGen" data-role="llm-generate" type="button" title="使用当前生效的大模型语义增强重写并过零幻觉校验">AI 增强生成</button>
                 <button class="btn ghost sm" id="btnCopy" data-role="copy-artifact" type="button">
                   <svg viewBox="0 0 16 16"><rect x="5" y="5" width="8" height="9" rx="1.5"/><path d="M3 11V3.5A1.5 1.5 0 014.5 2H11"/></svg>
                   <span>复制</span>
@@ -160,9 +161,9 @@
           <p>只比对会影响电路连接的语义变更。纯坐标移动与 ticket 递增噪音会自动过滤。</p>
         </div>
         <div class="card cmp-bar">
-          <span class="pick">基准 V1 <select class="select" id="selV1" data-role="diff-v1"></select></span>
+          <span class="pick">基准 V1 <select class="select" id="selV1" data-role="diff-v1"></select><button class="btn ghost sm" id="btnPickV1" type="button" title="从本机选择 V1 工程目录">选本地…</button></span>
           <span class="arrow">→</span>
-          <span class="pick">对比 V2 <select class="select" id="selV2" data-role="diff-v2"></select></span>
+          <span class="pick">对比 V2 <select class="select" id="selV2" data-role="diff-v2"></select><button class="btn ghost sm" id="btnPickV2" type="button" title="从本机选择 V2 工程目录">选本地…</button></span>
           <span class="spacer">
             <button class="btn ghost" id="btnRunDiff" data-role="run-diff" type="button">对比两版</button>
             <button class="btn ghost" id="btnHlAll" data-role="diff-highlight-all" type="button">画布高亮改动</button>
@@ -199,6 +200,8 @@
                     <button class="active" data-file="pins" type="button">board_pins.h</button>
                     <button data-file="bom" type="button">bom.csv</button>
                   </div>
+                  <button class="btn ghost sm" id="btnCopyDiff" type="button">复制</button>
+                  <button class="btn ghost sm" id="btnDlDiff" type="button">下载</button>
                 </span>
               </div>
               <div class="diff-box" id="diffBox" data-role="diff-patch"></div>
@@ -236,15 +239,10 @@
 
         <div class="card">
           <div class="card-head">
-            <h2>已配置</h2>
+            <h2>已保存的 API 模型</h2>
             <span class="sub" id="cfgCount"></span>
           </div>
           <div id="cfgList" data-role="configured-models"></div>
-          <div class="card-head" style="margin-top:24px">
-            <h2>未配置</h2>
-            <span class="sub">点「添加」填入密钥即可使用</span>
-          </div>
-          <div id="uncfgList" data-role="unconfigured-models"></div>
         </div>
 
         <div class="card form-card" id="formCard">
@@ -265,7 +263,10 @@
             </div>
             <div class="field">
               <label class="label" for="pKey">API 密钥 <button class="qmark" id="pTipBtn" type="button">?</button></label>
-              <input class="input" id="pKey" type="password" placeholder="填入 API 密钥（如 sk-... 或 sk-sp-...）" autocomplete="off" spellcheck="false">
+              <div class="key-wrap">
+                <input class="input" id="pKey" type="password" placeholder="填入 API 密钥（如 sk-... 或 sk-sp-...）" autocomplete="off" spellcheck="false">
+                <button class="btn ghost sm eye-btn" id="pKeyEye" type="button" aria-pressed="false">显示</button>
+              </div>
               <div class="tip hidden" id="pTip">
                 <span class="txt">密钥仅保存在本机 <code>~/.pinbridge-eda</code>。订阅套餐密钥（如 <code>sk-sp-</code> 开头）必须配合官方订阅专属端点，切勿指向按量付费地址。</span>
               </div>
@@ -299,7 +300,10 @@
             </div>
             <div class="field">
               <label class="label" for="cKey">API 密钥</label>
-              <input class="input" id="cKey" type="password" placeholder="输入 API 密钥" autocomplete="off" spellcheck="false">
+              <div class="key-wrap">
+                <input class="input" id="cKey" type="password" placeholder="输入 API 密钥" autocomplete="off" spellcheck="false">
+                <button class="btn ghost sm eye-btn" id="cKeyEye" type="button" aria-pressed="false">显示</button>
+              </div>
               <div id="cGuard"></div>
             </div>
           </div>
@@ -333,6 +337,22 @@
             <button class="btn" id="btnSave" data-role="save-model" type="button">保存</button>
           </div>
         </div>
+
+        <div class="card agent-card" id="agentGuideCard" data-role="agent-guide-card">
+          <div class="card-head">
+            <h2>已有 AI Agent / 编程助手？免填 API 直接调用</h2>
+            <span class="tag">零额外 API 费用</span>
+          </div>
+          <p class="agent-desc">不需要单独申请 API 密钥。点击下方按钮后，直接把弹出文件夹里已选中的 <code>pinbridge-eda</code> 文件夹交给你的 AI Agent / 编程助手，就能用你现有的对话额度运行体检与代码生成。</p>
+          <div class="app-dir-box">
+            <div class="app-dir-path mono" id="appDirPath">正在读取程序位置…</div>
+            <div class="app-dir-acts">
+              <button class="btn ghost sm" id="btnCopyAppDir" data-role="copy-app-dir" type="button">一键复制程序位置</button>
+              <button class="btn sm" id="btnOpenAppDir" data-role="open-app-dir" type="button">打开程序文件夹</button>
+            </div>
+          </div>
+          <p class="agent-tip"><b>提示：</b>除了把弹出文件夹里的 <code>pinbridge-eda</code> 文件夹交给 AI 助手，<b>别忘了把要检查的「工程文件」也一起放进去</b>。</p>
+        </div>
       </section>
     </div>
   </div>
@@ -346,7 +366,7 @@
     <div class="field" style="margin-top:18px">
       <label class="label" for="pathInput">工程路径</label>
       <input class="input" id="pathInput" type="text" placeholder="例如：D:/eda/rev3-4layer" autocomplete="off" spellcheck="false">
-      <div class="help" id="pathHelp">支持直接粘贴路径，或点击下方按钮调起本机系统选择框。</div>
+      <div class="help" id="pathHelp">支持直接粘贴路径（右键“复制文件地址”自动去引号），或点下方系统选择框。</div>
     </div>
     <div class="modal-foot">
       <button class="btn ghost" id="btnPickDir" data-role="pick-dir-dialog" type="button">选择文件夹…</button>

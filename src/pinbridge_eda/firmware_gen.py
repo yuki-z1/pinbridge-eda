@@ -143,6 +143,214 @@ def _collect_blocking_reasons(analysis: dict[str, Any]) -> list[str]:
     return reasons
 
 
+def _match_signal_keyword(net_name: str, keywords: tuple[str, ...]) -> bool:
+    """按英文字符边界匹配信号关键词，兼容 SCL1/SDA1/CS1 等数字后缀并防止 SCLK 误命中 SCL。"""
+    upper = str(net_name or "").upper()
+    return any(re.search(rf"(?<![A-Z]){re.escape(kw)}(?![A-Z])", upper) for kw in keywords)
+
+
+def _extract_i2c_bus_name(net_name: str) -> str:
+    """从 I2C 网络名提取稳定总线名（如 I2C1 / I2C2 / OLED_I2C1 / I2C）。"""
+    upper = str(net_name or "").strip().upper()
+    m_i2c = re.search(r"(?<![A-Z])I2C(\d*)", upper)
+    if m_i2c:
+        prefix = upper[: m_i2c.start()].strip("_")
+        bus_tag = f"I2C{m_i2c.group(1)}"
+        return f"{prefix}_{bus_tag}" if prefix else bus_tag
+    m_sig = re.search(r"(?<![A-Z])(?:SCL|SDA)(\d*)", upper)
+    if m_sig:
+        prefix = upper[: m_sig.start()].strip("_")
+        suffix = m_sig.group(1)
+        if suffix and prefix:
+            return f"{prefix}_I2C{suffix}"
+        if suffix:
+            return f"I2C{suffix}"
+        if prefix:
+            return prefix
+    return "I2C"
+
+
+def _extract_spi_bus_name(net_name: str) -> str:
+    """从 SPI 网络名提取稳定总线名（如 SPI1 / IMU / FLASH / SPI）。"""
+    upper = str(net_name or "").strip().upper()
+    m_spi = re.search(r"(?<![A-Z])SPI(\d*)", upper)
+    if m_spi:
+        prefix = upper[: m_spi.start()].strip("_")
+        bus_tag = f"SPI{m_spi.group(1)}"
+        return f"{prefix}_{bus_tag}" if prefix else bus_tag
+    m_sig = re.search(r"(?<![A-Z])(?:SCLK|SCK|MOSI|MISO|NSS|CSN|CS)(\d*)", upper)
+    if m_sig:
+        prefix = upper[: m_sig.start()].strip("_")
+        suffix = m_sig.group(1)
+        if suffix and prefix:
+            return f"{prefix}_SPI{suffix}"
+        if suffix:
+            return f"SPI{suffix}"
+        if prefix:
+            return prefix
+    return "SPI"
+
+
+def _build_pin_ident_map(signal_pins: list[dict[str, Any]]) -> dict[tuple[str, str], str]:
+    """为所有非电源信号引脚生成与 board_pins.h 一致且无重名的 C 宏前缀。"""
+    used_prefixes: set[str] = set()
+    mapping: dict[tuple[str, str], str] = {}
+    for p in signal_pins:
+        net = str(p.get("net") or "")
+        pin_num = str(p.get("pin_num") or "")
+        prefix = f"PIN_{_sanitize_c_ident(net)}"
+        if prefix in used_prefixes:
+            prefix = f"{prefix}_P{_sanitize_c_ident(pin_num)}"
+        used_prefixes.add(prefix)
+        mapping[(pin_num, net)] = prefix
+    return mapping
+
+
+def summarize_bringup_topology(analysis: dict[str, Any]) -> dict[str, Any]:
+    """统计主控识别到的 I2C/SPI 总线、关键外设与自检阶段数量，供报告与 JSON 摘要回显。"""
+    mcu = analysis.get("mcu") or {}
+    signal_pins = [p for p in (mcu.get("pins") or []) if p.get("net") is not None and p.get("role") != "POWER"]
+
+    i2c_groups: dict[str, dict[str, Any]] = {}
+    spi_groups: dict[str, dict[str, Any]] = {}
+    key_peripherals: list[str] = []
+    seen_periph: set[str] = set()
+
+    for p in signal_pins:
+        net = str(p.get("net") or "")
+        role = str(p.get("role") or "")
+        for peer in p.get("peers") or []:
+            des = str(peer.get("designator") or "").strip()
+            name = str(peer.get("name") or "").strip()
+            des_up = des.upper()
+            if des_up.startswith(("U", "IC", "OLED", "LCD", "IMU", "FLASH", "EEPROM", "SENSOR")):
+                label = f"{des}({name})" if name and name.upper() != des_up else des
+                if label and label not in seen_periph:
+                    seen_periph.add(label)
+                    key_peripherals.append(label)
+
+        if role == "I2C" or _match_signal_keyword(net, ("SCL", "SDA", "I2C")):
+            bus = _extract_i2c_bus_name(net)
+            entry = i2c_groups.setdefault(bus, {"bus": bus, "scl": None, "sda": None, "nets": []})
+            if net not in entry["nets"]:
+                entry["nets"].append(net)
+            if _match_signal_keyword(net, ("SCL",)) and not entry["scl"]:
+                entry["scl"] = net
+            elif _match_signal_keyword(net, ("SDA",)) and not entry["sda"]:
+                entry["sda"] = net
+        elif role == "SPI" or _match_signal_keyword(net, ("SCLK", "SCK", "MOSI", "MISO", "SPI", "NSS", "CS", "CSN")):
+            is_cs_only = _match_signal_keyword(net, ("CS", "NSS", "CSN")) and not _match_signal_keyword(
+                net, ("SCLK", "SCK", "MOSI", "MISO", "SPI")
+            )
+            bus = _extract_spi_bus_name(net)
+            entry = spi_groups.setdefault(
+                bus, {"bus": bus, "clk": None, "mosi": None, "miso": None, "cs_pins": [], "nets": [], "has_data_or_clk": False}
+            )
+            if net not in entry["nets"]:
+                entry["nets"].append(net)
+            if not is_cs_only:
+                entry["has_data_or_clk"] = True
+            if _match_signal_keyword(net, ("SCLK", "SCK")) and not entry["clk"]:
+                entry["clk"] = net
+            elif _match_signal_keyword(net, ("MOSI",)) and not entry["mosi"]:
+                entry["mosi"] = net
+            elif _match_signal_keyword(net, ("MISO",)) and not entry["miso"]:
+                entry["miso"] = net
+            elif _match_signal_keyword(net, ("CS", "NSS", "CSN")):
+                entry["cs_pins"].append(p)
+
+    # 若只有 1 条带 CLK/MOSI/MISO 的 SPI 核心总线，将仅有片选（如 FLASH_CS）且无独立编号的片选归并到该总线
+    core_spi_buses = [b for b, info in spi_groups.items() if info["has_data_or_clk"]]
+    if len(core_spi_buses) == 1:
+        primary_spi = core_spi_buses[0]
+        cs_only_keys = [
+            b for b, info in spi_groups.items() if b != primary_spi and not info["has_data_or_clk"] and not re.search(r"\d+$", b)
+        ]
+        for key in cs_only_keys:
+            orphan = spi_groups.pop(key)
+            target = spi_groups[primary_spi]
+            target["cs_pins"].extend(orphan["cs_pins"])
+            for n in orphan["nets"]:
+                if n not in target["nets"]:
+                    target["nets"].append(n)
+
+    i2c_buses: list[dict[str, Any]] = []
+    for bus, info in i2c_groups.items():
+        scl = info["scl"]
+        sda = info["sda"]
+        pair_label = f"{scl}/{sda}" if scl and sda else (scl or sda or "/".join(info["nets"]))
+        i2c_buses.append(
+            {
+                "bus": bus,
+                "scl": scl,
+                "sda": sda,
+                "complete": bool(scl and sda),
+                "label": f"{bus}({pair_label})" if pair_label else bus,
+            }
+        )
+
+    spi_buses: list[dict[str, Any]] = []
+    spi_cs_count = 0
+    for bus, info in spi_groups.items():
+        cs_nets = [str(cp.get("net") or "") for cp in info["cs_pins"] if cp.get("net")]
+        spi_cs_count += len(info["cs_pins"])
+        detail = ", ".join(cs_nets) if cs_nets else (info["clk"] or "/".join(info["nets"]))
+        spi_buses.append(
+            {
+                "bus": bus,
+                "clk": info["clk"],
+                "mosi": info["mosi"],
+                "miso": info["miso"],
+                "cs_nets": cs_nets,
+                "label": f"{bus}({detail})" if detail else bus,
+            }
+        )
+
+    led_pins = [p for p in signal_pins if p.get("role") == "LED"]
+    button_pins = [p for p in signal_pins if p.get("role") == "BUTTON"]
+    gpio_pins = [p for p in signal_pins if p.get("role") == "GPIO"]
+    uart_pins = [p for p in signal_pins if p.get("role") == "UART"]
+
+    gpio_stage_pins = [p for p in (button_pins + led_pins) if str(p.get("pin_num") or "").isdigit()]
+    if not gpio_stage_pins:
+        gpio_stage_pins = [p for p in gpio_pins if str(p.get("pin_num") or "").isdigit()]
+    gpio_test_items = len(gpio_stage_pins[:8])
+
+    stages: list[str] = []
+    if gpio_test_items > 0:
+        stages.append("gpio_and_keys")
+    if i2c_buses:
+        stages.append("i2c_buses")
+    if spi_buses:
+        stages.append("spi_devices")
+
+    generated_test_count = gpio_test_items + len(i2c_buses) + sum(max(1, len(g["cs_pins"])) for g in spi_groups.values())
+    i2c_desc = ", ".join(b["label"] for b in i2c_buses) if i2c_buses else "无"
+    spi_desc = ", ".join(b["label"] for b in spi_buses) if spi_buses else "无"
+    periph_desc = ", ".join(key_peripherals[:8]) if key_peripherals else "无"
+    summary_line_zh = (
+        f"I2C×{len(i2c_buses)}({i2c_desc}) | SPI×{len(spi_buses)}({spi_desc}) | "
+        f"关键外设×{len(key_peripherals)}({periph_desc}) | 自检项×{generated_test_count}"
+    )
+
+    return {
+        "i2c_buses": i2c_buses,
+        "i2c_bus_count": len(i2c_buses),
+        "spi_buses": spi_buses,
+        "spi_bus_count": len(spi_buses),
+        "spi_cs_count": spi_cs_count,
+        "key_peripherals": key_peripherals,
+        "key_peripheral_count": len(key_peripherals),
+        "led_count": len(led_pins),
+        "button_count": len(button_pins),
+        "uart_pin_count": len(uart_pins),
+        "gpio_pin_count": len(gpio_pins),
+        "stages": stages,
+        "generated_test_count": generated_test_count,
+        "summary_line_zh": summary_line_zh,
+    }
+
+
 def render_board_pins_h(analysis: dict[str, Any]) -> str:
     """根据主控真实网表拓扑生成带 @pinbridge 校验标记的 ANSI C 头文件。"""
     mcu = analysis["mcu"]
@@ -165,8 +373,8 @@ def render_board_pins_h(analysis: dict[str, Any]) -> str:
         "",
     ]
 
-    used_prefixes: set[str] = set()
     signal_pins = [p for p in mcu["pins"] if p.get("net") is not None and p.get("role") != "POWER"]
+    ident_map = _build_pin_ident_map(signal_pins)
 
     for p in signal_pins:
         net = str(p["net"])
@@ -174,10 +382,7 @@ def render_board_pins_h(analysis: dict[str, Any]) -> str:
         pin_name = str(p["pin_name"])
         role = str(p["role"])
 
-        prefix = f"PIN_{_sanitize_c_ident(net)}"
-        if prefix in used_prefixes:
-            prefix = f"{prefix}_P{_sanitize_c_ident(pin_num)}"
-        used_prefixes.add(prefix)
+        prefix = ident_map[(pin_num, net)]
 
         peers_desc = ", ".join(
             f"{peer['designator']}.{peer['pin_num']}({peer['name']})" for peer in (p.get("peers") or [])[:4]
@@ -199,8 +404,9 @@ def render_bringup_test_c(analysis: dict[str, Any]) -> str:
     """生成严格 ANSI C / SDCC 兼容的板级最小硬件自检（Bring-up）代码。"""
     mcu = analysis["mcu"]
     signal_pins = [p for p in mcu["pins"] if p.get("net") is not None and p.get("role") != "POWER"]
+    ident_map = _build_pin_ident_map(signal_pins)
+    summary = summarize_bringup_topology(analysis)
 
-    roles_present = {p["role"] for p in signal_pins}
     by_role: dict[str, list[dict[str, Any]]] = {}
     for p in signal_pins:
         by_role.setdefault(p["role"], []).append(p)
@@ -208,6 +414,7 @@ def render_bringup_test_c(analysis: dict[str, Any]) -> str:
     lines = [
         '#include "board_pins.h"',
         "",
+        f"/* 自检范围摘要: {summary['summary_line_zh']} */",
         "/* 轻量板级 HAL 桩函数：接入真实 MCU SDK 时可定义 PINBRIDGE_HAL_PROVIDED 并替换为底层外设驱动 */",
         "#ifndef PINBRIDGE_HAL_PROVIDED",
         "static void pinbridge_log(const char *msg) { (void)msg; }",
@@ -223,56 +430,88 @@ def render_bringup_test_c(analysis: dict[str, Any]) -> str:
 
     test_calls: list[str] = []
 
-    if "LED" in roles_present or "BUTTON" in roles_present or "GPIO" in roles_present:
+    gpio_targets = [p for p in (by_role.get("BUTTON", []) + by_role.get("LED", [])) if str(p["pin_num"]).isdigit()]
+    if not gpio_targets:
+        gpio_targets = [p for p in by_role.get("GPIO", []) if str(p["pin_num"]).isdigit()]
+    gpio_targets = gpio_targets[:8]
+
+    if gpio_targets:
         lines.append("static int bringup_test_gpio_and_keys(void) {")
-        lines.append("    int ok_count = 0;")
-        for p in (by_role.get("BUTTON", []) + by_role.get("LED", []))[:6]:
-            ident = f"PIN_{_sanitize_c_ident(p['net'])}"
-            if str(p["pin_num"]).isdigit():
-                if p["role"] == "BUTTON":
-                    lines.append(f"    pinbridge_gpio_init({ident}_NUM, 0); /* {p['net']} */")
-                    lines.append(f"    ok_count += (pinbridge_gpio_read({ident}_NUM) >= 0) ? 1 : 0;")
-                else:
-                    lines.append(f"    pinbridge_gpio_init({ident}_NUM, 1); /* {p['net']} */")
-                    lines.append(f"    pinbridge_gpio_write({ident}_NUM, 1);")
-                    lines.append("    ok_count += 1;")
+        lines.append("    int checked = 0;")
+        lines.append("    int failed = 0;")
+        for p in gpio_targets:
+            net = str(p["net"])
+            pin_num = str(p["pin_num"])
+            ident = ident_map[(pin_num, net)]
+            if p["role"] == "BUTTON":
+                lines.append(f"    pinbridge_gpio_init({ident}_NUM, 0); /* {net} */")
+                lines.append(f"    if (pinbridge_gpio_read({ident}_NUM) < 0) {{ failed += 1; }}")
+                lines.append("    checked += 1;")
+            else:
+                lines.append(f"    pinbridge_gpio_init({ident}_NUM, 1); /* {net} */")
+                lines.append(f"    pinbridge_gpio_write({ident}_NUM, 1);")
+                lines.append("    checked += 1;")
         lines.append("    pinbridge_log(\"GPIO/KEY bring-up checked\");")
-        lines.append("    return ok_count;")
+        lines.append("    return (checked > 0 && failed == 0) ? 1 : 0;")
         lines.append("}")
         lines.append("")
-        test_calls.append("    passed += (bringup_test_gpio_and_keys() >= 0) ? 1 : 0;")
+        test_calls.append("    passed += bringup_test_gpio_and_keys();")
 
-    if "I2C" in roles_present:
+    if summary["i2c_bus_count"] > 0:
         lines.append("static int bringup_test_i2c_buses(void) {")
+        lines.append("    int checked = 0;")
         lines.append("    int err = 0;")
-        for p in by_role["I2C"][:4]:
-            if "SCL" in str(p["net"]).upper():
-                lines.append(f"    err += pinbridge_i2c_probe({_c_string_literal(p['net'])});")
+        for bus_info in summary["i2c_buses"]:
+            probe_target = bus_info.get("scl") or bus_info.get("sda") or bus_info["bus"]
+            lines.append(f"    /* {bus_info['label']} */")
+            lines.append(f"    if (pinbridge_i2c_probe({_c_string_literal(probe_target)}) != 0) {{ err += 1; }}")
+            lines.append("    checked += 1;")
         lines.append("    pinbridge_log(\"I2C bus bring-up checked\");")
-        lines.append("    return (err == 0) ? 1 : 0;")
+        lines.append("    return (checked > 0 && err == 0) ? 1 : 0;")
         lines.append("}")
         lines.append("")
         test_calls.append("    passed += bringup_test_i2c_buses();")
 
-    if "SPI" in roles_present:
+    if summary["spi_bus_count"] > 0:
         lines.append("static int bringup_test_spi_devices(void) {")
+        lines.append("    int checked = 0;")
         lines.append("    int err = 0;")
-        for p in by_role["SPI"]:
-            if "CS" in str(p["net"]).upper() and str(p["pin_num"]).isdigit():
-                ident = f"PIN_{_sanitize_c_ident(p['net'])}"
-                lines.append(f"    err += pinbridge_spi_probe({ident}_NUM);")
+        spi_pins = [
+            p
+            for p in signal_pins
+            if p.get("role") == "SPI" or _match_signal_keyword(str(p.get("net") or ""), ("SCLK", "SCK", "MOSI", "MISO", "SPI", "NSS", "CS", "CSN"))
+        ]
+        cs_targets = [
+            p
+            for p in spi_pins
+            if _match_signal_keyword(str(p.get("net") or ""), ("CS", "NSS", "CSN")) and str(p["pin_num"]).isdigit()
+        ]
+        if cs_targets:
+            for p in cs_targets:
+                net = str(p["net"])
+                pin_num = str(p["pin_num"])
+                ident = ident_map[(pin_num, net)]
+                lines.append(f"    /* SPI CS: {net} */")
+                lines.append(f"    if (pinbridge_spi_probe({ident}_NUM) != 0) {{ err += 1; }}")
+                lines.append("    checked += 1;")
+        else:
+            lines.append("    /* 未检测到数字片选脚，按总线默认通道触发自检 */")
+            lines.append("    if (pinbridge_spi_probe(-1) != 0) { err += 1; }")
+            lines.append("    checked += 1;")
         lines.append("    pinbridge_log(\"SPI device bring-up checked\");")
-        lines.append("    return (err == 0) ? 1 : 0;")
+        lines.append("    return (checked > 0 && err == 0) ? 1 : 0;")
         lines.append("}")
         lines.append("")
         test_calls.append("    passed += bringup_test_spi_devices();")
 
+    total_stages = len(test_calls)
     lines.append("int main(void) {")
     lines.append("    int passed = 0;")
+    lines.append(f"    int total_stages = {total_stages};")
     lines.append(f"    pinbridge_log({_c_string_literal('PinBridge Bring-Up Start: ' + mcu['name'])});")
     lines.extend(test_calls)
     lines.append("    pinbridge_delay_ms(10);")
-    lines.append("    return (passed >= 0) ? 0 : 1;")
+    lines.append("    return (total_stages > 0 && passed == total_stages) ? 0 : 1;")
     lines.append("}")
     lines.append("")
     return "\n".join(lines)
@@ -313,11 +552,13 @@ def render_markdown_report(
         lines.append("")
 
     if mcu:
+        bringup_summary = summarize_bringup_topology(analysis)
         lines.extend(
             [
                 "## 3. 主控 MCU 引脚映射表",
                 f"- **主控器件**：`{mcu['designator']}` (`{mcu['name']}`, `{mcu.get('footprint', '')}`, `{mcu.get('lcsc_id', '')}`)",
                 f"- **已连引脚**：{mcu['connected_pins']} / {mcu['total_pins']}",
+                f"- **识别总线与外设**：{bringup_summary['summary_line_zh']}",
                 "",
                 "| 引脚号 | 引脚名 | 功能角色 | 网络名称 | 对端器件 |",
                 "| :--- | :--- | :--- | :--- | :--- |",
@@ -434,6 +675,7 @@ def generate_firmware_bundle(
     else:
         header_text = render_board_pins_h(analysis)
 
+    bringup_summary = summarize_bringup_topology(analysis)
     source_text = render_bringup_test_c(analysis)
 
     header_file = out_path / "board_pins.h"
@@ -457,6 +699,7 @@ def generate_firmware_bundle(
         "blocking_reasons": [],
         "guidance_zh": "",
         "pcb_skipped": bool(analysis.get("pcb_skipped")),
+        "bringup_summary": bringup_summary,
         "verification": verify_res,
         "syntax_check": syntax_res,
         "analysis": analysis,
