@@ -239,6 +239,67 @@ class WebServerTest(unittest.TestCase):
         self.assertIn("••••••••", saved["key_masked"])
         self.assertNotIn("sk-sp-test1234567890", json.dumps(after_json))
 
+    def test_home_only_session_status_and_auto_open_highlight(self) -> None:
+        normal_dir = ROOT / "examples" / "01_normal_stm32_board"
+        home_session = [{"sessionId": "home-only-1", "status": "alive", "path": None}]
+
+        with (
+            patch("pinbridge_eda.web.service.find_lceda_cli", return_value=Path("C:/mock/lceda-pro.exe")),
+            patch("pinbridge_eda.web.service.run_cli_command", return_value={"ok": True, "stdout_preview": ["lceda-pro V4.1.126"]}),
+            patch("pinbridge_eda.web.service.list_sessions", return_value=home_session),
+        ):
+            status, _, raw = self._get("/api/status")
+            self.assertEqual(status, 200)
+            st_json = json.loads(raw.decode("utf-8"))
+            self.assertTrue(st_json["eda"]["home_only"])
+            self.assertFalse(st_json["eda"]["connected"])
+            self.assertIsNone(st_json["eda"]["active_session_id"])
+
+        # 轻量离线样例：仅主页面时不误调 open_project，秒级降级提示
+        with (
+            patch("pinbridge_eda.web.service.list_sessions", return_value=home_session),
+            patch("pinbridge_eda.web.service.open_project") as mock_open_lite,
+        ):
+            code, lite_res = self._post_json(
+                "/api/highlight",
+                {"components": ["U1"], "project_path": str(normal_dir)},
+            )
+            self.assertEqual(code, 200)
+            self.assertFalse(lite_res["ok"])
+            self.assertTrue(lite_res["offline"])
+            self.assertIn("轻量离线样例", lite_res["message"])
+            mock_open_lite.assert_not_called()
+
+        # 含完整 profile.sheets 的真实工程：自动跳过空主页面、拉起工程并置前高亮
+        real_dir = Path(self._tmp.name) / "FullBoard"
+        real_dir.mkdir(parents=True, exist_ok=True)
+        real_eprj = (real_dir / "FullBoard.eprj3").resolve()
+        real_eprj.write_text(
+            json.dumps({"name": "FullBoard", "format": "folder", "profile": {"sheets": {"s1": {"title": "P1"}}}}),
+            encoding="utf-8",
+        )
+        with (
+            patch("pinbridge_eda.web.service.list_sessions", return_value=home_session),
+            patch("pinbridge_eda.web.service.open_project", return_value={"sessionId": "opened-proj-2"}) as mock_open,
+            patch("pinbridge_eda.web.service.ensure_schematic_open", return_value={"opened": True, "docReady": True}) as mock_open_sch,
+            patch("pinbridge_eda.web.service.highlight_targets", return_value={"crossProbed": True, "selected": True, "zoomed": True}) as mock_hl,
+            patch("pinbridge_eda.web.service.bring_lceda_window_to_front", return_value=True) as mock_focus,
+        ):
+            code, hl_res = self._post_json(
+                "/api/highlight",
+                {"components": ["U1"], "project_path": str(real_dir)},
+            )
+            self.assertEqual(code, 200)
+            self.assertTrue(hl_res["ok"])
+            self.assertFalse(hl_res["offline"])
+            self.assertTrue(hl_res["auto_opened"])
+            self.assertTrue(hl_res["focused"])
+            self.assertEqual(hl_res["session_id"], "opened-proj-2")
+            mock_open.assert_called_once_with(real_eprj, headless=False)
+            mock_open_sch.assert_called_once_with("opened-proj-2")
+            mock_hl.assert_called_once_with("opened-proj-2", components=["U1"], pins=None, nets=None, zoom=True)
+            mock_focus.assert_called_once_with("FullBoard")
+
 
 if __name__ == "__main__":
     unittest.main()

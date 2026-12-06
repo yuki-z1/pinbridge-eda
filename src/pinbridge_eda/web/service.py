@@ -15,11 +15,16 @@ from pinbridge_eda.cli_probe import find_lceda_cli, run_cli_command
 from pinbridge_eda.diff_engine import diff_projects, render_diff_markdown
 from pinbridge_eda.eda_bridge import (
     LcedaBridgeError,
+    bring_lceda_window_to_front,
+    close_session,
     ensure_schematic_open,
     fetch_netlist_and_drc,
+    find_matching_session,
+    has_client_project_profile,
     highlight_targets,
     list_sessions,
     open_project,
+    resolve_project_file,
 )
 from pinbridge_eda.eprj3_parser import parse_eprj3_project
 from pinbridge_eda.firmware_gen import generate_firmware_bundle, translate_drc_violations
@@ -146,16 +151,18 @@ def list_public_examples() -> list[dict[str, str]]:
 
 
 def probe_eda_status() -> dict[str, Any]:
-    """轻量探测本机嘉立创EDA专业版 CLI 与当前活跃会话。"""
+    """轻量探测本机嘉立创EDA专业版/国际版 CLI 与当前活跃会话（区分主页面与已打开工程）。"""
     cli = find_lceda_cli()
     if cli is None:
         return {
             "cli_found": False,
             "connected": False,
+            "client_running": False,
+            "home_only": False,
             "version": None,
             "sessions": [],
             "active_session_id": None,
-            "message": "未在本机检测到 lceda-pro CLI（可离线使用工作台）",
+            "message": "未在本机检测到嘉立创EDA专业版/国际版 CLI（可离线使用工作台）",
         }
 
     version_str: str | None = None
@@ -170,23 +177,36 @@ def probe_eda_status() -> dict[str, Any]:
     sessions: list[dict[str, Any]] = []
     active_sid: str | None = None
     connected = False
-    msg = "已检测到客户端，当前无打开会话"
+    client_running = False
+    home_only = False
+    msg = "嘉立创客户端未启动（点定位可自动拉起，离线解析照常可用）"
     try:
         sessions = list_sessions()
-        for sess in sessions:
-            sid = sess.get("sessionId")
-            if sid and sess.get("status") != "closed":
-                active_sid = str(sid)
-                connected = True
-                msg = f"嘉立创 {version_str or ''} 已连接".strip()
-                break
+        alive_sessions = [
+            sess
+            for sess in sessions
+            if isinstance(sess, dict) and sess.get("sessionId") and sess.get("status") != "closed"
+        ]
+        client_running = bool(alive_sessions)
+        project_session = find_matching_session(alive_sessions, None)
+        if project_session is not None:
+            active_sid = str(project_session["sessionId"])
+            connected = True
+            msg = f"嘉立创 {version_str or ''} 已连接（工程就绪）".strip()
+        elif client_running:
+            home_only = True
+            msg = f"嘉立创 {version_str or ''} 在主页面（点定位可自动打开工程）".strip()
     except (LcedaBridgeError, OSError, Exception):  # noqa: BLE001
         connected = False
-        msg = "客户端未启动或会话未就绪（可先直接分析本地工程）"
+        client_running = False
+        home_only = False
+        msg = "嘉立创客户端未启动（点定位可自动拉起，离线解析照常可用）"
 
     return {
         "cli_found": True,
         "connected": connected,
+        "client_running": client_running,
+        "home_only": home_only,
         "version": version_str,
         "sessions": sessions,
         "active_session_id": active_sid,
@@ -659,7 +679,12 @@ def run_diff(
         comps = ht.get("components") or []
         nets = ht.get("nets") or []
         if comps or nets:
-            live_hl = run_highlight(components=comps, nets=nets, session_id=session_id)
+            live_hl = run_highlight(
+                components=comps,
+                nets=nets,
+                session_id=session_id,
+                project_path=str(p2),
+            )
 
     return {
         "ok": True,
@@ -684,7 +709,7 @@ def run_highlight(
     session_id: str | None = None,
     project_path: str | None = None,
 ) -> dict[str, Any]:
-    """联动嘉立创EDA客户端实时高亮定位，无会话时优雅返回离线提示。"""
+    """联动嘉立创EDA客户端实时高亮定位；仅开主页面或未打开工程时自动打开目标工程并置前。"""
     comps = [str(x).strip() for x in (components or []) if str(x).strip()]
     pin_list = [str(x).strip() for x in (pins or []) if str(x).strip()]
     net_list = [str(x).strip() for x in (nets or []) if str(x).strip()]
@@ -692,23 +717,80 @@ def run_highlight(
         raise ValueError("请至少提供一个需要高亮定位的目标（器件位号、引脚或网络名）")
 
     try:
-        sid = session_id
-        if not sid:
-            sessions = list_sessions()
-            for s in sessions:
-                if s.get("sessionId") and s.get("status") != "closed":
-                    sid = str(s["sessionId"])
-                    break
-        if not sid and project_path:
-            opened = open_project(validate_project_path(project_path), headless=False)
+        project_file: Path | None = None
+        if project_path:
+            validated = validate_project_path(project_path)
+            project_file = resolve_project_file(validated)
+
+        sessions = list_sessions()
+        sid: str | None = None
+        opened_now = False
+
+        if project_file is not None:
+            matched = find_matching_session(sessions, project_file)
+            if matched is not None:
+                sid = str(matched["sessionId"])
+            elif session_id:
+                # 检查传入 session_id 是否确实指向目标工程或已打开工程（排除主页面空会话）
+                matched_explicit = find_matching_session(
+                    [s for s in sessions if str(s.get("sessionId") or "") == str(session_id)],
+                    project_file,
+                )
+                if matched_explicit is not None:
+                    sid = str(matched_explicit["sessionId"])
+        else:
+            if session_id:
+                matched_explicit = find_matching_session(
+                    [s for s in sessions if str(s.get("sessionId") or "") == str(session_id)],
+                    None,
+                )
+                if matched_explicit is not None:
+                    sid = str(matched_explicit["sessionId"])
+            if not sid:
+                matched_any = find_matching_session(sessions, None)
+                if matched_any is not None:
+                    sid = str(matched_any["sessionId"])
+
+        if not sid and project_file is not None:
+            if not has_client_project_profile(project_file):
+                return {
+                    "ok": False,
+                    "offline": True,
+                    "auto_opened": False,
+                    "message": (
+                        "当前加载的是内置轻量离线样例（缺少完整客户端图页索引），已在工作台预览中完成定位；"
+                        "打开真实嘉立创 .eprj3 工程时会自动在客户端打开并跳转高亮。"
+                    ),
+                }
+            opened = open_project(project_file, headless=False)
             sid = str(opened["sessionId"])
+            opened_now = True
+
         if not sid:
             return {
                 "ok": False,
                 "offline": True,
-                "message": "当前未检测到嘉立创EDA活跃会话；已在工作台画布预览中完成定位。",
+                "auto_opened": False,
+                "message": "当前嘉立创仅停留在主页面且未传入工程路径；已在工作台画布预览中完成定位。",
             }
-        ensure_schematic_open(sid)
+
+        page_info = ensure_schematic_open(sid)
+        if not (page_info.get("alreadyOpen") or page_info.get("opened")):
+            if opened_now:
+                try:
+                    close_session(sid, destroy=True)
+                except Exception:  # noqa: BLE001
+                    pass
+            return {
+                "ok": False,
+                "offline": True,
+                "auto_opened": False,
+                "message": (
+                    "该工程缺少嘉立创客户端所需的完整图页索引（如内置轻量离线样例），"
+                    "已在工作台预览中完成定位；使用真实嘉立创 .eprj3 工程时会自动在客户端打开并跳转高亮。"
+                ),
+            }
+
         hl_res = highlight_targets(
             sid,
             components=comps or None,
@@ -716,17 +798,35 @@ def run_highlight(
             nets=net_list or None,
             zoom=True,
         )
+        ok_hl = bool(hl_res.get("crossProbed") or hl_res.get("selected"))
+        focused = False
+        if ok_hl:
+            focused = bring_lceda_window_to_front(project_file.stem if project_file else None)
+
+        target_desc = ", ".join(comps or net_list or pin_list)
+        if ok_hl:
+            msg = (
+                f"已自动在嘉立创打开工程并定位高亮: {target_desc}"
+                if opened_now
+                else f"已在嘉立创画布中定位并高亮: {target_desc}"
+            )
+        else:
+            msg = f"已在客户端打开工程，但当前图页未匹配到目标: {target_desc}"
+
         return {
-            "ok": bool(hl_res.get("crossProbed") or hl_res.get("selected")),
+            "ok": ok_hl,
             "offline": False,
+            "auto_opened": opened_now,
+            "focused": focused,
             "session_id": sid,
             "highlight": hl_res,
-            "message": f"已在嘉立创画布中定位并高亮: {', '.join(comps or net_list or pin_list)}",
+            "message": msg,
         }
     except (LcedaBridgeError, OSError) as exc:
         return {
             "ok": False,
             "offline": True,
+            "auto_opened": False,
             "message": f"嘉立创实时连接未就绪（{exc}），已在工作台预览中完成高亮。",
         }
 

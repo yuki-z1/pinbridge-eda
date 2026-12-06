@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -36,6 +37,143 @@ def list_sessions() -> list[dict[str, Any]]:
     resp = run_cli_command(cli, ["session", "list"], expect_json=True)
     value = _unwrap_response(resp, "session list")
     return value if isinstance(value, list) else []
+
+
+def resolve_project_file(path: str | Path) -> Path:
+    """将工程目录或工程索引文件路径解析为对应的 .eprj3/.eprj2/.eprj/.elib 索引文件。"""
+    target = Path(path)
+    if target.is_file():
+        if target.suffix.lower() in {".eprj3", ".eprj2", ".eprj", ".elib"}:
+            return target.resolve()
+        raise LcedaBridgeError(f"不支持的工程索引文件类型: {target.name}")
+
+    if target.is_dir():
+        for ext in ("*.eprj3", "*.eprj2", "*.eprj"):
+            matches = sorted(target.glob(ext), key=lambda p: p.name.lower())
+            if matches:
+                return matches[0].resolve()
+        raise LcedaBridgeError(f"目录中未找到 .eprj3 / .eprj2 / .eprj 工程索引文件: {target}")
+
+    raise LcedaBridgeError(f"工程路径不存在: {path}")
+
+
+def has_client_project_profile(project_file: Path) -> bool:
+    """检查 .eprj3 索引是否包含完整的客户端 profile.schematics/sheets 元数据（区分轻量离线样例）。"""
+    if project_file.suffix.lower() != ".eprj3":
+        return True
+    try:
+        data = json.loads(project_file.read_text(encoding="utf-8", errors="replace"))
+    except Exception:  # noqa: BLE001
+        return True
+    if not isinstance(data, dict):
+        return True
+    profile = data.get("profile")
+    if not isinstance(profile, dict):
+        return False
+    return bool(profile.get("schematics") or profile.get("sheets"))
+
+
+def _norm_path_key(p: str | Path) -> str:
+    """将路径规范化为大小写不敏感（Windows）的标准绝对路径对比键。"""
+    raw = str(p or "").strip()
+    if not raw:
+        return ""
+    try:
+        resolved = str(Path(raw).resolve())
+    except OSError:
+        resolved = raw
+    return os.path.normcase(os.path.normpath(resolved))
+
+
+def find_matching_session(
+    sessions: list[dict[str, Any]],
+    project_path: str | Path | None = None,
+) -> dict[str, Any] | None:
+    """从会话列表中匹配已打开具体工程的活跃会话（自动跳过 path 为空的开始主页面会话）。"""
+    active_with_proj: list[dict[str, Any]] = []
+    for sess in sessions or []:
+        if not isinstance(sess, dict):
+            continue
+        if not sess.get("sessionId") or sess.get("status") == "closed":
+            continue
+        sess_path = str(sess.get("path") or "").strip()
+        if not sess_path:
+            continue
+        active_with_proj.append(sess)
+
+    if not active_with_proj:
+        return None
+
+    if project_path is None:
+        return active_with_proj[0]
+
+    target_keys: set[str] = set()
+    try:
+        proj_file = resolve_project_file(project_path)
+        target_keys.add(_norm_path_key(proj_file))
+        target_keys.add(_norm_path_key(proj_file.parent))
+    except LcedaBridgeError:
+        p_obj = Path(project_path)
+        target_keys.add(_norm_path_key(p_obj))
+        if p_obj.is_file():
+            target_keys.add(_norm_path_key(p_obj.parent))
+
+    target_keys.discard("")
+    for sess in active_with_proj:
+        s_raw = str(sess.get("path") or "").strip()
+        s_key = _norm_path_key(s_raw)
+        try:
+            s_parent_key = _norm_path_key(Path(s_raw).parent)
+        except OSError:
+            s_parent_key = ""
+        if s_key in target_keys or (s_parent_key and s_parent_key in target_keys):
+            return sess
+    return None
+
+
+def bring_lceda_window_to_front(title_hint: str | None = None) -> bool:
+    """在 Windows 下将匹配的嘉立创EDA/EasyEDA 主窗口还原并置于前台（失败安全返回 False）。"""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        matches: list[tuple[int, int]] = []
+        hint = (title_hint or "").strip().lower()
+        brand_tokens = ("嘉立创", "easyeda", "lceda")
+
+        enum_proc_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def _callback(hwnd: int, _lparam: int) -> bool:
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length <= 0:
+                return True
+            buf = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, buf, length + 1)
+            title = buf.value
+            low = title.lower()
+            if not any(tok in low for tok in brand_tokens):
+                return True
+            score = 2 if (hint and hint in low) else 1
+            matches.append((score, hwnd))
+            return True
+
+        user32.EnumWindows(enum_proc_type(_callback), 0)
+        if not matches:
+            return False
+
+        matches.sort(key=lambda item: item[0], reverse=True)
+        target_hwnd = matches[0][1]
+        if user32.IsIconic(target_hwnd):
+            user32.ShowWindow(target_hwnd, 9)  # SW_RESTORE
+        user32.SetForegroundWindow(target_hwnd)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def open_project(path: str | Path | None = None, headless: bool = False, timeout_sec: int = 60) -> dict[str, Any]:
@@ -94,7 +232,7 @@ def invoke(
     return _unwrap_response(resp, "invoke")
 
 
-def ensure_schematic_open(session_id: str, wait_timeout_sec: float = 25.0) -> dict[str, Any]:
+def ensure_schematic_open(session_id: str, wait_timeout_sec: float = 50.0) -> dict[str, Any]:
     """确保已激活至少一张原理图图页，以轻量 Python 轮询兼容 4.1.79+ 异步工程树建树窗口。"""
     probe_js = """
 const out = { readyState: null, alreadyOpen: false, opened: false, docReady: null, pageUuid: null, pageName: null, pageCount: 0 };
@@ -140,7 +278,7 @@ return out;
             return last_res
         if time.monotonic() >= deadline:
             return last_res
-        time.sleep(0.8)
+        time.sleep(1.0)
 
 
 def get_editor_environment(session_id: str) -> dict[str, Any]:

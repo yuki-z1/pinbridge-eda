@@ -10,27 +10,67 @@ import sys
 from pathlib import Path
 from typing import Any
 
-DEFAULT_CLI_CANDIDATES = (
-    Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "lceda-pro" / "lceda-pro.exe",
-    Path(os.environ.get("ProgramFiles", "")) / "lceda-pro" / "lceda-pro.exe",
-    Path(os.environ.get("ProgramFiles", "")) / "EasyEDA-Pro" / "easyeda-pro.exe",
-)
+def _default_cli_candidates() -> tuple[Path, ...]:
+    """按操作系统构建嘉立创EDA专业版（lceda-pro）及国际版（easyeda-pro）候选安装路径。"""
+    if sys.platform == "win32":
+        local_app = Path(os.environ.get("LOCALAPPDATA", ""))
+        prog_files = Path(os.environ.get("ProgramFiles", ""))
+        prog_x86 = Path(os.environ.get("ProgramFiles(x86)", ""))
+        candidates: list[Path] = []
+        if str(local_app):
+            candidates.extend(
+                [
+                    local_app / "Programs" / "lceda-pro" / "lceda-pro.exe",
+                    local_app / "Programs" / "easyeda-pro" / "easyeda-pro.exe",
+                ]
+            )
+        for root in (prog_files, prog_x86):
+            if str(root):
+                candidates.extend(
+                    [
+                        root / "lceda-pro" / "lceda-pro.exe",
+                        root / "easyeda-pro" / "easyeda-pro.exe",
+                        root / "EasyEDA-Pro" / "easyeda-pro.exe",
+                    ]
+                )
+        return tuple(candidates)
+
+    if sys.platform == "darwin":
+        return (
+            Path("/Applications/lceda-pro.app/Contents/MacOS/lceda-pro"),
+            Path("/Applications/easyeda-pro.app/Contents/MacOS/easyeda-pro"),
+        )
+
+    return (
+        Path("/usr/bin/lceda-pro"),
+        Path("/usr/bin/easyeda-pro"),
+        Path("/usr/local/bin/lceda-pro"),
+        Path("/usr/local/bin/easyeda-pro"),
+        Path("/opt/lceda-pro/lceda-pro"),
+        Path("/opt/easyeda-pro/easyeda-pro"),
+        Path("/snap/bin/lceda-pro"),
+        Path("/snap/bin/easyeda-pro"),
+    )
+
+
+DEFAULT_CLI_CANDIDATES = _default_cli_candidates()
 
 
 def find_lceda_cli() -> Path | None:
-    """按环境变量、PATH 与常见安装路径顺序定位嘉立创EDA CLI 可执行文件。"""
-    env_path = os.environ.get("LCEDA_PRO_CLI")
-    if env_path:
-        candidate = Path(env_path)
-        if candidate.is_file():
-            return candidate
+    """按环境变量、PATH 与跨平台安装路径顺序定位嘉立创EDA专业版/国际版 CLI 可执行文件。"""
+    for env_key in ("LCEDA_PRO_CLI", "EASYEDA_PRO_CLI", "EASYEDA_PRO_CLIENT"):
+        env_path = os.environ.get(env_key)
+        if env_path:
+            candidate = Path(env_path.strip().strip('"').strip("'"))
+            if candidate.is_file():
+                return candidate
 
     for cmd_name in ("lceda-pro", "easyeda-pro"):
         resolved = shutil.which(cmd_name)
         if resolved:
             return Path(resolved)
 
-    for candidate in DEFAULT_CLI_CANDIDATES:
+    for candidate in _default_cli_candidates():
         if str(candidate) and candidate.is_file():
             return candidate
 

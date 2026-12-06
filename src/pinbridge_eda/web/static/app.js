@@ -220,9 +220,12 @@
     if (eda.connected) {
       dot.className = "dot";
       txt.textContent = "嘉立创 " + (eda.version || "") + " 已连接";
+    } else if (eda.home_only) {
+      dot.className = "dot warn";
+      txt.textContent = "嘉立创 " + (eda.version || "") + " 在主页面（点定位自动打开工程）";
     } else if (eda.cli_found) {
       dot.className = "dot warn";
-      txt.textContent = "嘉立创未打开会话（本地离线解析）";
+      txt.textContent = "嘉立创未启动（点定位可拉起 / 离线可用）";
     } else {
       dot.className = "dot gray";
       txt.textContent = "未检测到嘉立创客户端（离线可用）";
@@ -1243,6 +1246,45 @@
   }
   function closePathModal() { $("pathModal").classList.remove("open"); }
 
+  function syncToEda(targets, projectPath, opts) {
+    opts = opts || {};
+    if (S.syncing) return Promise.resolve(null);
+    var btn = opts.button || null;
+    S.syncing = true;
+    if (btn) {
+      btn.disabled = true;
+      btn.innerHTML = '<svg class="spin" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" stroke-dasharray="26 12"/></svg><span>打开工程定位中…</span>';
+    }
+    return Api.highlight(targets, null, projectPath).then(function (res) {
+      if (btn) {
+        btn.disabled = false;
+        btn.classList.add("ok");
+        btn.innerHTML = res.offline ? "已预览定位" : "✓ 已跳转定位";
+      }
+      if (!(opts.silentOffline && res.offline)) {
+        toast(res.message || "已定位", res.offline ? "warn" : undefined);
+      }
+      if (!res.offline) {
+        Api.getStatus().then(function (st) {
+          if (st && st.ok) {
+            S.status = st;
+            renderTop();
+          }
+        }).catch(function () {});
+      }
+      setTimeout(function () { S.syncing = false; updateSyncButton(); }, 1200);
+      return res;
+    }).catch(function (err) {
+      S.syncing = false;
+      if (btn) {
+        btn.disabled = false;
+        updateSyncButton();
+      }
+      toast(err.message || "画布同步失败", "warn");
+      return null;
+    });
+  }
+
   /* =========================================================
    * 12. 事件绑定
    * ========================================================= */
@@ -1333,6 +1375,10 @@
       S.locatePart = b.getAttribute("data-part");
       renderCheckPage();
       toast("已定位到 " + S.locatePart);
+      var eda = S.status && S.status.eda;
+      if (!S.syncing && eda && eda.cli_found && S.projectPath && !isIncompleteProject() && S.locatePart) {
+        syncToEda({ components: [S.locatePart] }, S.projectPath, { button: $("btnSync"), silentOffline: false });
+      }
     });
     $("diagList").addEventListener("mouseover", function (e) {
       var card = e.target.closest(".diag");
@@ -1374,23 +1420,7 @@
         toast("先选一条带器件位号的诊断「定位」", "warn");
         return;
       }
-      var btn = $("btnSync");
-      S.syncing = true;
-      btn.disabled = true;
-      btn.innerHTML = '<svg class="spin" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" stroke-dasharray="26 12"/></svg><span>同步中…</span>';
-      var sid = S.status && S.status.eda && S.status.eda.active_session_id;
-      Api.highlight({ components: [S.locatePart] }, sid, S.projectPath).then(function (res) {
-        btn.disabled = false;
-        btn.classList.add("ok");
-        btn.innerHTML = res.offline ? "已预览定位" : "✓ 已同步";
-        toast(res.message || ("已定位 " + S.locatePart), res.offline ? "warn" : undefined);
-        setTimeout(function () { S.syncing = false; updateSyncButton(); }, 1600);
-      }).catch(function (err) {
-        S.syncing = false;
-        btn.disabled = false;
-        updateSyncButton();
-        toast(err.message || "画布同步失败", "warn");
-      });
+      syncToEda({ components: [S.locatePart] }, S.projectPath, { button: $("btnSync") });
     });
 
     // 代码与报告
@@ -1442,6 +1472,10 @@
       S.hlTone = row.getAttribute("data-tone") || "warn";
       $("btnHlAll").textContent = "画布高亮改动";
       renderDiffPage();
+      var eda = S.status && S.status.eda;
+      if (!S.syncing && eda && eda.cli_found && S.v2Path && S.hlPart) {
+        syncToEda({ components: [S.hlPart] }, S.v2Path, { silentOffline: true });
+      }
     });
     $("diffCanvas").addEventListener("click", function (e) {
       if (e.target.closest("#cvDiffReset")) animateViewBox("cvSvgDiff", DEFAULT_VB, "cvDiffReset");
@@ -1484,10 +1518,7 @@
       if (loc) {
         var ref = loc.getAttribute("data-croplocate");
         if (!ref) { toast("该项暂无特定位号，已记录视口位置"); return; }
-        var sid = S.status && S.status.eda && S.status.eda.active_session_id;
-        Api.highlight({ components: [ref] }, sid, S.projectPath).then(function (res) {
-          toast(res.message || ("已定位 " + ref), res.offline ? "warn" : undefined);
-        });
+        syncToEda({ components: [ref] }, S.projectPath, {});
       }
     });
 
