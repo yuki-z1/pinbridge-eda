@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from pinbridge_eda.diff_engine import diff_projects
 from pinbridge_eda.firmware_gen import generate_firmware_bundle, render_board_pins_h
@@ -134,6 +136,31 @@ class TestExamplesAndBenchmark(unittest.TestCase):
             self.assertIn("MiniMax-M4", report_md)
             self.assertIn("deepseek-chat", report_md)
             self.assertIn("自修复", report_md)
+
+            # 合规拦截：run_benchmark_suite 遇到 sk-sp- 订阅密钥或订阅端点返回 blocked_policy 且不发请求
+            policy_out = tmp_path / "policy_res"
+            with patch.dict(os.environ, {"DASHSCOPE_API_KEY": "sk-sp-forbidden-bench-key"}):
+                policy_summary = run_benchmark.run_benchmark_suite(
+                    config_path=config_path,
+                    examples_root=examples_root,
+                    out_dir=policy_out,
+                    provider_filter={"aliyun_qwen_flagship"},
+                    dry_run=False,
+                )
+            self.assertEqual(policy_summary["models"][0]["status"], "blocked_policy")
+            self.assertIn("合规拦截", policy_summary["models"][0]["reason"])
+
+            with patch.dict(os.environ, {"TEST_PAYG_KEY": "sk-payg-but-sub-url"}):
+                sub_url_summary = run_benchmark.run_benchmark_suite(
+                    config_path=config_path,
+                    examples_root=examples_root,
+                    out_dir=policy_out,
+                    provider_filter={"aliyun_qwen_flagship"},
+                    base_url_override="https://coding.dashscope.aliyuncs.com/v1",
+                    api_key_env_override="TEST_PAYG_KEY",
+                    dry_run=False,
+                )
+            self.assertEqual(sub_url_summary["models"][0]["status"], "blocked_policy")
 
 
 if __name__ == "__main__":

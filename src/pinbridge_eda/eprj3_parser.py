@@ -25,6 +25,7 @@ class ParseWarning:
     file: str
     line: int
     message: str
+    code: str = "PARSE_WARNING"
 
 
 @dataclass
@@ -474,55 +475,222 @@ def parse_log_document(path: str | Path) -> ParsedLogDocument:
     return doc
 
 
+def _resolve_project_root(target: Path) -> tuple[Path, bool]:
+    """解析工程根目录；若用户误选进子目录（如 sch/ 或 sch/MainSch/），自动向上查找工程根。"""
+    if not target.exists():
+        missing_root = target.parent if target.suffix.lower() == ".eprj3" else target
+        raise FileNotFoundError(f"工程目录不存在: {missing_root}")
+
+    root = target.parent if target.is_file() else target
+    if not root.is_dir():
+        raise FileNotFoundError(f"工程目录不存在: {root}")
+
+    has_local_index = any(root.glob("*.eprj3"))
+    has_local_sch = any(root.glob("sch/*/*.esch2"))
+    if has_local_index or has_local_sch:
+        return root, False
+
+    parent = root.parent
+    if parent != root and (any(parent.glob("*.eprj3")) or any(parent.glob("sch/*/*.esch2"))):
+        return parent, True
+
+    if parent != root and parent.name.lower() in {"sch", "pcb", "panel"}:
+        grand = parent.parent
+        if grand != parent and (any(grand.glob("*.eprj3")) or any(grand.glob("sch/*/*.esch2"))):
+            return grand, True
+
+    return root, False
+
+
+def _build_file_checklist(
+    root_dir: Path,
+    index_files: list[Path],
+    esch_files: list[Path],
+    epcb_files: list[Path],
+) -> list[dict[str, Any]]:
+    """基于真实硬盘文件构建 .eprj3 工程文件检查清单。"""
+    sch_dir = root_dir / "sch"
+    return [
+        {
+            "key": "index",
+            "label": index_files[0].name if index_files else "*.eprj3",
+            "desc": "工程索引文件（.eprj3）",
+            "required": True,
+            "exists": bool(index_files),
+            "count": len(index_files),
+            "status": "ok" if index_files else "missing",
+        },
+        {
+            "key": "sch_dir",
+            "label": "sch/",
+            "desc": "原理图目录",
+            "required": True,
+            "exists": sch_dir.is_dir(),
+            "count": 1 if sch_dir.is_dir() else 0,
+            "status": "ok" if sch_dir.is_dir() else "missing",
+        },
+        {
+            "key": "sch_files",
+            "label": "sch/*/*.esch2",
+            "desc": "原理图图页文件",
+            "required": True,
+            "exists": bool(esch_files),
+            "count": len(esch_files),
+            "status": "ok" if esch_files else "missing",
+        },
+        {
+            "key": "pcb_files",
+            "label": "pcb/*.epcb2",
+            "desc": "PCB 板图文件（可选，缺少时跳过 PCB 检查）",
+            "required": False,
+            "exists": bool(epcb_files),
+            "count": len(epcb_files),
+            "status": "ok" if epcb_files else "optional_missing",
+        },
+    ]
+
+
 def parse_eprj3_project(project_path: str | Path) -> dict[str, Any]:
-    """扫描并解析整个 .eprj3 文件夹工程，返回结构化工程摘要与告警。"""
+    """扫描并解析整个 .eprj3 文件夹工程，返回结构化工程摘要、文件清单与告警。"""
     target = Path(project_path)
-    root_dir = target.parent if target.is_file() else target
-    if not root_dir.is_dir():
-        raise FileNotFoundError(f"工程目录不存在: {root_dir}")
+    root_dir, resolved_from_subdir = _resolve_project_root(target)
 
     index_files = sorted(root_dir.glob("*.eprj3"))
+    esch_files = sorted(root_dir.glob("sch/*/*.esch2"))
+    epcb_files = sorted(root_dir.glob("pcb/*.epcb2"))
+    epan_files = sorted(root_dir.glob("panel/*.epan2"))
+
     project_meta: dict[str, Any] = {}
     warnings: list[dict[str, Any]] = []
 
     if not index_files:
-        warnings.append(asdict(ParseWarning(file=str(root_dir), line=0, message="未在根目录发现 *.eprj3 索引文件")))
+        warnings.append(
+            asdict(
+                ParseWarning(
+                    file=str(root_dir),
+                    line=0,
+                    code="MISSING_INDEX_FILE",
+                    message="未在工程根目录发现 *.eprj3 索引文件",
+                )
+            )
+        )
     else:
         try:
-            project_meta = json.loads(index_files[0].read_text(encoding="utf-8"))
+            raw_meta = json.loads(index_files[0].read_text(encoding="utf-8"))
+            if isinstance(raw_meta, dict):
+                project_meta = raw_meta
+            else:
+                project_meta = {"raw_index": raw_meta}
         except json.JSONDecodeError as exc:
             warnings.append(
-                asdict(ParseWarning(file=str(index_files[0]), line=1, message=f".eprj3 索引 JSON 解析失败: {exc.msg}"))
+                asdict(
+                    ParseWarning(
+                        file=str(index_files[0]),
+                        line=1,
+                        code="INVALID_INDEX_JSON",
+                        message=f".eprj3 索引 JSON 解析失败: {exc.msg}",
+                    )
+                )
             )
 
     schematics: list[dict[str, Any]] = []
     pcbs: list[dict[str, Any]] = []
     panels: list[dict[str, Any]] = []
 
-    for esch_file in sorted(root_dir.glob("sch/*/*.esch2")):
+    for esch_file in esch_files:
         parsed = parse_log_document(esch_file)
         warnings.extend(asdict(w) for w in parsed.warnings)
         if not parsed.deleted:
             schematics.append({"schematic": esch_file.parent.name, **parsed.to_dict()})
 
-    for epcb_file in sorted(root_dir.glob("pcb/*.epcb2")):
+    for epcb_file in epcb_files:
         parsed = parse_log_document(epcb_file)
         warnings.extend(asdict(w) for w in parsed.warnings)
         if not parsed.deleted:
             pcbs.append(parsed.to_dict())
 
-    for epan_file in sorted(root_dir.glob("panel/*.epan2")):
+    for epan_file in epan_files:
         parsed = parse_log_document(epan_file)
         warnings.extend(asdict(w) for w in parsed.warnings)
         if not parsed.deleted:
             panels.append(parsed.to_dict())
 
+    total_components = sum(len(s.get("components") or []) for s in schematics)
+    has_index = bool(index_files)
+    has_schematics = len(schematics) > 0
+    has_pcb = len(pcbs) > 0
+    pcb_skipped = has_schematics and not has_pcb
+    is_orphan_index = bool(has_index and not has_schematics)
+
+    if is_orphan_index:
+        warnings.append(
+            asdict(
+                ParseWarning(
+                    file=str(index_files[0]),
+                    line=0,
+                    code="ORPHAN_INDEX_FILE",
+                    message=(
+                        f"仅找到工程索引文件 {index_files[0].name}，未在同级 sch/ 目录找到 .esch2 原理图图纸"
+                        "（器件数为 0），请确认选择完整工程文件夹而非单个 .eprj3 文件"
+                    ),
+                )
+            )
+        )
+        health_status = "incomplete"
+        summary_zh = "只读到工程索引文件，缺少配套的 sch/*/*.esch2 原理图图纸"
+    elif not has_schematics:
+        warnings.append(
+            asdict(
+                ParseWarning(
+                    file=str(root_dir),
+                    line=0,
+                    code="MISSING_SCHEMATIC_FILES",
+                    message="未在 sch/ 目录找到任何有效 .esch2 原理图图纸（器件数为 0），请确认选择了完整工程文件夹",
+                )
+            )
+        )
+        health_status = "incomplete"
+        summary_zh = "未在当前目录找到有效的 .esch2 原理图图纸"
+    elif total_components == 0:
+        warnings.append(
+            asdict(
+                ParseWarning(
+                    file=str(root_dir),
+                    line=0,
+                    code="EMPTY_SCHEMATIC",
+                    message="已读取原理图图页，但未解析出任何有效电路器件（器件数为 0）",
+                )
+            )
+        )
+        health_status = "no_components"
+        summary_zh = "已读到原理图图纸，但未解析出任何电路器件"
+    else:
+        health_status = "ok"
+        summary_zh = "工程目录完整（当前仅含原理图，将跳过 PCB 检查）" if pcb_skipped else "工程目录与图纸完整"
+
+    file_checklist = _build_file_checklist(root_dir, index_files, esch_files, epcb_files)
+    project_health = {
+        "status": health_status,
+        "is_orphan_index": is_orphan_index,
+        "has_index": has_index,
+        "has_schematics": has_schematics,
+        "has_pcb": has_pcb,
+        "pcb_skipped": pcb_skipped,
+        "schematic_file_count": len(schematics),
+        "pcb_file_count": len(pcbs),
+        "total_components": total_components,
+        "summary_zh": summary_zh,
+    }
+
     return {
         "project_root": str(root_dir),
         "index_file": str(index_files[0]) if index_files else None,
+        "resolved_from_subdir": resolved_from_subdir,
         "project_meta": project_meta,
         "schematics": schematics,
         "pcbs": pcbs,
         "panels": panels,
+        "file_checklist": file_checklist,
+        "project_health": project_health,
         "warnings": warnings,
     }

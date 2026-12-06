@@ -15,14 +15,32 @@ from pinbridge_eda.verifier import verify_generated_header
 
 _CODE_FENCE_RE = re.compile(r"```(?:c|h|cpp)?\s*\n([\s\S]*?)```", re.IGNORECASE)
 
+# 官方订阅套餐专属端点（Token Plan / Coding Plan，零反代直连）
+SUBSCRIPTION_ENDPOINTS: dict[str, dict[str, Any]] = {
+    "aliyun_qwen": {
+        "label": "阿里云百炼 Coding Plan / Token Plan",
+        "openai": "https://coding.dashscope.aliyuncs.com/v1",
+        "anthropic": "https://coding.dashscope.aliyuncs.com/apps/anthropic",
+        "token_plan_example": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+        "key_prefix": "sk-sp-",
+    },
+    "bytedance_doubao": {
+        "label": "火山方舟 Coding Plan",
+        "openai": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "anthropic": "https://ark.cn-beijing.volces.com/api/coding",
+        "key_prefix": "",
+    },
+}
+
 # 仅声明标准公开端点与环境变量名称，严禁包含任何真实 API Key
-PROVIDER_PRESETS: dict[str, dict[str, str]] = {
+PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
     "aliyun_qwen": {
         "vendor": "阿里云（通义千问）",
         "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
         "env_key": "DASHSCOPE_API_KEY",
         "default_model": "qwen-max",
         "tier": "flagship",
+        "subscription_endpoints": SUBSCRIPTION_ENDPOINTS["aliyun_qwen"],
     },
     "moonshot_kimi": {
         "vendor": "月之暗面（Kimi）",
@@ -51,6 +69,7 @@ PROVIDER_PRESETS: dict[str, dict[str, str]] = {
         "env_key": "ARK_API_KEY",
         "default_model": "doubao-pro-32k",
         "tier": "flagship",
+        "subscription_endpoints": SUBSCRIPTION_ENDPOINTS["bytedance_doubao"],
     },
     "stepfun": {
         "vendor": "阶跃星辰（StepFun）",
@@ -101,11 +120,69 @@ class LlmClientError(RuntimeError):
     """大模型 HTTP 请求或响应解析异常。"""
 
 
-def _is_native_anthropic_endpoint(base_url: str) -> bool:
+def is_subscription_endpoint(base_url: str) -> bool:
+    """判断给定 Base URL 是否为官方 Coding Plan / Token Plan 订阅专属端点。"""
+    parsed = urllib.parse.urlparse(base_url.strip())
+    host = (parsed.hostname or "").lower()
+    path = parsed.path.rstrip("/").lower()
+    if any(tag in host for tag in ("coding.dashscope", "coding-intl.dashscope", "token-plan")):
+        return True
+    if any(seg in path for seg in ("/apps/anthropic", "/api/coding", "/token-plan", "/coding/v")):
+        return True
+    return False
+
+
+def check_subscription_endpoint_mismatch(
+    api_key: str,
+    base_url: str,
+    provider_id: str | None = None,
+    protocol: str | None = None,
+) -> dict[str, Any]:
+    """检测订阅套餐密钥（如 sk-sp-）是否误指向了普通按量付费端点。"""
+    key_clean = (api_key or "").strip()
+    url_clean = (base_url or "").strip()
+    is_sub_key = key_clean.startswith("sk-sp-")
+    is_sub_url = is_subscription_endpoint(url_clean) if url_clean else False
+
+    if is_sub_key and not is_sub_url:
+        parsed = urllib.parse.urlparse(url_clean)
+        host = (parsed.hostname or "").lower()
+        target_pid = "bytedance_doubao" if (provider_id == "bytedance_doubao" or "volces.com" in host) else "aliyun_qwen"
+        sub_cfg = SUBSCRIPTION_ENDPOINTS[target_pid]
+        proto_key = "anthropic" if protocol == "anthropic" else "openai"
+        recommended = str(sub_cfg.get(proto_key) or sub_cfg["openai"])
+        return {
+            "mismatch": True,
+            "is_subscription_key": True,
+            "is_subscription_endpoint": False,
+            "reason": "检测到订阅套餐密钥（sk-sp-），但当前 API 地址指向按量付费端点，继续使用可能导致额外扣费或鉴权失败。",
+            "recommended_provider": target_pid,
+            "recommended_base_url": recommended,
+            "recommended_endpoints": sub_cfg,
+        }
+
+    return {
+        "mismatch": False,
+        "is_subscription_key": is_sub_key,
+        "is_subscription_endpoint": is_sub_url,
+    }
+
+
+def _is_native_anthropic_endpoint(base_url: str, protocol: str | None = None) -> bool:
+    if protocol == "anthropic":
+        return True
+    if protocol == "openai":
+        return False
     parsed = urllib.parse.urlparse(base_url)
     host = (parsed.hostname or "").lower()
-    path = parsed.path.lower()
-    return host == "api.anthropic.com" and "/openai" not in path and "/chat/completions" not in path
+    path = parsed.path.rstrip("/").lower()
+    if host == "api.anthropic.com" and "/openai" not in path and "/chat/completions" not in path:
+        return True
+    if "/apps/anthropic" in path:
+        return True
+    if host.endswith("volces.com") and path.endswith("/api/coding"):
+        return True
+    return False
 
 
 def chat_completion(
@@ -116,9 +193,16 @@ def chat_completion(
     timeout_sec: int = 60,
     temperature: float = 0.1,
     proxy_url: str | None = None,
+    protocol: str | None = None,
 ) -> dict[str, Any]:
     """使用标准库 urllib 调用 OpenAI 兼容或原生 Anthropic Messages 接口。"""
-    is_anthropic = _is_native_anthropic_endpoint(base_url)
+    mismatch = check_subscription_endpoint_mismatch(api_key, base_url, protocol=protocol)
+    if mismatch.get("mismatch"):
+        raise LlmClientError(
+            f"{mismatch['reason']} 请改用订阅专属端点: {mismatch['recommended_base_url']}"
+        )
+
+    is_anthropic = _is_native_anthropic_endpoint(base_url, protocol=protocol)
     endpoint = base_url.rstrip("/")
 
     if is_anthropic:
@@ -352,17 +436,29 @@ def make_openai_client(
     model: str | None = None,
     base_url: str | None = None,
     proxy_url: str | None = None,
+    protocol: str | None = None,
 ) -> Callable[[list[dict[str, str]]], dict[str, Any]]:
     """根据预设厂商或自定义端点构建 client_fn，默认从环境变量读取 API Key。"""
     preset = PROVIDER_PRESETS.get(provider_id, {})
-    resolved_url = base_url or preset.get("base_url") or ""
-    resolved_model = model or preset.get("default_model") or ""
-    env_name = preset.get("env_key") or "OPENAI_API_KEY"
+    resolved_url = base_url or str(preset.get("base_url") or "")
+    resolved_model = model or str(preset.get("default_model") or "")
+    env_name = str(preset.get("env_key") or "OPENAI_API_KEY")
     resolved_key = api_key or os.environ.get(env_name, "")
     if not resolved_url or not resolved_model:
         raise LlmClientError(f"缺少厂商 {provider_id} 的 base_url 或 model 配置")
     if not resolved_key:
         raise LlmClientError(f"未检测到环境变量 {env_name}，请先配置 API Key")
+
+    mismatch = check_subscription_endpoint_mismatch(
+        resolved_key,
+        resolved_url,
+        provider_id=provider_id,
+        protocol=protocol,
+    )
+    if mismatch.get("mismatch"):
+        raise LlmClientError(
+            f"{mismatch['reason']} 请改用订阅专属端点: {mismatch['recommended_base_url']}"
+        )
 
     return lambda msgs: chat_completion(
         base_url=resolved_url,
@@ -370,4 +466,5 @@ def make_openai_client(
         model=resolved_model,
         messages=msgs,
         proxy_url=proxy_url,
+        protocol=protocol,
     )

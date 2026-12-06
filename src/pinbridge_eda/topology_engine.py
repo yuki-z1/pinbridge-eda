@@ -350,7 +350,7 @@ def build_project_topology(parsed_project: dict[str, Any]) -> dict[str, Any]:
             {"sheet": s_res["sheet"], **pin} for pin in s_res["unconnected_pins"]
         )
 
-        # 建立器件基础索引（含无引脚或仅部分连接的器件）
+        # 建立器件基础索引（含无引脚或仅部分连接的器件，保留真实坐标供工作台定位预览）
         for comp in sch.get("components") or []:
             cid = comp["id"]
             if cid not in comp_index:
@@ -361,6 +361,10 @@ def build_project_topology(parsed_project: dict[str, Any]) -> dict[str, Any]:
                     "footprint": comp.get("footprint") or "",
                     "lcsc_id": comp.get("lcsc_id") or "",
                     "part_class": comp.get("part_class") or "",
+                    "x": float(comp.get("x") or 0.0),
+                    "y": float(comp.get("y") or 0.0),
+                    "rotation": float(comp.get("rotation") or 0.0),
+                    "sheet": s_res["sheet"],
                     "attributes": comp.get("attributes") or {},
                     "pins": [],
                 }
@@ -403,8 +407,10 @@ def build_project_topology(parsed_project: dict[str, Any]) -> dict[str, Any]:
                     }
                 )
 
+    raw_meta = parsed_project.get("project_meta")
+    project_name = str(raw_meta.get("name") or "") if isinstance(raw_meta, dict) else ""
     return {
-        "project_name": (parsed_project.get("project_meta") or {}).get("name") or "",
+        "project_name": project_name,
         "sheets": sheet_results,
         "nets": merged_nets,
         "components": comp_index,
@@ -443,36 +449,105 @@ def _classify_signal_role(pin_name: str, net_name: str | None, peer_designators:
     return "GPIO"
 
 
-def extract_mcu_pinmap(topology: dict[str, Any]) -> dict[str, Any] | None:
-    """自动识别主控 MCU 并提取其全部引脚连接与对端外设摘要。"""
+def _score_mcu_component(comp: dict[str, Any]) -> int:
+    """为主控候选器件计算启发式得分。"""
+    pins = comp.get("pins") or []
+    attrs = comp.get("attributes") or {}
+    name_upper = str(comp.get("name") or "").upper()
+    desc_upper = str(attrs.get("LCSC Part Name") or attrs.get("Description") or "").upper()
+
+    score = min(len(pins), 64)
+    if any(k in attrs for k in ("CPU Core", "Program Storage Size", "Program Memory Type")):
+        score += 60
+    if any(kw in name_upper or kw in desc_upper for kw in _MCU_KEYWORDS):
+        score += 45
+    if str(comp.get("designator") or "").startswith("U"):
+        score += 10
+    return score
+
+
+def list_mcu_candidates(topology: dict[str, Any], limit: int = 10) -> list[dict[str, Any]]:
+    """按位号聚合器件并列出候选主控芯片列表，供命令行与网页工作台手动切换主控。"""
+    components = topology.get("components") or {}
+    grouped: dict[str, dict[str, Any]] = {}
+    for comp in components.values():
+        des = str(comp.get("designator") or "").strip()
+        if not des:
+            continue
+        entry = grouped.get(des)
+        if entry is None:
+            grouped[des] = {
+                "designator": des,
+                "name": comp.get("name") or "",
+                "footprint": comp.get("footprint") or "",
+                "lcsc_id": comp.get("lcsc_id") or "",
+                "attributes": dict(comp.get("attributes") or {}),
+                "pins": list(comp.get("pins") or []),
+            }
+        else:
+            entry["pins"].extend(comp.get("pins") or [])
+
+    candidates: list[dict[str, Any]] = []
+    for entry in grouped.values():
+        pins = entry["pins"]
+        score = _score_mcu_component(entry)
+        des = entry["designator"]
+        if len(pins) >= 4 or des.upper().startswith("U") or score >= 45:
+            connected = sum(1 for p in pins if p.get("net") is not None)
+            candidates.append(
+                {
+                    "designator": des,
+                    "name": entry["name"],
+                    "footprint": entry["footprint"],
+                    "lcsc_id": entry["lcsc_id"],
+                    "total_pins": len(pins),
+                    "connected_pins": connected,
+                    "score": score,
+                }
+            )
+    candidates.sort(key=lambda item: (-item["score"], -item["total_pins"], item["designator"]))
+    return candidates[:limit]
+
+
+def extract_mcu_pinmap(
+    topology: dict[str, Any],
+    mcu_designator: str | None = None,
+) -> dict[str, Any] | None:
+    """自动识别或按指定位号提取主控 MCU 全部引脚连接与对端外设摘要。"""
     components = topology.get("components") or {}
     nets = topology.get("nets") or {}
 
-    best_score = -1
-    best_comp: dict[str, Any] | None = None
-    for comp in components.values():
-        pins = comp.get("pins") or []
-        if len(pins) < 8:
-            continue
-        attrs = comp.get("attributes") or {}
-        name_upper = str(comp.get("name") or "").upper()
-        desc_upper = str(attrs.get("LCSC Part Name") or attrs.get("Description") or "").upper()
+    selected_comps: list[dict[str, Any]] = []
+    if mcu_designator:
+        want = mcu_designator.strip().upper()
+        for comp in components.values():
+            if str(comp.get("designator") or "").strip().upper() == want:
+                selected_comps.append(comp)
+        if not selected_comps:
+            available = sorted(
+                {str(c.get("designator") or "").strip() for c in components.values() if c.get("designator")}
+            )
+            hint = f"可选器件位号: {', '.join(available[:12])}" if available else "当前工程无可用器件"
+            raise ValueError(f"未在工程中找到指定主控位号 '{mcu_designator}'（{hint}）")
+        best_comp = selected_comps[0]
+        merged_pins = [p for c in selected_comps for p in (c.get("pins") or [])]
+        merged_ids = {c["id"] for c in selected_comps}
+    else:
+        best_score = -1
+        best_comp = None
+        for comp in components.values():
+            pins = comp.get("pins") or []
+            if len(pins) < 8:
+                continue
+            score = _score_mcu_component(comp)
+            if score > best_score:
+                best_score = score
+                best_comp = comp
+        if best_comp is None or best_score < 20:
+            return None
+        merged_pins = list(best_comp.get("pins") or [])
+        merged_ids = {best_comp["id"]}
 
-        score = min(len(pins), 64)
-        if any(k in attrs for k in ("CPU Core", "Program Storage Size", "Program Memory Type")):
-            score += 60
-        if any(kw in name_upper or kw in desc_upper for kw in _MCU_KEYWORDS):
-            score += 45
-        if str(comp.get("designator") or "").startswith("U"):
-            score += 10
-        if score > best_score:
-            best_score = score
-            best_comp = comp
-
-    if best_comp is None or best_score < 20:
-        return None
-
-    mcu_id = best_comp["id"]
     mcu_des = best_comp["designator"]
     pin_mappings: list[dict[str, Any]] = []
 
@@ -480,12 +555,12 @@ def extract_mcu_pinmap(topology: dict[str, Any]) -> dict[str, Any] | None:
         num = str(p.get("pin_num") or "")
         return (0, int(num)) if num.isdigit() else (1, num)
 
-    for pin in sorted(best_comp.get("pins") or [], key=_pin_sort_key):
+    for pin in sorted(merged_pins, key=_pin_sort_key):
         net_name = pin.get("net")
         peers: list[dict[str, str]] = []
         if net_name and net_name in nets:
             for member in nets[net_name]["pins"]:
-                if member["comp_id"] == mcu_id and member["pin_num"] == pin["pin_num"]:
+                if member["comp_id"] in merged_ids and member["pin_num"] == pin["pin_num"]:
                     continue
                 peers.append(
                     {
@@ -515,6 +590,7 @@ def extract_mcu_pinmap(topology: dict[str, Any]) -> dict[str, Any] | None:
         "lcsc_id": best_comp["lcsc_id"],
         "total_pins": len(pin_mappings),
         "connected_pins": connected_count,
+        "manual_override": bool(mcu_designator),
         "pins": pin_mappings,
     }
 
@@ -664,20 +740,129 @@ def run_schematic_diagnostics(parsed_project: dict[str, Any], topology: dict[str
     }
 
 
-def analyze_project(project_path: str | Path) -> dict[str, Any]:
+def _detect_pcb_layers(parsed: dict[str, Any]) -> int | None:
+    """从已解析 PCB 文档中尽量推断铜层数（仅在有 PCB 文档且含铜层定义时返回）。"""
+    pcbs = parsed.get("pcbs") or []
+    if not pcbs:
+        return None
+    copper_layers = 0
+    for pcb in pcbs:
+        records = pcb.get("records") or {}
+        for key, rec in records.items():
+            if not key.startswith("LAYER:"):
+                continue
+            data = rec.get("data") or {}
+            layer_type = str(data.get("type") or data.get("layerType") or "").upper()
+            name = str(data.get("name") or "").upper()
+            if "COPPER" in layer_type or "SIGNAL" in layer_type or name in {"TOP", "BOTTOM"} or name.startswith("INNER"):
+                copper_layers += 1
+        if copper_layers > 0:
+            return copper_layers
+    return 2
+
+
+def _build_layout_preview(
+    parsed: dict[str, Any],
+    topology: dict[str, Any],
+    mcu: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """提取真实器件 (X, Y) 坐标与导线线段，供工作台 SVG 定位预览使用。"""
+    mcu_des = str((mcu or {}).get("designator") or "").strip().upper()
+    seen_des: set[str] = set()
+    comp_items: list[dict[str, Any]] = []
+    xs: list[float] = []
+    ys: list[float] = []
+
+    for comp in (topology.get("components") or {}).values():
+        des = str(comp.get("designator") or "").strip()
+        if not des or des in seen_des:
+            continue
+        seen_des.add(des)
+        cx = round(float(comp.get("x") or 0.0), 2)
+        cy = round(float(comp.get("y") or 0.0), 2)
+        xs.append(cx)
+        ys.append(cy)
+        comp_items.append(
+            {
+                "designator": des,
+                "name": comp.get("name") or "",
+                "footprint": comp.get("footprint") or "",
+                "part_class": comp.get("part_class") or "",
+                "x": cx,
+                "y": cy,
+                "sheet": comp.get("sheet") or "",
+                "is_mcu": bool(mcu_des and des.upper() == mcu_des),
+            }
+        )
+
+    wire_items: list[dict[str, Any]] = []
+    for sch in parsed.get("schematics") or []:
+        sheet_title = sch.get("title") or sch.get("schematic") or ""
+        for seg in sch.get("wire_segments") or []:
+            x1 = round(float(seg.get("start_x") or 0.0), 2)
+            y1 = round(float(seg.get("start_y") or 0.0), 2)
+            x2 = round(float(seg.get("end_x") or 0.0), 2)
+            y2 = round(float(seg.get("end_y") or 0.0), 2)
+            xs.extend([x1, x2])
+            ys.extend([y1, y2])
+            wire_items.append(
+                {
+                    "net": seg.get("net") or "",
+                    "x1": x1,
+                    "y1": y1,
+                    "x2": x2,
+                    "y2": y2,
+                    "sheet": sheet_title,
+                }
+            )
+            if len(wire_items) >= 400:
+                break
+        if len(wire_items) >= 400:
+            break
+
+    bounds = {
+        "min_x": min(xs) if xs else 0.0,
+        "max_x": max(xs) if xs else 100.0,
+        "min_y": min(ys) if ys else 0.0,
+        "max_y": max(ys) if ys else 100.0,
+    }
+    return {
+        "components": comp_items,
+        "wires": wire_items,
+        "bounds": bounds,
+    }
+
+
+def analyze_project(
+    project_path: str | Path,
+    mcu_designator: str | None = None,
+) -> dict[str, Any]:
     """对 .eprj3 工程执行端到端解析、网表拓扑提取、MCU 引脚映射与体检。"""
     parsed = parse_eprj3_project(project_path)
     topology = build_project_topology(parsed)
-    mcu = extract_mcu_pinmap(topology)
+    mcu = extract_mcu_pinmap(topology, mcu_designator=mcu_designator)
     diagnostics = run_schematic_diagnostics(parsed, topology)
+    health = parsed.get("project_health") or {}
     return {
-        "project_name": topology["project_name"],
+        "project_name": topology["project_name"] or Path(parsed["project_root"]).name,
+        "project_root": parsed["project_root"],
+        "index_file": parsed.get("index_file"),
+        "resolved_from_subdir": bool(parsed.get("resolved_from_subdir")),
+        "file_checklist": parsed.get("file_checklist") or [],
+        "project_health": health,
+        "has_pcb": bool(health.get("has_pcb")),
+        "pcb_skipped": bool(health.get("pcb_skipped")),
+        "schematic_count": len(parsed.get("schematics") or []),
+        "pcb_count": len(parsed.get("pcbs") or []),
+        "pcb_layers": _detect_pcb_layers(parsed),
         "parse_warnings": parsed["warnings"],
         "component_count": len(topology["components"]),
         "net_count": len(topology["nets"]),
         "unconnected_pin_count": len(topology["unconnected_pins"]),
         "mcu": mcu,
+        "mcu_candidates": list_mcu_candidates(topology),
         "diagnostics": diagnostics,
+        "layout_preview": _build_layout_preview(parsed, topology, mcu),
     }
 
 

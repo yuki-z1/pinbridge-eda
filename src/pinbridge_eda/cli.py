@@ -1,9 +1,10 @@
-"""PinBridge-EDA 统一命令行入口（probe / analyze / generate / diff / highlight / bench）。"""
+"""PinBridge-EDA 统一命令行入口（probe / analyze / generate / verify / diff / highlight / bench）。"""
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -25,15 +26,24 @@ from pinbridge_eda.llm_client import (
     PROVIDER_PRESETS,
     build_compact_topology_prompt,
     enhance_with_verification_loop,
+    is_subscription_endpoint,
     make_openai_client,
 )
 from pinbridge_eda.topology_engine import analyze_project
+from pinbridge_eda.verifier import check_c_syntax, verify_generated_header
 
 
 def _split_csv(raw: str | None) -> list[str]:
     if not raw:
         return []
     return [item.strip() for item in raw.split(",") if item.strip()]
+
+
+def _resolve_project_arg(args: argparse.Namespace) -> str:
+    proj_path = getattr(args, "project_opt", None) or getattr(args, "project_dir", None)
+    if not proj_path:
+        raise ValueError("请指定工程目录或 .eprj3 文件路径（可直接传位置参数或使用 --project）")
+    return str(proj_path)
 
 
 def _resolve_active_session(explicit_session: str | None) -> str:
@@ -63,7 +73,8 @@ def _cmd_probe(args: argparse.Namespace) -> int:
 
 
 def _cmd_analyze(args: argparse.Namespace) -> int:
-    analysis = analyze_project(args.project_dir)
+    proj_path = _resolve_project_arg(args)
+    analysis = analyze_project(proj_path, mcu_designator=getattr(args, "mcu", None))
     live_data: dict[str, Any] | None = None
     drc_items: list[Any] | None = None
 
@@ -82,10 +93,16 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
         }
 
     drc_zh = translate_drc_violations(drc_items=drc_items, diagnostics=analysis.get("diagnostics"))
+    live_hint = None
+    if not args.live and len(analysis.get("parse_warnings") or []) >= 3:
+        live_hint = "离线解析告警较多，建议追加 --live 参数连接嘉立创EDA专业版客户端读取实时网表兜底。"
+
     payload = {
         **analysis,
         "drc_zh": drc_zh,
     }
+    if live_hint:
+        payload["live_fallback_hint"] = live_hint
     if live_data is not None:
         payload["live"] = live_data
 
@@ -93,11 +110,15 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
 
+    if analysis.get("resolved_from_subdir"):
+        print(f"提示: 检测到传入路径为工程子目录，已自动向上定位到工程根目录: {analysis.get('project_root')}")
     print(
-        f"工程: {analysis['project_name'] or args.project_dir} | "
+        f"工程: {analysis['project_name'] or proj_path} | "
         f"器件: {analysis['component_count']} | 网络: {analysis['net_count']} | "
         f"未连引脚: {analysis['unconnected_pin_count']} | 解析告警: {len(analysis['parse_warnings'])}"
     )
+    if analysis.get("pcb_skipped"):
+        print("PCB 状态: 当前工程未包含 .epcb2 板图，已跳过 PCB 检查。")
     mcu = analysis.get("mcu")
     if mcu:
         print(
@@ -113,13 +134,16 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
             f"实时编辑器: session={live_data['session_id']} | 在线器件={live_data['component_count']} | "
             f"在联网表={'有' if live_data['has_netlist'] else '无'} | 在线 DRC 条目={live_data['drc_violation_count']}"
         )
-    print(f"人话诊断与体检 ({len(drc_zh)} 项):")
+    if live_hint:
+        print(f"提示: {live_hint}")
+    print(f"电气体检与诊断 ({len(drc_zh)} 项):")
     for item in drc_zh:
         print(f"  [{item['severity'].upper()}] {item['code']}: {item['summary_zh']}")
     return 0
 
 
 def _cmd_generate(args: argparse.Namespace) -> int:
+    proj_path = _resolve_project_arg(args)
     llm_client_fn = None
     if getattr(args, "provider", None) or getattr(args, "base_url", None):
         llm_client_fn = make_openai_client(
@@ -130,14 +154,17 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         )
 
     result = generate_firmware_bundle(
-        args.project_dir,
+        proj_path,
         args.out,
         allow_warnings=args.allow_warnings,
         llm_client_fn=llm_client_fn,
         max_llm_retries=args.max_retries,
+        mcu_designator=getattr(args, "mcu", None),
     )
     compact = {k: v for k, v in result.items() if k != "analysis"}
     compact["project_name"] = result["analysis"].get("project_name")
+    if len(result["analysis"].get("parse_warnings") or []) >= 3:
+        compact["live_fallback_hint"] = "离线解析告警较多，建议先用 analyze --live 读取客户端实时网表核对。"
 
     if args.json:
         print(json.dumps(compact, ensure_ascii=False, indent=2))
@@ -146,6 +173,10 @@ def _cmd_generate(args: argparse.Namespace) -> int:
             print("安全门禁阻断：以下风险未消除前拒绝生成固件头文件：")
             for reason in result.get("blocking_reasons") or []:
                 print(f"  - {reason}")
+            if result.get("guidance_zh"):
+                print(f"处理建议: {result['guidance_zh']}")
+            if compact.get("live_fallback_hint"):
+                print(f"提示: {compact['live_fallback_hint']}")
             print(f"诊断报告已写出: {result['files'].get('report')}")
         else:
             ver = result.get("verification") or {}
@@ -154,6 +185,8 @@ def _cmd_generate(args: argparse.Namespace) -> int:
                 f"固件生成完成: ok={result.get('ok')} | 信号引脚覆盖率={ver.get('signal_coverage', 0.0) * 100:.1f}% "
                 f"({ver.get('checked_pins', 0)}/{ver.get('expected_signal_pins', 0)})"
             )
+            if result.get("pcb_skipped"):
+                print("PCB 状态: 当前工程未包含 .epcb2 板图，已正常产出固件代码（跳过 PCB 检查）。")
             if result.get("llm"):
                 llm_info = result["llm"]
                 print(
@@ -167,6 +200,46 @@ def _cmd_generate(args: argparse.Namespace) -> int:
             for label, fpath in (result.get("files") or {}).items():
                 print(f"  - {label}: {fpath}")
     return 0 if result.get("ok") else 1
+
+
+def _cmd_verify(args: argparse.Namespace) -> int:
+    proj_path = _resolve_project_arg(args)
+    header_path = Path(args.header)
+    if not header_path.is_file():
+        raise FileNotFoundError(f"待校验的头文件不存在: {header_path}")
+    source_path = Path(args.source) if args.source else None
+    if source_path is not None and not source_path.is_file():
+        raise FileNotFoundError(f"待校验的源文件不存在: {source_path}")
+
+    analysis = analyze_project(proj_path, mcu_designator=getattr(args, "mcu", None))
+    header_text = header_path.read_text(encoding="utf-8")
+    verify_res = verify_generated_header(header_text, analysis.get("mcu"))
+    syntax_res = check_c_syntax(header_path, source_path)
+
+    overall_ok = bool(verify_res.get("ok") and syntax_res.get("ok"))
+    payload = {
+        "ok": overall_ok,
+        "project_name": analysis.get("project_name"),
+        "project_root": analysis.get("project_root"),
+        "mcu": (analysis.get("mcu") or {}).get("designator"),
+        "header": str(header_path),
+        "source": str(source_path) if source_path else None,
+        "verification": verify_res,
+        "syntax_check": syntax_res,
+    }
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        print(
+            f"零幻觉与编译校验: {'PASS' if overall_ok else 'FAIL'} | "
+            f"引脚覆盖={verify_res.get('signal_coverage', 0.0) * 100:.1f}% "
+            f"({verify_res.get('checked_pins', 0)}/{verify_res.get('expected_signal_pins', 0)}) | "
+            f"C 语法={'PASS' if syntax_res.get('ok') else 'FAIL'} "
+            f"(compiler={syntax_res.get('compiler') or 'static'}, compiled={syntax_res.get('compiler_checked')})"
+        )
+        for err in (verify_res.get("errors") or []) + (syntax_res.get("errors") or []):
+            print(f"  - {err}")
+    return 0 if overall_ok else 1
 
 
 def _cmd_diff(args: argparse.Namespace) -> int:
@@ -266,6 +339,10 @@ def _cmd_bench(args: argparse.Namespace) -> int:
                 print(
                     f"  - {item['id']:<18} | {item['tier']:<8} | {item['vendor']:<18} | model={item['default_model']} | env={item['env_key']}"
                 )
+            print(
+                "\n合规提醒: Token Plan / Coding Plan 等订阅套餐（含 sk-sp- 密钥与订阅专属端点）"
+                "仅限个人在官方许可编程宿主内交互使用，严禁用于 bench 自动化批量压测。"
+            )
         return 0
 
     if not args.project_dir:
@@ -293,6 +370,17 @@ def _cmd_bench(args: argparse.Namespace) -> int:
             )
         return 0
 
+    meta = PROVIDER_PRESETS.get(args.provider) or {}
+    resolved_url = args.base_url or str(meta.get("base_url") or "")
+    env_key = str(meta.get("env_key") or "OPENAI_API_KEY")
+    api_key = os.environ.get(env_key, "").strip()
+    if api_key.startswith("sk-sp-") or is_subscription_endpoint(resolved_url):
+        raise ValueError(
+            "合规拦截：检测到 Token Plan / Coding Plan 订阅密钥（sk-sp-）或订阅专属端点。"
+            "订阅套餐仅限个人在官方许可编程宿主内交互使用，严禁用于 bench 自动化批量压测；"
+            "压测请改用按量 API Key 与标准按量端点。"
+        )
+
     client_fn = make_openai_client(
         provider_id=args.provider,
         model=args.model,
@@ -311,6 +399,12 @@ def _cmd_bench(args: argparse.Namespace) -> int:
     return 0 if res.get("ok") else 1
 
 
+def _cmd_web(args: argparse.Namespace) -> int:
+    from pinbridge_eda.web.server import serve_workbench
+
+    return serve_workbench(host=args.host, port=args.port, open_browser=not args.no_open)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pinbridge",
@@ -323,14 +417,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_probe.set_defaults(func=_cmd_probe)
 
     p_analyze = sub.add_parser("analyze", help="解析 .eprj3 工程网表、识别主控引脚并执行假连接体检")
-    p_analyze.add_argument("project_dir", help=".eprj3 工程目录或索引文件路径")
+    p_analyze.add_argument("project_dir", nargs="?", help=".eprj3 工程目录或索引文件路径")
+    p_analyze.add_argument("--project", dest="project_opt", help="工程目录或索引文件路径（位置参数别名）")
+    p_analyze.add_argument("--mcu", help="手动指定主控芯片位号（如 U1）")
     p_analyze.add_argument("--live", action="store_true", help="同时连接活跃编辑器会话获取在线网表与 SCH_Drc")
     p_analyze.add_argument("--session", help="指定 lceda-pro 会话 ID")
     p_analyze.add_argument("--json", action="store_true", help="输出结构化 JSON")
     p_analyze.set_defaults(func=_cmd_analyze)
 
     p_gen = sub.add_parser("generate", help="生成 board_pins.h、bringup_test.c、report.md 并执行零幻觉校验")
-    p_gen.add_argument("project_dir", help=".eprj3 工程目录或索引文件路径")
+    p_gen.add_argument("project_dir", nargs="?", help=".eprj3 工程目录或索引文件路径")
+    p_gen.add_argument("--project", dest="project_opt", help="工程目录或索引文件路径（位置参数别名）")
+    p_gen.add_argument("--mcu", help="手动指定主控芯片位号（如 U1）")
     p_gen.add_argument("--out", required=True, help="输出目录")
     p_gen.add_argument("--allow-warnings", action="store_true", help="忽略安全门禁阻断强制生成")
     p_gen.add_argument("--provider", help="可选预置模型厂商 ID（启用 LLM 生成 + 零幻觉门禁自修复闭环）")
@@ -340,6 +438,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("--max-retries", type=int, default=1, help="LLM 门禁自修复最大重试次数")
     p_gen.add_argument("--json", action="store_true", help="输出结构化 JSON")
     p_gen.set_defaults(func=_cmd_generate)
+
+    p_verify = sub.add_parser("verify", help="对外部编程宿主编写的 board_pins.h / C 代码执行零幻觉与编译校验")
+    p_verify.add_argument("project_dir", nargs="?", help=".eprj3 工程目录或索引文件路径")
+    p_verify.add_argument("--project", dest="project_opt", help="工程目录或索引文件路径（位置参数别名）")
+    p_verify.add_argument("--header", required=True, help="待校验的 board_pins.h 文件路径")
+    p_verify.add_argument("--source", help="可选的配套 .c 源文件路径（例如 bringup_test.c）")
+    p_verify.add_argument("--mcu", help="手动指定主控芯片位号（如 U1）")
+    p_verify.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    p_verify.set_defaults(func=_cmd_verify)
 
     p_diff = sub.add_parser("diff", help="对比 V1/V2 工程电气语义变更并生成 board_pins.h 更新补丁")
     p_diff.add_argument("v1_dir", help="V1 工程目录或索引文件")
@@ -362,7 +469,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_hl.add_argument("--json", action="store_true", help="输出结构化 JSON")
     p_hl.set_defaults(func=_cmd_highlight)
 
-    p_bench = sub.add_parser("bench", help="多厂商模型单工程调用与零幻觉门禁自修复验证")
+    p_bench = sub.add_parser(
+        "bench",
+        help="多厂商模型单工程调用与零幻觉门禁自修复验证（仅限按量 API，严禁使用订阅套餐压测）",
+        description="多厂商按量 API 单工程调用与门禁自修复验证。合规红线：严禁将 Token Plan / Coding Plan 订阅套餐（含 sk-sp-）用于自动化压测。",
+    )
     p_bench.add_argument("project_dir", nargs="?", help=".eprj3 工程目录或索引文件路径")
     p_bench.add_argument("--provider", default="aliyun_qwen", help="预置厂商 ID（默认 aliyun_qwen）")
     p_bench.add_argument("--model", help="覆盖默认模型名")
@@ -373,6 +484,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_bench.add_argument("--dry-run", action="store_true", help="仅构造低 Token 拓扑 Prompt，不发起真实网络请求")
     p_bench.add_argument("--json", action="store_true", help="输出结构化 JSON")
     p_bench.set_defaults(func=_cmd_bench)
+
+    p_web = sub.add_parser("web", help="启动零第三方依赖本地网页工作台")
+    p_web.add_argument("--host", default="127.0.0.1", help="监听主机地址（默认 127.0.0.1）")
+    p_web.add_argument("--port", type=int, default=8765, help="监听端口（默认 8765，占用时自动顺延）")
+    p_web.add_argument("--no-open", action="store_true", help="仅启动服务，不自动打开浏览器")
+    p_web.set_defaults(func=_cmd_web)
 
     return parser
 

@@ -9,7 +9,12 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from pinbridge_eda.firmware_gen import generate_firmware_bundle, translate_drc_violations
-from pinbridge_eda.llm_client import chat_completion, enhance_with_verification_loop
+from pinbridge_eda.llm_client import (
+    _is_native_anthropic_endpoint,
+    chat_completion,
+    check_subscription_endpoint_mismatch,
+    enhance_with_verification_loop,
+)
 from pinbridge_eda.topology_engine import analyze_project
 from pinbridge_eda.verifier import verify_generated_header
 
@@ -238,6 +243,69 @@ class TestFirmwareGenAndVerifier(unittest.TestCase):
         self.assertEqual(captured["body"]["system"], "sys prompt")
         self.assertEqual(len(captured["body"]["messages"]), 1)
         self.assertIn("#ifndef A_H", res["content"])
+
+    def test_incomplete_project_vs_no_mcu_and_pcb_skipped_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # 1. 空壳孤立工程：应明确归类 INCOMPLETE_PROJECT，不能误报缺主控
+            orphan_dir = tmp_path / "orphan"
+            orphan_dir.mkdir()
+            (orphan_dir / "Orphan.eprj3").write_text('{"name":"Orphan"}', encoding="utf-8")
+            orphan_res = generate_firmware_bundle(orphan_dir, tmp_path / "out_orphan")
+            self.assertTrue(orphan_res["blocked"])
+            self.assertEqual(orphan_res["block_category"], "INCOMPLETE_PROJECT")
+            joined_reasons = "\n".join(orphan_res["blocking_reasons"])
+            self.assertIn("不完整", joined_reasons)
+            self.assertNotIn("未在工程中识别出包含足够信号引脚的主控", joined_reasons)
+
+            # 2. 有原理图与器件（但无 MCU）：应明确归类 NO_MCU_FOUND
+            no_mcu_dir = tmp_path / "no_mcu"
+            (no_mcu_dir / "sch" / "Main").mkdir(parents=True)
+            (no_mcu_dir / "NoMcu.eprj3").write_text('{"name":"NoMcu"}', encoding="utf-8")
+            (no_mcu_dir / "sch" / "Main" / "P1.esch2").write_text(
+                "\n".join(
+                    [
+                        '{"type":"DOCHEAD","ticket":1}||{"docType":"SCH_PAGE"}|',
+                        '{"type":"COMPONENT","ticket":2,"id":"r1"}||{"x":10,"y":10}|',
+                        '{"type":"ATTR","ticket":3,"id":"ra1"}||{"parentId":"r1","key":"Designator","value":"R1"}|',
+                        '{"type":"ATTR","ticket":4,"id":"ra2"}||{"parentId":"r1","key":"Value","value":"10k"}|',
+                        '{"type":"ATTR","ticket":5,"id":"ra3"}||{"parentId":"r1","key":"Footprint","value":"0603"}|',
+                        '{"type":"ATTR","ticket":6,"id":"ra4"}||{"parentId":"r1","key":"Supplier Part","value":"C25804"}|',
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            no_mcu_res = generate_firmware_bundle(no_mcu_dir, tmp_path / "out_nomcu")
+            self.assertTrue(no_mcu_res["blocked"])
+            self.assertEqual(no_mcu_res["block_category"], "NO_MCU_FOUND")
+
+            # 3. 有原理图无 PCB：正常放行且标记 pcb_skipped=True，支持 --mcu 手动指定
+            ok_dir = _make_sample_board(tmp_path / "sch_only", with_case_fault=False)
+            ok_res = generate_firmware_bundle(ok_dir, tmp_path / "out_sch_only", mcu_designator="U1")
+            self.assertTrue(ok_res["ok"])
+            self.assertTrue(ok_res["pcb_skipped"])
+            self.assertTrue(ok_res["analysis"]["mcu"]["manual_override"])
+
+    def test_subscription_mismatch_guard_and_anthropic_endpoints(self) -> None:
+        bad = check_subscription_endpoint_mismatch(
+            "sk-sp-demo123456",
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            provider_id="aliyun_qwen",
+        )
+        self.assertTrue(bad["mismatch"])
+
+        good = check_subscription_endpoint_mismatch(
+            "sk-sp-demo123456",
+            "https://coding.dashscope.aliyuncs.com/v1",
+            provider_id="aliyun_qwen",
+        )
+        self.assertFalse(good["mismatch"])
+
+        self.assertTrue(_is_native_anthropic_endpoint("https://coding.dashscope.aliyuncs.com/apps/anthropic"))
+        self.assertTrue(_is_native_anthropic_endpoint("https://ark.cn-beijing.volces.com/api/coding"))
+        self.assertFalse(_is_native_anthropic_endpoint("https://coding.dashscope.aliyuncs.com/v1"))
 
 
 if __name__ == "__main__":

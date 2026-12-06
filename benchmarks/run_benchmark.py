@@ -28,6 +28,7 @@ from pinbridge_eda.firmware_gen import generate_firmware_bundle, render_bringup_
 from pinbridge_eda.llm_client import (  # noqa: E402
     build_compact_topology_prompt,
     enhance_with_verification_loop,
+    is_subscription_endpoint,
     make_openai_client,
 )
 from pinbridge_eda.topology_engine import analyze_project  # noqa: E402
@@ -130,6 +131,15 @@ def _evaluate_single_model(
                     "status": "skipped",
                     "reason": f"未设置环境变量 {env_key}",
                 }
+            if api_key.strip().startswith("sk-sp-") or is_subscription_endpoint(base_url):
+                return {
+                    "id": entry_id,
+                    "vendor": entry.get("vendor", entry_id),
+                    "tier": tier,
+                    "model": model_name,
+                    "status": "blocked_policy",
+                    "reason": "合规拦截：严禁使用 Token Plan / Coding Plan 订阅密钥或专属端点执行自动化跑分压测",
+                }
             client_fn = make_openai_client(
                 provider_id=str(entry.get("provider_id") or entry_id),
                 api_key=api_key,
@@ -211,6 +221,7 @@ def render_benchmark_markdown(summary: dict[str, Any]) -> str:
         "# PinBridge-EDA 多厂商全球大模型横向评测报告",
         "",
         f"> 生成时间（UTC）：{summary.get('generated_at')} ｜ 模式：`{'dry-run（离线基线）' if summary.get('dry_run') else 'live（真实模型推理）'}`",
+        "> 合规说明：本跑分脚本仅支持标准按量 API Key，系统会自动拦截 Token Plan / Coding Plan（含 `sk-sp-` 密钥与订阅专属端点），严禁将个人编程订阅用于自动化批量压测。",
         "",
         "## 1. 公开测试样例基线与本地拓扑压缩率",
         "",
@@ -348,7 +359,9 @@ def run_benchmark_suite(
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    parser = argparse.ArgumentParser(description="PinBridge-EDA 多厂商全球大模型分层跑分脚本")
+    parser = argparse.ArgumentParser(
+        description="PinBridge-EDA 多厂商全球大模型分层跑分脚本（仅限按量 API Key，自动拦截 Token Plan / Coding Plan 订阅压测）"
+    )
     parser.add_argument("--config", default=str(_REPO_ROOT / "benchmarks" / "models_matrix.example.json"), help="模型矩阵配置文件")
     parser.add_argument("--examples-root", default=str(_REPO_ROOT / "examples"), help="公开样例根目录")
     parser.add_argument("--out-dir", default=str(_REPO_ROOT / "benchmarks" / "results"), help="评测结果与 trace 输出目录")

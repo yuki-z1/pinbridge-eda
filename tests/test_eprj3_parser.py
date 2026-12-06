@@ -156,6 +156,34 @@ class TestEprj3Parser(unittest.TestCase):
             self.assertEqual(len(parsed.components), 1)
             self.assertEqual(parsed.components[0].designator, "R1_NEW")
 
+    def test_orphan_index_outputs_diagnostic_and_real_checklist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "LonelyIndex"
+            root.mkdir(parents=True, exist_ok=True)
+            idx = root / "LonelyIndex.eprj3"
+            idx.write_text(json.dumps({"name": "LonelyIndex", "format": "folder"}), encoding="utf-8")
+
+            result = parse_eprj3_project(idx)
+            self.assertTrue(result["project_health"]["is_orphan_index"])
+            self.assertEqual(result["project_health"]["status"], "incomplete")
+            self.assertTrue(any(w.get("code") == "ORPHAN_INDEX_FILE" for w in result["warnings"]))
+
+            labels = [item["label"] for item in result["file_checklist"]]
+            self.assertIn("LonelyIndex.eprj3", labels)
+            self.assertIn("sch/", labels)
+            self.assertIn("sch/*/*.esch2", labels)
+            self.assertNotIn("SHEET/", labels)
+            self.assertNotIn("PCB/", labels)
+
+    def test_subdir_auto_resolves_to_project_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proj_dir = _write_clean_project(Path(tmp))
+            res_sub = parse_eprj3_project(proj_dir / "sch" / "MainSch")
+            self.assertTrue(res_sub["resolved_from_subdir"])
+            self.assertEqual(res_sub["project_root"], str(proj_dir))
+            self.assertEqual(len(res_sub["schematics"]), 1)
+            self.assertEqual(res_sub["warnings"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

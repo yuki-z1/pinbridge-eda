@@ -139,6 +139,9 @@ def _detect_c_compiler() -> tuple[str, str] | None:
         path = shutil.which(name)
         if path:
             return name, path
+    sdcc_win = Path(r"C:\Program Files\SDCC\bin\sdcc.exe")
+    if sdcc_win.is_file():
+        return "sdcc", str(sdcc_win)
     return None
 
 

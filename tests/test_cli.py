@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -124,6 +125,84 @@ class TestUnifiedCli(unittest.TestCase):
         self.assertEqual(payload["session_id"], "sess-42")
         self.assertTrue(payload["highlight"]["crossProbed"])
         mock_hl.assert_called_once_with("sess-42", components=["U1", "U5"], pins=None, nets=["IMU_CS"], zoom=True)
+
+    def test_verify_command_and_mcu_project_aliases_and_live_hint(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        ex01 = repo_root / "examples" / "01_normal_stm32_board"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            out_dir = tmp_path / "gen"
+
+            # --project 与 --mcu 别名
+            code, out, _ = _run_cli(["generate", "--project", str(ex01), "--mcu", "U1", "--out", str(out_dir), "--json"])
+            self.assertEqual(code, 0, out)
+            gen_data = json.loads(out)
+            self.assertTrue(gen_data["ok"])
+
+            # verify 子命令通过
+            code, out, _ = _run_cli(
+                [
+                    "verify",
+                    "--project",
+                    str(ex01),
+                    "--header",
+                    str(out_dir / "board_pins.h"),
+                    "--source",
+                    str(out_dir / "bringup_test.c"),
+                    "--mcu",
+                    "U1",
+                    "--json",
+                ]
+            )
+            self.assertEqual(code, 0, out)
+            vdata = json.loads(out)
+            self.assertTrue(vdata["ok"])
+
+            # 篡改头文件后 verify 应拦住
+            bad_h = tmp_path / "bad_pins.h"
+            bad_h.write_text(
+                "#ifndef X_H\n#define X_H\n#define PIN_FAKE_NUM 99 /* @pinbridge pin=99 net=FAKE */\n#endif\n",
+                encoding="utf-8",
+            )
+            code, out, _ = _run_cli(["verify", str(ex01), "--header", str(bad_h), "--json"])
+            self.assertEqual(code, 1)
+            self.assertFalse(json.loads(out)["ok"])
+
+            # 解析告警 >= 3 条时主动给出 --live 兜底提示
+            noisy = tmp_path / "noisy"
+            (noisy / "sch" / "Main").mkdir(parents=True)
+            (noisy / "Noisy.eprj3").write_text('{"name":"Noisy"}', encoding="utf-8")
+            (noisy / "sch" / "Main" / "P1.esch2").write_text(
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SCH_PAGE"}|\nBAD1\nBAD2\nBAD3\n',
+                encoding="utf-8",
+            )
+            code, out, _ = _run_cli(["analyze", str(noisy), "--json"])
+            self.assertEqual(code, 0)
+            adata = json.loads(out)
+            self.assertIn("--live", adata.get("live_fallback_hint", ""))
+
+            # bench 拦截 sk-sp- 订阅密钥与订阅专属端点
+            ex01 = Path(__file__).resolve().parents[1] / "examples" / "01_normal_stm32_board"
+            with patch.dict(os.environ, {"DASHSCOPE_API_KEY": "sk-sp-policy-test-1234"}):
+                code, out, _ = _run_cli(["bench", str(ex01), "--provider", "aliyun_qwen", "--json"])
+                self.assertEqual(code, 2)
+                self.assertIn("合规拦截", json.loads(out)["error"])
+
+            with patch.dict(os.environ, {"DASHSCOPE_API_KEY": "sk-normal-payg-test"}):
+                code, out, _ = _run_cli(
+                    [
+                        "bench",
+                        str(ex01),
+                        "--provider",
+                        "aliyun_qwen",
+                        "--base-url",
+                        "https://coding.dashscope.aliyuncs.com/v1",
+                        "--json",
+                    ]
+                )
+                self.assertEqual(code, 2)
+                self.assertIn("合规拦截", json.loads(out)["error"])
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""嵌入式引脚头文件、板级自检代码（Bring-up）生成与人话 DRC 诊断引擎。"""
+"""嵌入式引脚头文件、板级自检代码（Bring-up）生成与中文 DRC 诊断引擎。"""
 
 from __future__ import annotations
 
@@ -91,7 +91,27 @@ def translate_drc_violations(
     return translated
 
 
-def _collect_blocking_reasons(analysis: dict[str, Any]) -> list[str]:
+def _classify_blocking_gate(analysis: dict[str, Any]) -> tuple[str | None, list[str], str]:
+    """分级门禁检查：严格区分「文件不完整/空壳工程」、「解析/电气错误」与「图纸层缺少主控」。"""
+    health = analysis.get("project_health") or {}
+    if health.get("is_orphan_index") or (health and not health.get("has_schematics")):
+        summary = health.get("summary_zh") or "仅找到索引文件或缺少 sch/*/*.esch2 原理图图纸"
+        return (
+            "INCOMPLETE_PROJECT",
+            [f"工程文件不完整：{summary}"],
+            "这不是电路或主控识别的问题：你选中的目录缺少配套的原理图文件（sch/*/*.esch2）。"
+            "请选择包含 .eprj3 与 sch/ 目录的完整工程文件夹，或在嘉立创EDA专业版中打开工程后直接联动。",
+        )
+
+    if health.get("status") == "no_components" or (
+        analysis.get("component_count", 0) == 0 and (analysis.get("schematic_count") or 0) > 0
+    ):
+        return (
+            "INCOMPLETE_PROJECT",
+            ["已读取原理图图页，但未解析出任何电路器件（器件数为 0）"],
+            "原理图图纸为空或没有有效器件，请确认工程在嘉立创EDA中已保存后再试。",
+        )
+
     reasons: list[str] = []
     parse_warnings = analysis.get("parse_warnings") or []
     if parse_warnings:
@@ -99,8 +119,27 @@ def _collect_blocking_reasons(analysis: dict[str, Any]) -> list[str]:
     for issue in (analysis.get("diagnostics") or {}).get("issues") or []:
         if issue.get("severity") == "error":
             reasons.append(f"{issue.get('code')}: {issue.get('message')}")
+    if reasons:
+        return (
+            "ELECTRICAL_OR_PARSE_ERROR",
+            reasons,
+            "检测到文件解析告警或严重电气冲突。请先按诊断列表修好原理图连线或清理损坏记录；"
+            "如果本地解析告警较多，也可尝试切换 --live 模式读取编辑器实时网表。",
+        )
+
     if not analysis.get("mcu"):
-        reasons.append("未在工程中识别出包含足够信号引脚的主控 MCU")
+        return (
+            "NO_MCU_FOUND",
+            ["图纸已读取，但未自动识别出包含足够信号引脚的主控芯片 MCU"],
+            "如果板上确有主控芯片，可通过 --mcu <位号>（或在工作台点击「换主控」）手动指定；"
+            "若这是纯电源板或接口转接板，则无需生成单片机引脚代码。",
+        )
+
+    return None, [], ""
+
+
+def _collect_blocking_reasons(analysis: dict[str, Any]) -> list[str]:
+    _, reasons, _ = _classify_blocking_gate(analysis)
     return reasons
 
 
@@ -249,6 +288,11 @@ def render_markdown_report(
     """生成可读中文工程诊断与固件桥接报告。"""
     mcu = analysis.get("mcu")
     diag = analysis.get("diagnostics") or {}
+    pcb_note = (
+        "未包含 .epcb2 板图，已正常完成原理图体检与代码生成，仅跳过 PCB 图面检查"
+        if analysis.get("pcb_skipped")
+        else f"已识别 {analysis.get('pcb_count', 0)} 个 PCB 文档"
+    )
     lines = [
         f"# PinBridge-EDA 工程分析与固件桥接报告：{analysis.get('project_name') or '未命名工程'}",
         "",
@@ -257,6 +301,7 @@ def render_markdown_report(
         f"- **电气网络总数**：{analysis.get('net_count', 0)}",
         f"- **未连接引脚数**：{analysis.get('unconnected_pin_count', 0)}",
         f"- **`.eprj3` 解析告警**：{len(analysis.get('parse_warnings') or [])}",
+        f"- **PCB 图面状态**：{pcb_note}",
         f"- **立创库分布**：{json.dumps(diag.get('part_class_summary', {}), ensure_ascii=False)}",
         "",
     ]
@@ -284,7 +329,7 @@ def render_markdown_report(
                 lines.append(f"| {p['pin_num']} | `{p['pin_name']}` | `{p['role']}` | `{p['net']}` | {peers or '-'} |")
         lines.append("")
 
-    lines.extend(["## 4. 人话 DRC 与假连接体检", ""])
+    lines.extend(["## 4. 电气体检与 DRC 建议", ""])
     if not drc_zh:
         lines.append("- ✅ 未发现假连接、位号冲突或 DRC 异常。")
     else:
@@ -345,23 +390,29 @@ def generate_firmware_bundle(
     drc_items: list[Any] | None = None,
     llm_client_fn: Callable[[list[dict[str, str]]], dict[str, Any]] | None = None,
     max_llm_retries: int = 1,
+    mcu_designator: str | None = None,
 ) -> dict[str, Any]:
-    """端到端分析 .eprj3 工程，执行安全门禁并写出 board_pins.h、bringup_test.c 与 report.md。"""
-    analysis = analyze_project(project_path)
+    """端到端分析 .eprj3 工程，执行分级安全门禁并写出 board_pins.h、bringup_test.c 与 report.md。"""
+    analysis = analyze_project(project_path, mcu_designator=mcu_designator)
     out_path = Path(out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
 
     drc_zh = translate_drc_violations(drc_items=drc_items, diagnostics=analysis.get("diagnostics"))
-    blocking = _collect_blocking_reasons(analysis)
+    block_category, blocking, guidance_zh = _classify_blocking_gate(analysis)
 
-    if blocking and not allow_warnings:
+    # 文件不完整或完全无主控时，即便传了 --allow-warnings 也无法安全生成 board_pins.h
+    fatal_missing = block_category == "INCOMPLETE_PROJECT" or (block_category == "NO_MCU_FOUND")
+    if blocking and (fatal_missing or not allow_warnings):
         report_file = out_path / "report.md"
         report_text = render_markdown_report(analysis, drc_zh, blocking_reasons=blocking)
         report_file.write_text(report_text, encoding="utf-8")
         return {
             "ok": False,
             "blocked": True,
+            "block_category": block_category,
             "blocking_reasons": blocking,
+            "guidance_zh": guidance_zh,
+            "pcb_skipped": bool(analysis.get("pcb_skipped")),
             "analysis": analysis,
             "files": {"report": str(report_file)},
         }
@@ -402,7 +453,10 @@ def generate_firmware_bundle(
     bundle: dict[str, Any] = {
         "ok": bool(verify_res["ok"] and syntax_res["ok"] and llm_ok),
         "blocked": False,
+        "block_category": None,
         "blocking_reasons": [],
+        "guidance_zh": "",
+        "pcb_skipped": bool(analysis.get("pcb_skipped")),
         "verification": verify_res,
         "syntax_check": syntax_res,
         "analysis": analysis,
@@ -425,10 +479,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="生成 board_pins.h、bringup_test.c 并执行零幻觉校验")
     parser.add_argument("project_dir", help=".eprj3 工程目录或索引文件")
     parser.add_argument("--out", required=True, help="产物输出目录")
-    parser.add_argument("--allow-warnings", action="store_true", help="忽略安全门禁强制生成")
+    parser.add_argument("--mcu", help="手动指定主控芯片位号（如 U1）")
+    parser.add_argument("--allow-warnings", action="store_true", help="忽略非致命告警强制生成")
     args = parser.parse_args(argv)
 
-    result = generate_firmware_bundle(args.project_dir, args.out, allow_warnings=args.allow_warnings)
+    result = generate_firmware_bundle(
+        args.project_dir,
+        args.out,
+        allow_warnings=args.allow_warnings,
+        mcu_designator=args.mcu,
+    )
     compact = {k: v for k, v in result.items() if k != "analysis"}
     compact["project_name"] = result["analysis"].get("project_name")
     print(json.dumps(compact, ensure_ascii=False, indent=2))
