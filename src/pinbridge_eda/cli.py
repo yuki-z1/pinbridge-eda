@@ -70,7 +70,84 @@ def _cmd_probe(args: argparse.Namespace) -> int:
         doctor_val = (report.get("doctor") or {}).get("value") or {}
         if doctor_val:
             print(f"桥接连通: {doctor_val.get('connected')} (endpoint={doctor_val.get('endpoint')})")
+        cc = report.get("c_compiler") or {}
+        if cc.get("available"):
+            print(f"C 编译器: {cc.get('compiler')} ({cc.get('path')})")
+        else:
+            print("C 编译器: 未检测到（支持离线静态语法校验）")
     return 0 if report.get("ok") else 1
+
+
+def _format_compact_peer(peer: dict[str, Any]) -> str:
+    """将对端引脚对象压缩为无损单行标签（保留位号、器件名、引脚号与引脚名）。"""
+    des = str(peer.get("designator") or "").strip()
+    name = str(peer.get("name") or "").strip()
+    pnum = str(peer.get("pin_num") or "").strip()
+    pname = str(peer.get("pin_name") or "").strip()
+    comp_tag = f"{des}({name})" if name and name.upper() != des.upper() else des
+    if pname and pname != pnum:
+        return f"{comp_tag}.{pnum}:{pname}"
+    return f"{comp_tag}.{pnum}"
+
+
+def _compact_analyze_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """深度压缩 analyze --compact 输出体积，同时完整保留信号连接、极性与专用脚标记。"""
+    payload["compact"] = True
+    payload.pop("layout_preview", None)
+
+    health = payload.get("project_health") or {}
+    if health.get("status") == "ok":
+        payload.pop("file_checklist", None)
+
+    mcu_obj = payload.get("mcu")
+    if isinstance(mcu_obj, dict) and isinstance(mcu_obj.get("pins"), list):
+        unconnected_pins: list[str] = []
+        compact_pins: list[dict[str, Any]] = []
+        for p in mcu_obj["pins"]:
+            role = p.get("role")
+            if role == "UNCONNECTED":
+                unconnected_pins.append(f"{p.get('pin_num')}:{p.get('pin_name')}")
+                continue
+            if role == "POWER":
+                compact_pins.append(
+                    {
+                        "pin_num": p.get("pin_num"),
+                        "pin_name": p.get("pin_name"),
+                        "net": p.get("net"),
+                        "role": role,
+                        "software_gpio": bool(p.get("software_gpio", False)),
+                    }
+                )
+                continue
+            item: dict[str, Any] = {
+                "pin_num": p.get("pin_num"),
+                "pin_name": p.get("pin_name"),
+                "net": p.get("net"),
+                "role": role,
+                "software_gpio": bool(p.get("software_gpio", True)),
+            }
+            peers_list = p.get("peers") or []
+            if peers_list:
+                item["peers"] = [_format_compact_peer(peer) for peer in peers_list]
+            if p.get("polarity_summary"):
+                item["polarity_summary"] = p["polarity_summary"]
+            if p.get("drive_hints"):
+                item["drive_hints"] = p["drive_hints"]
+            compact_pins.append(item)
+
+        mcu_obj["pins"] = compact_pins
+        mcu_obj["unconnected_pins"] = unconnected_pins
+        mcu_obj["unconnected_pin_count"] = len(unconnected_pins)
+
+        cands = payload.get("mcu_candidates")
+        if isinstance(cands, list):
+            payload["mcu_candidates"] = [
+                f"{c.get('designator')}:{c.get('name')}({c.get('connected_pins')}/{c.get('total_pins')})"
+                for c in cands[:3]
+                if isinstance(c, dict)
+            ]
+
+    return payload
 
 
 def _cmd_analyze(args: argparse.Namespace) -> int:
@@ -108,17 +185,7 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
         "drc_zh": drc_zh,
     }
     if compact:
-        payload["compact"] = True
-        payload.pop("layout_preview", None)
-        mcu_obj = payload.get("mcu")
-        if isinstance(mcu_obj, dict) and isinstance(mcu_obj.get("pins"), list):
-            for p in mcu_obj["pins"]:
-                if p.get("role") == "POWER":
-                    peers_list = p.get("peers") or []
-                    if len(peers_list) > 6:
-                        p["total_peers"] = len(peers_list)
-                        p["peers"] = peers_list[:6]
-                        p["peers_truncated"] = True
+        payload = _compact_analyze_payload(payload)
 
     if live_hint:
         payload["live_fallback_hint"] = live_hint
@@ -126,7 +193,10 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
         payload["live"] = live_data
 
     if args.json:
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        if compact:
+            print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+        else:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
 
     if analysis.get("resolved_from_subdir"):
@@ -455,7 +525,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_analyze.add_argument(
         "--compact",
         action="store_true",
-        help="精简 AI 输出模式：跳过 layout_preview 图元坐标数据并压缩电源脚冗余 peers，避免撑爆上下文窗口",
+        help="精简 AI 输出模式：跳过 layout_preview、汇总未连脚并省略电源脚冗余 peers，显著压缩 JSON 体积",
     )
     p_analyze.add_argument("--json", action="store_true", help="输出结构化 JSON")
     p_analyze.set_defaults(func=_cmd_analyze)
@@ -542,25 +612,24 @@ def main(argv: list[str] | None = None) -> int:
         return int(args.func(args))
     except MultiProjectParentError as exc:
         if getattr(args, "json", False):
-            print(
-                json.dumps(
-                    {
-                        "ok": False,
-                        "code": "MULTI_PROJECT_PARENT_DIR",
-                        "error": str(exc),
-                        "parent_dir": exc.parent_dir,
-                        "discovered_projects": exc.discovered_projects,
-                        "hint": exc.hint,
-                    },
-                    ensure_ascii=False,
-                    indent=2,
-                )
-            )
+            err_payload: dict[str, Any] = {
+                "ok": False,
+                "code": "MULTI_PROJECT_PARENT_DIR",
+                "error": str(exc),
+                "parent_dir": exc.parent_dir,
+                "discovered_projects": exc.discovered_projects,
+                "hint": exc.hint,
+            }
+            if exc.suggested_diff_pairs:
+                err_payload["suggested_diff_pairs"] = exc.suggested_diff_pairs
+            print(json.dumps(err_payload, ensure_ascii=False, indent=2))
         else:
             print(str(exc), file=sys.stderr)
             if exc.discovered_projects:
                 sample_dir = exc.discovered_projects[0]["project_dir"]
                 print(f'示例命令: python -m pinbridge_eda analyze "{sample_dir}" --compact --json', file=sys.stderr)
+            if exc.suggested_diff_pairs:
+                print(f"改版对比示例: {exc.suggested_diff_pairs[0]['suggested_command']}", file=sys.stderr)
         return 2
     except (LcedaBridgeError, LlmClientError, ValueError, FileNotFoundError) as exc:
         if getattr(args, "json", False):

@@ -10,6 +10,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from pinbridge_eda.verifier import detect_c_compiler_info
+
 def _default_cli_candidates() -> tuple[Path, ...]:
     """按操作系统构建嘉立创EDA专业版（lceda-pro）及国际版（easyeda-pro）候选安装路径。"""
     if sys.platform == "win32":
@@ -134,13 +136,15 @@ def run_cli_command(
 
 
 def probe_environment() -> dict[str, Any]:
-    """执行本机嘉立创EDA CLI 全链路只读诊断并返回结构化结果。"""
+    """执行本机嘉立创EDA CLI 全链路只读诊断与本机 C 编译器探测。"""
+    c_compiler = detect_c_compiler_info()
     cli_path = find_lceda_cli()
     if cli_path is None:
         return {
             "ok": False,
             "error": "未找到 lceda-pro 或 easyeda-pro 可执行文件，请检查嘉立创EDA专业版安装或设置 LCEDA_PRO_CLI。",
             "cli_path": None,
+            "c_compiler": c_compiler,
         }
 
     help_res = run_cli_command(cli_path, ["--help"], expect_json=False)
@@ -156,6 +160,7 @@ def probe_environment() -> dict[str, Any]:
         "version_header": version_line,
         "doctor": doctor_res["json"] or doctor_res,
         "sch_netlist_api": netlist_doc_res["json"] or netlist_doc_res,
+        "c_compiler": c_compiler,
     }
 
 

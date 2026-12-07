@@ -145,6 +145,23 @@ def _detect_c_compiler() -> tuple[str, str] | None:
     return None
 
 
+def detect_c_compiler_info() -> dict[str, Any]:
+    """探测本机可用的 C 编译器并返回结构化状态，供 probe 与环境诊断复用。"""
+    detected = _detect_c_compiler()
+    if detected is None:
+        return {
+            "available": False,
+            "compiler": None,
+            "path": None,
+        }
+    name, path = detected
+    return {
+        "available": True,
+        "compiler": name,
+        "path": path,
+    }
+
+
 def check_c_syntax(header_path: str | Path, source_path: str | Path | None = None) -> dict[str, Any]:
     """执行静态括号平衡检查，并在本机存在 C 编译器（gcc/clang/sdcc）时执行真实语法编译核验。"""
     hdr = Path(header_path)

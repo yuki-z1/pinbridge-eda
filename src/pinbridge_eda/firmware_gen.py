@@ -74,6 +74,8 @@ def translate_drc_violations(
         "DUPLICATE_DESIGNATOR": "同一原理图出现重复位号，请在编辑器中重新编号或修正冲突位号后再生成固件代码。",
         "MISSING_FOOTPRINT": "打样/SMT 前需为器件补充 PCB 封装（如 0402、LQFP-48），否则无法导入 PCB。",
         "MISSING_LCSC_ID": "如需嘉立创 SMT 贴片，建议在器件属性绑定立创商城 C 码；仅手工焊或测试孔可忽略。",
+        "I2C_MISSING_PULLUP": "I2C 为开漏总线，请在 SCL/SDA 上补充 2.2k~10k 外部上拉电阻至对应 IO 电压轨（或确认短期测试启用芯片内部弱上拉）。",
+        "FLOATING_COMPONENT_TERMINAL": "该二端外设器件仅连接了一端，另一端悬空未构成电流回路，请核对原理图是否漏画接地/电源/对端连线。",
     }
     for issue in (diagnostics or {}).get("issues") or []:
         code = issue.get("code", "DIAG")
@@ -191,6 +193,13 @@ def _extract_spi_bus_name(net_name: str) -> str:
     return "SPI"
 
 
+def _is_pin_software_gpio(pin: dict[str, Any]) -> bool:
+    """判断引脚是否可作为软件 GPIO 操作，兼容未显式携带 software_gpio 字段的精简对象。"""
+    if "software_gpio" in pin:
+        return bool(pin["software_gpio"])
+    return pin.get("role") not in {"POWER", "RESET_BOOT", "CLOCK", "SWD"}
+
+
 def _build_pin_ident_map(signal_pins: list[dict[str, Any]]) -> dict[tuple[str, str], str]:
     """为所有非电源信号引脚生成与 board_pins.h 一致且无重名的 C 宏前缀。"""
     used_prefixes: set[str] = set()
@@ -306,9 +315,9 @@ def summarize_bringup_topology(analysis: dict[str, Any]) -> dict[str, Any]:
             }
         )
 
-    led_pins = [p for p in signal_pins if p.get("role") == "LED"]
-    button_pins = [p for p in signal_pins if p.get("role") == "BUTTON"]
-    gpio_pins = [p for p in signal_pins if p.get("role") == "GPIO"]
+    led_pins = [p for p in signal_pins if p.get("role") == "LED" and _is_pin_software_gpio(p)]
+    button_pins = [p for p in signal_pins if p.get("role") == "BUTTON" and _is_pin_software_gpio(p)]
+    gpio_pins = [p for p in signal_pins if p.get("role") == "GPIO" and _is_pin_software_gpio(p)]
     uart_pins = [p for p in signal_pins if p.get("role") == "UART"]
 
     gpio_stage_pins = [p for p in (button_pins + led_pins) if str(p.get("pin_num") or "").isdigit()]
@@ -389,7 +398,8 @@ def render_board_pins_h(analysis: dict[str, Any]) -> str:
         )
         pin_literal = pin_num if pin_num.isdigit() else _c_string_literal(pin_num)
 
-        lines.append(f"/* [{role}] {mcu['designator']}.{pin_num} ({pin_name}) -> 对端: {peers_desc or '无'} */")
+        hw_note = "" if _is_pin_software_gpio(p) else " 【专用硬件脚，禁止软件 GPIO 操作】"
+        lines.append(f"/* [{role}] {mcu['designator']}.{pin_num} ({pin_name}) -> 对端: {peers_desc or '无'}{hw_note} */")
         lines.append(f"#define {prefix}_NUM {pin_literal} /* @pinbridge pin={pin_num} net={net} */")
         lines.append(f"#define {prefix}_NET {_c_string_literal(net)}")
         lines.append(f"#define {prefix}_MCU_PIN {_c_string_literal(pin_name)}")
@@ -430,9 +440,17 @@ def render_bringup_test_c(analysis: dict[str, Any]) -> str:
 
     test_calls: list[str] = []
 
-    gpio_targets = [p for p in (by_role.get("BUTTON", []) + by_role.get("LED", [])) if str(p["pin_num"]).isdigit()]
+    gpio_targets = [
+        p
+        for p in (by_role.get("BUTTON", []) + by_role.get("LED", []))
+        if str(p["pin_num"]).isdigit() and _is_pin_software_gpio(p)
+    ]
     if not gpio_targets:
-        gpio_targets = [p for p in by_role.get("GPIO", []) if str(p["pin_num"]).isdigit()]
+        gpio_targets = [
+            p
+            for p in by_role.get("GPIO", [])
+            if str(p["pin_num"]).isdigit() and _is_pin_software_gpio(p)
+        ]
     gpio_targets = gpio_targets[:8]
 
     if gpio_targets:
@@ -484,7 +502,9 @@ def render_bringup_test_c(analysis: dict[str, Any]) -> str:
         cs_targets = [
             p
             for p in spi_pins
-            if _match_signal_keyword(str(p.get("net") or ""), ("CS", "NSS", "CSN")) and str(p["pin_num"]).isdigit()
+            if _match_signal_keyword(str(p.get("net") or ""), ("CS", "NSS", "CSN"))
+            and str(p["pin_num"]).isdigit()
+            and _is_pin_software_gpio(p)
         ]
         if cs_targets:
             for p in cs_targets:

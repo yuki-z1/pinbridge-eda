@@ -485,6 +485,107 @@ class TestFirmwareGenAndVerifier(unittest.TestCase):
                 [f"## {i}" for i in range(1, len(p_headings) + 1)],
             )
 
+    def test_dedicated_hardware_pins_excluded_from_gpio_and_warnings_do_not_block(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            proj = tmp_path / "dedicated_hw_proj"
+            (proj / "sch" / "Main").mkdir(parents=True)
+            (proj / "DedicatedHw.eprj3").write_text('{"name":"DedicatedHw"}', encoding="utf-8")
+
+            lines = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_mcu"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"docType":2}|',
+                '{"type":"PIN","ticket":3,"id":"p1"}||{"x":-40,"y":30}|',
+                '{"type":"ATTR","ticket":4,"id":"a1"}||{"parentId":"p1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":5,"id":"a2"}||{"parentId":"p1","key":"Pin Name","value":"NRST"}|',
+                '{"type":"PIN","ticket":6,"id":"p2"}||{"x":-40,"y":20}|',
+                '{"type":"ATTR","ticket":7,"id":"a3"}||{"parentId":"p2","key":"Pin Number","value":"2"}|',
+                '{"type":"ATTR","ticket":8,"id":"a4"}||{"parentId":"p2","key":"Pin Name","value":"BOOT0"}|',
+                '{"type":"PIN","ticket":9,"id":"p3"}||{"x":-40,"y":10}|',
+                '{"type":"ATTR","ticket":10,"id":"a5"}||{"parentId":"p3","key":"Pin Number","value":"3"}|',
+                '{"type":"ATTR","ticket":11,"id":"a6"}||{"parentId":"p3","key":"Pin Name","value":"OSC_IN/PD0"}|',
+                '{"type":"PIN","ticket":12,"id":"p4"}||{"x":-40,"y":0}|',
+                '{"type":"ATTR","ticket":13,"id":"a7"}||{"parentId":"p4","key":"Pin Number","value":"4"}|',
+                '{"type":"ATTR","ticket":14,"id":"a8"}||{"parentId":"p4","key":"Pin Name","value":"PA13/SWDIO"}|',
+                '{"type":"PIN","ticket":15,"id":"p5"}||{"x":40,"y":30}|',
+                '{"type":"ATTR","ticket":151,"id":"a9"}||{"parentId":"p5","key":"Pin Number","value":"5"}|',
+                '{"type":"ATTR","ticket":152,"id":"a10"}||{"parentId":"p5","key":"Pin Name","value":"PB2/BOOT1"}|',
+                '{"type":"PIN","ticket":16,"id":"p6"}||{"x":40,"y":20}|',
+                '{"type":"ATTR","ticket":161,"id":"a11"}||{"parentId":"p6","key":"Pin Number","value":"6"}|',
+                '{"type":"ATTR","ticket":162,"id":"a12"}||{"parentId":"p6","key":"Pin Name","value":"PA0"}|',
+                '{"type":"PIN","ticket":17,"id":"p7"}||{"x":40,"y":10}|',
+                '{"type":"ATTR","ticket":171,"id":"a13"}||{"parentId":"p7","key":"Pin Number","value":"7"}|',
+                '{"type":"ATTR","ticket":172,"id":"a14"}||{"parentId":"p7","key":"Pin Name","value":"PB6"}|',
+                '{"type":"PIN","ticket":18,"id":"p8"}||{"x":40,"y":0}|',
+                '{"type":"ATTR","ticket":181,"id":"a15"}||{"parentId":"p8","key":"Pin Number","value":"8"}|',
+                '{"type":"ATTR","ticket":182,"id":"a16"}||{"parentId":"p8","key":"Pin Name","value":"GND"}|',
+                '{"type":"DOCHEAD","ticket":20}||{"docType":"SYMBOL","uuid":"sym_2p"}|',
+                '{"type":"META","ticket":21,"id":"META"}||{"docType":2}|',
+                '{"type":"PIN","ticket":22,"id":"sp1"}||{"x":-20,"y":0}|',
+                '{"type":"ATTR","ticket":23,"id":"sa1"}||{"parentId":"sp1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":24,"id":"sa2"}||{"parentId":"sp1","key":"Pin Name","value":"1"}|',
+                '{"type":"PIN","ticket":25,"id":"sp2"}||{"x":20,"y":0}|',
+                '{"type":"ATTR","ticket":26,"id":"sa3"}||{"parentId":"sp2","key":"Pin Number","value":"2"}|',
+                '{"type":"ATTR","ticket":27,"id":"sa4"}||{"parentId":"sp2","key":"Pin Name","value":"2"}|',
+                '{"type":"DOCHEAD","ticket":30}||{"docType":"SCH_PAGE"}|',
+                '{"type":"META","ticket":31,"id":"META"}||{"title":"P1"}|',
+                '{"type":"COMPONENT","ticket":32,"id":"u1"}||{"x":200,"y":200}|',
+                '{"type":"ATTR","ticket":33,"id":"ua1"}||{"parentId":"u1","key":"Designator","value":"U1"}|',
+                '{"type":"ATTR","ticket":34,"id":"ua2"}||{"parentId":"u1","key":"Manufacturer Part","value":"STM32F103C8T6"}|',
+                '{"type":"ATTR","ticket":35,"id":"ua3"}||{"parentId":"u1","key":"CPU Core","value":"ARM Cortex-M3"}|',
+                '{"type":"ATTR","ticket":36,"id":"ua4"}||{"parentId":"u1","key":"Symbol","value":"sym_mcu"}|',
+                '{"type":"COMPONENT","ticket":40,"id":"led1"}||{"x":280,"y":220}|',
+                '{"type":"ATTR","ticket":41,"id":"la1"}||{"parentId":"led1","key":"Designator","value":"LED1"}|',
+                '{"type":"ATTR","ticket":42,"id":"la2"}||{"parentId":"led1","key":"Value","value":"RED_LED"}|',
+                '{"type":"ATTR","ticket":43,"id":"la3"}||{"parentId":"led1","key":"Symbol","value":"sym_2p"}|',
+                '{"type":"WIRE","ticket":50,"id":"w_nrst"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":51,"id":"l_nrst"}||{"startX":120,"startY":230,"endX":160,"endY":230,"lineGroup":"w_nrst"}|',
+                '{"type":"ATTR","ticket":52,"id":"wa_nrst"}||{"parentId":"w_nrst","key":"NET","value":"NRST"}|',
+                '{"type":"WIRE","ticket":53,"id":"w_boot0"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":54,"id":"l_boot0"}||{"startX":120,"startY":220,"endX":160,"endY":220,"lineGroup":"w_boot0"}|',
+                '{"type":"ATTR","ticket":55,"id":"wa_boot0"}||{"parentId":"w_boot0","key":"NET","value":"BOOT0"}|',
+                '{"type":"WIRE","ticket":56,"id":"w_osc"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":57,"id":"l_osc"}||{"startX":120,"startY":210,"endX":160,"endY":210,"lineGroup":"w_osc"}|',
+                '{"type":"ATTR","ticket":58,"id":"wa_osc"}||{"parentId":"w_osc","key":"NET","value":"OSC_IN"}|',
+                '{"type":"WIRE","ticket":59,"id":"w_swd"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":60,"id":"l_swd"}||{"startX":120,"startY":200,"endX":160,"endY":200,"lineGroup":"w_swd"}|',
+                '{"type":"ATTR","ticket":61,"id":"wa_swd"}||{"parentId":"w_swd","key":"NET","value":"SWDIO"}|',
+                '{"type":"WIRE","ticket":62,"id":"w_boot1"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":63,"id":"l_boot1"}||{"startX":240,"startY":230,"endX":260,"endY":230,"lineGroup":"w_boot1"}|',
+                '{"type":"ATTR","ticket":64,"id":"wa_boot1"}||{"parentId":"w_boot1","key":"NET","value":"BOOT1"}|',
+                '{"type":"WIRE","ticket":65,"id":"w_led"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":66,"id":"l_led"}||{"startX":240,"startY":220,"endX":260,"endY":220,"lineGroup":"w_led"}|',
+                '{"type":"ATTR","ticket":67,"id":"wa_led"}||{"parentId":"w_led","key":"NET","value":"LED_STAT"}|',
+                '{"type":"WIRE","ticket":68,"id":"w_scl"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":69,"id":"l_scl"}||{"startX":240,"startY":210,"endX":260,"endY":210,"lineGroup":"w_scl"}|',
+                '{"type":"ATTR","ticket":70,"id":"wa_scl"}||{"parentId":"w_scl","key":"NET","value":"I2C1_SCL"}|',
+            ]
+            (proj / "sch" / "Main" / "P1.esch2").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            res = generate_firmware_bundle(proj, tmp_path / "out")
+            self.assertTrue(res["ok"], res)
+            self.assertFalse(res["blocked"])
+            self.assertEqual(res["verification"]["signal_coverage"], 1.0)
+            self.assertTrue(res["syntax_check"]["ok"])
+
+            hdr_text = Path(res["files"]["header"]).read_text(encoding="utf-8")
+            for macro in ("PIN_NRST_NUM", "PIN_BOOT0_NUM", "PIN_OSC_IN_NUM", "PIN_SWDIO_NUM"):
+                self.assertIn(macro, hdr_text)
+            self.assertIn("禁止软件 GPIO 操作", hdr_text)
+
+            src_text = Path(res["files"]["source"]).read_text(encoding="utf-8")
+            for forbidden in ("PIN_NRST_NUM", "PIN_BOOT0_NUM", "PIN_OSC_IN_NUM", "PIN_SWDIO_NUM"):
+                self.assertNotIn(forbidden, src_text)
+            self.assertIn("PIN_LED_STAT_NUM", src_text)
+
+            # 新增 warning 诊断可翻译为中文且不阻断生成
+            codes = {it["code"] for it in res["analysis"]["diagnostics"]["issues"]}
+            self.assertIn("I2C_MISSING_PULLUP", codes)
+            self.assertIn("FLOATING_COMPONENT_TERMINAL", codes)
+            report_text = Path(res["files"]["report"]).read_text(encoding="utf-8")
+            self.assertIn("I2C_MISSING_PULLUP", report_text)
+            self.assertIn("FLOATING_COMPONENT_TERMINAL", report_text)
+
 
 if __name__ == "__main__":
     unittest.main()

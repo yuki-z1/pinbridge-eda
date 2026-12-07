@@ -31,7 +31,7 @@
      ```bash
      PYTHONPATH="<pinbridge仓库路径>/src" python3 -m pinbridge_eda analyze "<用户工程路径>" --compact --json
      ```
-   - **多工程总文件夹自动识别**：若用户直接给了包含多个测试工程的总文件夹（如桌面 `项目文件`），`analyze` 会返回 `MULTI_PROJECT_PARENT_DIR` 与 `discovered_projects` 列表，直接按列表依次处理或请用户指定其中一项即可。
+   - **多工程总文件夹处理规则**：若用户直接给了包含多个测试工程的总文件夹（如桌面 `项目文件`），`analyze` 会返回 `MULTI_PROJECT_PARENT_DIR`、`discovered_projects` 及可选改版对 `suggested_diff_pairs`：若用户已明确要求批量处理全部工程，则直接逐个分析（或对改版对调 `diff`）；若未指明范围，则列出清单请用户选定。
 4. **严格执行四步闭环、缺件先询后装与按需高级功能**：
    - 正常板在独立输出目录编写或升级带 `@pinbridge` 注解的 `board_pins.h` 与 ANSI C `bringup_test.c` 后，**必须**运行 `verify "<工程路径>" --header ... --source ... --json` 直到 `"ok": true` 且覆盖率 `100%`；
    - 故障板 / 孤立 `.eprj3`（缺 `sch/`）/ 无主控板严格按 `analyze` 结果如实告知，严禁编造固件；
@@ -42,7 +42,7 @@
 <summary>人类用户可直接复制这一段，连同你的工程路径一起发给任意 Agent：</summary>
 
 ```text
-请读取 https://github.com/yuki-z1/pinbridge-eda 并按首页「致 AI Agent / Harness」说明与 AGENTS.md 在我电脑零依赖部署 PinBridge-EDA（仅浅克隆并用 PYTHONPATH 黑盒运行，不要 pip install，也不要扫描 src/tests/benchmarks/docs/setup_tools）。部署完成后，请帮我分析本地路径 `<填入你的工程或总文件夹路径>`，把生成的固件或报告放到单独的输出目录，不要改动我的原始工程文件。
+请读取 https://github.com/yuki-z1/pinbridge-eda 并按首页「致 AI Agent / Harness」说明，先只读 `AGENTS.md` 与 `skills/pinbridge-eda/SKILL.md`，不要递归列仓库目录，直接在我电脑零依赖部署 PinBridge-EDA（仅浅克隆并用 PYTHONPATH 黑盒运行，不要 pip install，也不要扫描 src/tests/benchmarks/docs/setup_tools）。部署完成后，请帮我分析本地路径 `<填入你的工程或总文件夹路径>`，把生成的固件或报告放到单独的输出目录，不要改动我的原始工程文件。
 ```
 
 </details>

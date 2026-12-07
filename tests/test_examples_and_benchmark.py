@@ -34,9 +34,12 @@ class TestExamplesAndBenchmark(unittest.TestCase):
             tmp_path = Path(tmp)
             res01 = generate_firmware_bundle(ex01, tmp_path / "ex01")
             self.assertTrue(res01["ok"], res01)
+            self.assertFalse(res01["blocked"])
             self.assertEqual(res01["analysis"]["component_count"], 9)
             self.assertEqual(len(res01["analysis"]["parse_warnings"]), 0)
-            self.assertEqual(res01["analysis"]["diagnostics"]["issue_count"], 0)
+            issues01 = res01["analysis"]["diagnostics"]["issues"]
+            self.assertEqual([it for it in issues01 if it["severity"] == "error"], [])
+            self.assertTrue(any(it["code"] == "I2C_MISSING_PULLUP" and it["severity"] == "warning" for it in issues01))
             self.assertEqual(res01["verification"]["signal_coverage"], 1.0)
             self.assertTrue(res01["syntax_check"]["ok"])
             report01 = (tmp_path / "ex01" / "report.md").read_text(encoding="utf-8")

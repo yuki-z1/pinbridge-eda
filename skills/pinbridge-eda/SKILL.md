@@ -39,7 +39,9 @@ description: >-
 - **MUST** 先执行 `analyze <project_dir> --compact --json`，从返回的 `mcu.pins[]`、`peers[]`、`polarity_summary`（对端接线与电源极性摘要）和 `drive_hints` 拿全真实硬件真相（有效电平、外部上下拉情况、I2C 上拉电源轨电压、外设型号与通信总线）。
 - **MUST** 由你（AI 宿主）基于上述真实信息**亲手编写或实质性升级** `board_pins.h` 与 `bringup_test.c`：
   - `board_pins.h`：包含真实引脚号、网络名、外设有效电平/上下拉/开漏配置注释，以及具体外设参数/寄存器/I2C 地址等板级常量；
-  - `bringup_test.c`：包含分阶段通电自检逻辑（如按键防粘连、安全驱动 LED/点阵、传感器 ID 读取、Flash JEDEC ID 核验等）与可移植 HAL 弱桩/宏隔离。
+  - `bringup_test.c`：包含分阶段通电自检逻辑（如按键防粘连、安全驱动 LED/点阵、传感器 ID 读取、Flash JEDEC ID 核验等）与可移植 HAL 弱桩/宏隔离；
+  - **专用硬件脚禁操作硬约束**：凡 `analyze` 返回 `software_gpio: false` 的专用硬件脚（明确无 GPIO 能力的 `NRST`/`RESET`、`BOOT0`、电源/地，以及实际连接了晶振/下载排针的复用脚，具体以 `analyze` 结合实际外设与网络名判定的 `software_gpio` 为准），**仅在 `board_pins.h` 中做引脚锚点与注释声明，严禁在 `bringup_test.c` 中调用任何 GPIO 读写或配置函数**（`hal_gpio_config`/`hal_gpio_read`/`hal_gpio_write` 等）；`PB2/BOOT1` 及实际作为普通 GPIO 使用的复用脚保持 `software_gpio: true`，正常对待；
+  - **外部传感器回包校验与桩值真实性**：外部传感器读取测试（如 I2C 状态字 / WHO_AM_I / SPI Flash JEDEC ID）应主动判别全 `0x00` 或全 `0xFF` 等异常回包并判错，同时在默认 HAL 弱桩函数中返回有效的模拟器件 ID/状态值，兼顾零依赖编译通过与上电逻辑真实性。
 
 ### 铁律 2 · 严禁跳过双安检
 - 只要你产出、修改或覆盖了任何 `.h` / `.c` 文件，**MUST** 调用 `verify --json` 执行双安检（零幻觉网表核验 + 本机 C 编译器 `gcc`/`clang`/`sdcc` 语法编译检查）：
@@ -59,7 +61,9 @@ description: >-
 ### 铁律 4 · 缺完整工程主动索要 & 故障板严禁硬写
 - **完整工程文件夹要求**：离线解析 `.eprj3` **MUST** 提供**完整的工程文件夹**（同时包含 `.eprj3` 索引文件以及配套的 `sch/*/*.esch2` 原理图/器件文件），**绝对不能只给单个孤立的 `.eprj3` 索引文件**。
 - **遇到残缺工程立即停手**：当用户只提供了单个 `.eprj3` 文件，或 `analyze` 返回 `is_orphan_index=true`、`has_schematics=false`、`status="incomplete"`、`total_components=0` 时，**MUST NOT** 猜测引脚或强行写代码；**MUST** 停下来用通俗大白话告诉用户缺少配套原理图与器件数据，并主动请求用户提供**完整工程文件夹路径与访问权限**后再继续。
-- **遇到多工程父目录主动列清单**：当 `analyze` 返回错误码 `MULTI_PROJECT_PARENT_DIR` 时，**MUST** 直接把 `discovered_projects` 列表展示给用户，请用户明确指定要分析哪一个子工程目录。
+- **遇到多工程父目录处理规则（统一口径）**：当 `analyze` 返回错误码 `MULTI_PROJECT_PARENT_DIR` 时：
+  - 若用户已在提示中**明确要求批量检查/处理全部工程**，则直接按 `discovered_projects` 逐个执行分析（若同时返回 `suggested_diff_pairs` 可顺便或直接调用 `diff` 做改版对比）；
+  - 若用户只丢了一个包含多个工程的父目录且**未指明处理范围**，则直接列出 `discovered_projects`（及可选 `suggested_diff_pairs`）请用户选定目标子工程。
 - **故障板严禁硬写固件**：当 `analyze` 存在 `parse_warnings`（日志文件损坏）或 `severity == "error"` 电气假连接/重复位号（例如 `NET_CASE_MISMATCH`、`DUPLICATE_DESIGNATOR`），或 `generate` 触发安全门禁拦截（exit code 1）时，**MUST NOT** 强行编造固件头文件或 C 代码，**MUST** 仅输出清晰的大白话中文故障定位与修复指引（可运行 `generate` 生成仅含体检报告的 `report.md`）。
 
 ---
@@ -127,7 +131,7 @@ description: >-
 | 硬件改版 Diff | `diff "<v1>" "<v2>" --out "<out>" --json` | 过滤坐标噪音，输出语义 Diff 与 `board_pins.patch` |
 | 画布交叉高亮 | `highlight --components U1,U5 --nets IMU_CS` | 在嘉立创EDA中缩放高亮定位器件或网络 |
 | 启动本地网页工作台 | `web --host 127.0.0.1 --port 8765` | 零第三方依赖可视化界面 |
-| 探测本机 CLI 环境 | `probe --json` | 检查 `lceda-pro` CLI 与编辑器连通状态 |
+| 探测本机环境 | `probe --json` | 一次探测 `lceda-pro` CLI、编辑器连通与 `c_compiler` 状态 |
 
 ---
 

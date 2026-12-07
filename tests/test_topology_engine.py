@@ -435,6 +435,248 @@ class TestTopologyEngine(unittest.TestCase):
         self.assertIn("SHT30-DIS", ex01_pins["PB6"]["polarity_summary"])
         self.assertIn("VCC_3V3", ex01_pins["PB6"]["polarity_summary"])
 
+    def test_software_gpio_classification_and_electrical_warning_promotion(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "hw_warn_board"
+            (root / "sch" / "Main").mkdir(parents=True, exist_ok=True)
+            (root / "HwWarn.eprj3").write_text(json.dumps({"name": "HwWarn"}), encoding="utf-8")
+
+            lines = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_mcu"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"docType":2}|',
+            ]
+            pin_defs = [
+                ("1", "NRST", -40, 60),
+                ("2", "BOOT0", -40, 50),
+                ("3", "PB2/BOOT1", -40, 40),
+                ("4", "OSC_IN/PD0", -40, 30),
+                ("5", "OSC_OUT/PD1", -40, 20),
+                ("6", "XI", -40, 10),
+                ("7", "XO", -40, 0),
+                ("8", "PA13/SWDIO", 40, 60),
+                ("9", "PA14/SWCLK", 40, 50),
+                ("10", "PA0", 40, 40),
+                ("11", "PB6", 40, 30),
+                ("12", "PB7", 40, 20),
+                ("13", "VCC", 40, 10),
+                ("14", "GND", 40, 0),
+            ]
+            for idx, (pnum, pname, px, py) in enumerate(pin_defs, start=1):
+                lines.append(f'{{"type":"PIN","ticket":{10 + idx * 3},"id":"mp{idx}"}}||{{"x":{px},"y":{py}}}|')
+                lines.append(f'{{"type":"ATTR","ticket":{11 + idx * 3},"id":"ma{idx}_1"}}||{{"parentId":"mp{idx}","key":"Pin Number","value":"{pnum}"}}|')
+                lines.append(f'{{"type":"ATTR","ticket":{12 + idx * 3},"id":"ma{idx}_2"}}||{{"parentId":"mp{idx}","key":"Pin Name","value":"{pname}"}}|')
+
+            lines.extend([
+                '{"type":"DOCHEAD","ticket":100}||{"docType":"SYMBOL","uuid":"sym_2p"}|',
+                '{"type":"META","ticket":101,"id":"META"}||{"docType":2}|',
+                '{"type":"PIN","ticket":102,"id":"sp1"}||{"x":-20,"y":0}|',
+                '{"type":"ATTR","ticket":103,"id":"sa1"}||{"parentId":"sp1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":104,"id":"sa2"}||{"parentId":"sp1","key":"Pin Name","value":"1"}|',
+                '{"type":"PIN","ticket":105,"id":"sp2"}||{"x":20,"y":0}|',
+                '{"type":"ATTR","ticket":106,"id":"sa3"}||{"parentId":"sp2","key":"Pin Number","value":"2"}|',
+                '{"type":"ATTR","ticket":107,"id":"sa4"}||{"parentId":"sp2","key":"Pin Name","value":"2"}|',
+                # 4 脚轻触开关符号
+                '{"type":"DOCHEAD","ticket":110}||{"docType":"SYMBOL","uuid":"sym_sw4"}|',
+                '{"type":"META","ticket":111,"id":"META"}||{"docType":2}|',
+                '{"type":"PIN","ticket":112,"id":"qp1"}||{"x":-20,"y":10}|',
+                '{"type":"ATTR","ticket":113,"id":"qa1"}||{"parentId":"qp1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":114,"id":"qa2"}||{"parentId":"qp1","key":"Pin Name","value":"1"}|',
+                '{"type":"PIN","ticket":115,"id":"qp2"}||{"x":-20,"y":-10}|',
+                '{"type":"ATTR","ticket":116,"id":"qa3"}||{"parentId":"qp2","key":"Pin Number","value":"2"}|',
+                '{"type":"ATTR","ticket":117,"id":"qa4"}||{"parentId":"qp2","key":"Pin Name","value":"2"}|',
+                '{"type":"PIN","ticket":118,"id":"qp3"}||{"x":20,"y":10}|',
+                '{"type":"ATTR","ticket":119,"id":"qa5"}||{"parentId":"qp3","key":"Pin Number","value":"3"}|',
+                '{"type":"ATTR","ticket":120,"id":"qa6"}||{"parentId":"qp3","key":"Pin Name","value":"3"}|',
+                '{"type":"PIN","ticket":121,"id":"qp4"}||{"x":20,"y":-10}|',
+                '{"type":"ATTR","ticket":122,"id":"qa7"}||{"parentId":"qp4","key":"Pin Number","value":"4"}|',
+                '{"type":"ATTR","ticket":123,"id":"qa8"}||{"parentId":"qp4","key":"Pin Name","value":"4"}|',
+                # 主原理图
+                '{"type":"DOCHEAD","ticket":200}||{"docType":"SCH_PAGE"}|',
+                '{"type":"META","ticket":201,"id":"META"}||{"title":"P1"}|',
+                '{"type":"COMPONENT","ticket":202,"id":"c_u1"}||{"x":200,"y":200}|',
+                '{"type":"ATTR","ticket":203,"id":"u1a"}||{"parentId":"c_u1","key":"Designator","value":"U1"}|',
+                '{"type":"ATTR","ticket":204,"id":"u1b"}||{"parentId":"c_u1","key":"Manufacturer Part","value":"STM32F103C8T6"}|',
+                '{"type":"ATTR","ticket":205,"id":"u1c"}||{"parentId":"c_u1","key":"CPU Core","value":"ARM Cortex-M3"}|',
+                '{"type":"ATTR","ticket":206,"id":"u1d"}||{"parentId":"c_u1","key":"Symbol","value":"sym_mcu"}|',
+            ])
+
+            # MCU 全部引脚接入对应网络，测试所有专用脚与普通脚
+            wire_nets = [
+                ("NRST", 160, 260, 120, 260),
+                ("BOOT0", 160, 250, 120, 250),
+                ("BOOT1", 160, 240, 120, 240),
+                ("OSC_IN", 160, 230, 120, 230),
+                ("OSC_OUT", 160, 220, 120, 220),
+                ("XTAL_XI", 160, 210, 120, 210),
+                ("XTAL_XO", 160, 200, 120, 200),
+                ("SWDIO", 240, 260, 280, 260),
+                ("SWCLK", 240, 250, 280, 250),
+                ("LED_RUN", 240, 240, 280, 240),
+                ("I2C1_SCL", 240, 230, 280, 230),
+                ("I2C1_SDA", 240, 220, 280, 220),
+                ("VCC_3V3", 240, 210, 280, 210),
+                ("GND", 240, 200, 280, 200),
+            ]
+            for idx, (net, x1, y1, x2, y2) in enumerate(wire_nets, start=1):
+                lines.append(f'{{"type":"WIRE","ticket":{300 + idx * 3},"id":"w_{idx}"}}||{{"zIndex":1}}|')
+                lines.append(f'{{"type":"LINE","ticket":{301 + idx * 3},"id":"l_{idx}"}}||{{"startX":{x1},"startY":{y1},"endX":{x2},"endY":{y2},"lineGroup":"w_{idx}"}}|')
+                lines.append(f'{{"type":"ATTR","ticket":{302 + idx * 3},"id":"wa_{idx}"}}||{{"parentId":"w_{idx}","key":"NET","value":"{net}"}}|')
+
+            # 外设：
+            # 1) LED1 一端接 LED_RUN (280,240)，另一端 (320,240) 悬空
+            # 2) R_HALF 一端接 BOOT1 (120,240)，另一端 (80,240) 悬空
+            # 3) SW_OK (4 脚轻触开关) 接了 LED_RUN(或 KEY_OK) 与 GND（2 个独立网络，不应误报）
+            lines.extend([
+                '{"type":"COMPONENT","ticket":400,"id":"c_led1"}||{"x":300,"y":240}|',
+                '{"type":"ATTR","ticket":401,"id":"cl1"}||{"parentId":"c_led1","key":"Designator","value":"LED1"}|',
+                '{"type":"ATTR","ticket":402,"id":"cl2"}||{"parentId":"c_led1","key":"Value","value":"RED_LED"}|',
+                '{"type":"ATTR","ticket":403,"id":"cl3"}||{"parentId":"c_led1","key":"Symbol","value":"sym_2p"}|',
+                '{"type":"COMPONENT","ticket":410,"id":"c_rh"}||{"x":100,"y":240}|',
+                '{"type":"ATTR","ticket":411,"id":"cr1"}||{"parentId":"c_rh","key":"Designator","value":"R1"}|',
+                '{"type":"ATTR","ticket":412,"id":"cr2"}||{"parentId":"c_rh","key":"Value","value":"10k"}|',
+                '{"type":"ATTR","ticket":413,"id":"cr3"}||{"parentId":"c_rh","key":"Symbol","value":"sym_2p"}|',
+                '{"type":"COMPONENT","ticket":420,"id":"c_sw4"}||{"x":300,"y":150}|',
+                '{"type":"ATTR","ticket":421,"id":"csw1"}||{"parentId":"c_sw4","key":"Designator","value":"SW1"}|',
+                '{"type":"ATTR","ticket":422,"id":"csw2"}||{"parentId":"c_sw4","key":"Value","value":"KEY_OK"}|',
+                '{"type":"ATTR","ticket":423,"id":"csw3"}||{"parentId":"c_sw4","key":"Symbol","value":"sym_sw4"}|',
+                '{"type":"WIRE","ticket":430,"id":"w_sw_a"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":431,"id":"l_sw_a"}||{"startX":280,"startY":160,"endX":260,"endY":160,"lineGroup":"w_sw_a"}|',
+                '{"type":"ATTR","ticket":432,"id":"wa_sw_a"}||{"parentId":"w_sw_a","key":"NET","value":"LED_RUN"}|',
+                '{"type":"WIRE","ticket":433,"id":"w_sw_b"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":434,"id":"l_sw_b"}||{"startX":320,"startY":160,"endX":340,"endY":160,"lineGroup":"w_sw_b"}|',
+                '{"type":"ATTR","ticket":435,"id":"wa_sw_b"}||{"parentId":"w_sw_b","key":"NET","value":"GND"}|',
+            ])
+            (root / "sch" / "Main" / "P1.esch2").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            res = analyze_project(root, include_layout_preview=False)
+            pins = {p["pin_name"]: p for p in res["mcu"]["pins"]}
+            for non_gpio in ("NRST", "BOOT0", "OSC_IN/PD0", "OSC_OUT/PD1", "XI", "XO", "PA13/SWDIO", "PA14/SWCLK", "VCC", "GND"):
+                self.assertFalse(pins[non_gpio]["software_gpio"], f"{non_gpio} should not be software_gpio")
+            self.assertTrue(pins["PB2/BOOT1"]["software_gpio"])
+            self.assertTrue(pins["PA0"]["software_gpio"])
+            self.assertTrue(pins["PB6"]["software_gpio"])
+
+            issues = res["diagnostics"]["issues"]
+            self.assertEqual([i for i in issues if i["severity"] == "error"], [])
+            by_code = [i for i in issues if i["code"] == "I2C_MISSING_PULLUP"]
+            self.assertEqual(len(by_code), 2)
+            self.assertTrue(all(i["severity"] == "warning" for i in by_code))
+
+            floating = [i for i in issues if i["code"] == "FLOATING_COMPONENT_TERMINAL"]
+            floating_des = {i["targets"][0] for i in floating}
+            self.assertEqual(floating_des, {"LED1", "R1"})
+            self.assertNotIn("SW1", floating_des)
+            self.assertTrue(all(i["severity"] == "warning" for i in floating))
+
+    def test_multiplexed_osc_swd_context_aware_and_reserved_pads_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "context_mux_board"
+            (root / "sch" / "Main").mkdir(parents=True, exist_ok=True)
+            (root / "ContextMux.eprj3").write_text(json.dumps({"name": "ContextMux"}), encoding="utf-8")
+
+            lines = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_mcu"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"docType":2}|',
+            ]
+            pin_defs = [
+                ("1", "NRST", -40, 40),
+                ("2", "BOOT0", -40, 30),
+                ("3", "PB2/BOOT1", -40, 20),
+                ("4", "OSC_IN/PD0", -40, 10),
+                ("5", "PA13/SWDIO", 40, 40),
+                ("6", "PA0", 40, 30),
+                ("7", "PA1", 40, 20),
+                ("8", "GND", 40, 10),
+            ]
+            for idx, (pnum, pname, px, py) in enumerate(pin_defs, start=1):
+                lines.append(f'{{"type":"PIN","ticket":{10 + idx * 3},"id":"mp{idx}"}}||{{"x":{px},"y":{py}}}|')
+                lines.append(f'{{"type":"ATTR","ticket":{11 + idx * 3},"id":"ma{idx}_1"}}||{{"parentId":"mp{idx}","key":"Pin Number","value":"{pnum}"}}|')
+                lines.append(f'{{"type":"ATTR","ticket":{12 + idx * 3},"id":"ma{idx}_2"}}||{{"parentId":"mp{idx}","key":"Pin Name","value":"{pname}"}}|')
+
+            lines.extend([
+                '{"type":"DOCHEAD","ticket":60}||{"docType":"SYMBOL","uuid":"sym_2p"}|',
+                '{"type":"META","ticket":61,"id":"META"}||{"docType":2}|',
+                '{"type":"PIN","ticket":62,"id":"sp1"}||{"x":-20,"y":0}|',
+                '{"type":"ATTR","ticket":63,"id":"sa1"}||{"parentId":"sp1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":64,"id":"sa2"}||{"parentId":"sp1","key":"Pin Name","value":"1"}|',
+                '{"type":"PIN","ticket":65,"id":"sp2"}||{"x":20,"y":0}|',
+                '{"type":"ATTR","ticket":66,"id":"sa3"}||{"parentId":"sp2","key":"Pin Number","value":"2"}|',
+                '{"type":"ATTR","ticket":67,"id":"sa4"}||{"parentId":"sp2","key":"Pin Name","value":"2"}|',
+                '{"type":"DOCHEAD","ticket":80}||{"docType":"SCH_PAGE"}|',
+                '{"type":"META","ticket":81,"id":"META"}||{"title":"P1"}|',
+                '{"type":"COMPONENT","ticket":82,"id":"c_u1"}||{"x":200,"y":200}|',
+                '{"type":"ATTR","ticket":83,"id":"u1a"}||{"parentId":"c_u1","key":"Designator","value":"U1"}|',
+                '{"type":"ATTR","ticket":84,"id":"u1b"}||{"parentId":"c_u1","key":"Manufacturer Part","value":"STM32F103C8T6"}|',
+                '{"type":"ATTR","ticket":85,"id":"u1c"}||{"parentId":"c_u1","key":"CPU Core","value":"ARM Cortex-M3"}|',
+                '{"type":"ATTR","ticket":86,"id":"u1d"}||{"parentId":"c_u1","key":"Symbol","value":"sym_mcu"}|',
+                # OSC_IN/PD0 (160, 210) -> LED_CTRL -> LED1(100, 210) -> GND(80, 210) 仅当作普通 LED GPIO 使用
+                '{"type":"COMPONENT","ticket":90,"id":"c_led1"}||{"x":100,"y":210}|',
+                '{"type":"ATTR","ticket":91,"id":"l1a"}||{"parentId":"c_led1","key":"Designator","value":"LED1"}|',
+                '{"type":"ATTR","ticket":92,"id":"l1b"}||{"parentId":"c_led1","key":"Value","value":"GREEN_LED"}|',
+                '{"type":"ATTR","ticket":93,"id":"l1c"}||{"parentId":"c_led1","key":"Symbol","value":"sym_2p"}|',
+                '{"type":"COMPONENT","ticket":94,"id":"c_gnd_led"}||{"x":80,"y":210}|',
+                '{"type":"ATTR","ticket":95,"id":"gl1a"}||{"parentId":"c_gnd_led","key":"Global Net Name","value":"GND"}|',
+                '{"type":"WIRE","ticket":96,"id":"w_pd0"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":97,"id":"l_pd0"}||{"startX":120,"startY":210,"endX":160,"endY":210,"lineGroup":"w_pd0"}|',
+                '{"type":"ATTR","ticket":98,"id":"wa_pd0"}||{"parentId":"w_pd0","key":"NET","value":"LED_CTRL"}|',
+                # PA13/SWDIO (240, 240) -> KEY_MODE -> SW1(300, 240) -> GND(320, 240) 仅当作普通按键 GPIO 使用
+                '{"type":"COMPONENT","ticket":100,"id":"c_sw1"}||{"x":300,"y":240}|',
+                '{"type":"ATTR","ticket":101,"id":"sw1a"}||{"parentId":"c_sw1","key":"Designator","value":"SW1"}|',
+                '{"type":"ATTR","ticket":102,"id":"sw1b"}||{"parentId":"c_sw1","key":"Value","value":"KEY_TACT"}|',
+                '{"type":"ATTR","ticket":103,"id":"sw1c"}||{"parentId":"c_sw1","key":"Symbol","value":"sym_2p"}|',
+                '{"type":"COMPONENT","ticket":104,"id":"c_gnd_sw"}||{"x":320,"y":240}|',
+                '{"type":"ATTR","ticket":105,"id":"gs1a"}||{"parentId":"c_gnd_sw","key":"Global Net Name","value":"GND"}|',
+                '{"type":"WIRE","ticket":106,"id":"w_swd_gpio"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":107,"id":"l_swd_gpio"}||{"startX":240,"startY":240,"endX":280,"endY":240,"lineGroup":"w_swd_gpio"}|',
+                '{"type":"ATTR","ticket":108,"id":"wa_swd_gpio"}||{"parentId":"w_swd_gpio","key":"NET","value":"KEY_MODE"}|',
+                # PA0 (240, 230) -> SIG_RESERVED -> 挂着三个预留/测试点器件（TP1、R_DNP、R_NC）另一端均悬空，应自动忽略
+                '{"type":"WIRE","ticket":110,"id":"w_pa0"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":111,"id":"l_pa0"}||{"startX":240,"startY":230,"endX":260,"endY":230,"lineGroup":"w_pa0"}|',
+                '{"type":"ATTR","ticket":112,"id":"wa_pa0"}||{"parentId":"w_pa0","key":"NET","value":"SIG_RESERVED"}|',
+                '{"type":"COMPONENT","ticket":113,"id":"c_tp1"}||{"x":280,"y":230}|',
+                '{"type":"ATTR","ticket":114,"id":"tp1a"}||{"parentId":"c_tp1","key":"Designator","value":"TP1"}|',
+                '{"type":"ATTR","ticket":115,"id":"tp1b"}||{"parentId":"c_tp1","key":"Value","value":"TESTPOINT"}|',
+                '{"type":"ATTR","ticket":116,"id":"tp1c"}||{"parentId":"c_tp1","key":"Symbol","value":"sym_2p"}|',
+                '{"type":"COMPONENT","ticket":120,"id":"c_rdnp"}||{"x":280,"y":180}|',
+                '{"type":"ATTR","ticket":121,"id":"rd1"}||{"parentId":"c_rdnp","key":"Designator","value":"R_DNP"}|',
+                '{"type":"ATTR","ticket":122,"id":"rd2"}||{"parentId":"c_rdnp","key":"Value","value":"0R DNP"}|',
+                '{"type":"ATTR","ticket":123,"id":"rd3"}||{"parentId":"c_rdnp","key":"Symbol","value":"sym_2p"}|',
+                '{"type":"WIRE","ticket":124,"id":"w_rdnp"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":125,"id":"l_rdnp"}||{"startX":250,"startY":180,"endX":260,"endY":180,"lineGroup":"w_rdnp"}|',
+                '{"type":"ATTR","ticket":126,"id":"wa_rdnp"}||{"parentId":"w_rdnp","key":"NET","value":"SIG_RESERVED"}|',
+                '{"type":"COMPONENT","ticket":130,"id":"c_rnc"}||{"x":280,"y":160}|',
+                '{"type":"ATTR","ticket":131,"id":"rn1"}||{"parentId":"c_rnc","key":"Designator","value":"R_OPT"}|',
+                '{"type":"ATTR","ticket":132,"id":"rn2"}||{"parentId":"c_rnc","key":"Value","value":"NC"}|',
+                '{"type":"ATTR","ticket":133,"id":"rn3"}||{"parentId":"c_rnc","key":"Symbol","value":"sym_2p"}|',
+                '{"type":"WIRE","ticket":134,"id":"w_rnc"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":135,"id":"l_rnc"}||{"startX":250,"startY":160,"endX":260,"endY":160,"lineGroup":"w_rnc"}|',
+                '{"type":"ATTR","ticket":136,"id":"wa_rnc"}||{"parentId":"w_rnc","key":"NET","value":"SIG_RESERVED"}|',
+                # 与主控无关的游离单端电阻 R_UNRELATED，不应触发主控外设悬空误报
+                '{"type":"COMPONENT","ticket":140,"id":"c_unrel"}||{"x":500,"y":500}|',
+                '{"type":"ATTR","ticket":141,"id":"ru1"}||{"parentId":"c_unrel","key":"Designator","value":"R_UNRELATED"}|',
+                '{"type":"ATTR","ticket":142,"id":"ru2"}||{"parentId":"c_unrel","key":"Value","value":"10k"}|',
+                '{"type":"ATTR","ticket":143,"id":"ru3"}||{"parentId":"c_unrel","key":"Symbol","value":"sym_2p"}|',
+                '{"type":"WIRE","ticket":144,"id":"w_unrel"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":145,"id":"l_unrel"}||{"startX":460,"startY":500,"endX":480,"endY":500,"lineGroup":"w_unrel"}|',
+                '{"type":"ATTR","ticket":146,"id":"wa_unrel"}||{"parentId":"w_unrel","key":"NET","value":"AUX_NET"}|',
+            ])
+            (root / "sch" / "Main" / "P1.esch2").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            res = analyze_project(root, include_layout_preview=False)
+            pins = {p["pin_name"]: p for p in res["mcu"]["pins"]}
+            # 具备 GPIO 复用名的 OSC_IN/PD0 与 PA13/SWDIO 在普通外设接线时保持 software_gpio=True
+            self.assertTrue(pins["OSC_IN/PD0"]["software_gpio"])
+            self.assertEqual(pins["OSC_IN/PD0"]["role"], "LED")
+            self.assertTrue(pins["PA13/SWDIO"]["software_gpio"])
+            self.assertEqual(pins["PA13/SWDIO"]["role"], "BUTTON")
+            self.assertTrue(pins["PB2/BOOT1"]["software_gpio"])
+            self.assertFalse(pins["NRST"]["software_gpio"])
+            self.assertFalse(pins["BOOT0"]["software_gpio"])
+            self.assertFalse(pins["GND"]["software_gpio"])
+
+            floating = [i for i in res["diagnostics"]["issues"] if i["code"] == "FLOATING_COMPONENT_TERMINAL"]
+            self.assertEqual(floating, [])
+
 
 if __name__ == "__main__":
     unittest.main()

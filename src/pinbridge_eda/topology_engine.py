@@ -424,18 +424,162 @@ def _has_signal_token(text: str, keywords: tuple[str, ...]) -> bool:
     return any(re.search(rf"(?<![A-Z]){re.escape(kw)}(?![A-Z])", text) for kw in keywords)
 
 
-def _classify_signal_role(pin_name: str, net_name: str | None, peer_designators: list[str]) -> str:
+def _has_hw_token(text: str, keywords: tuple[str, ...]) -> bool:
+    """按英文/数字边界匹配硬件引脚功能关键字。"""
+    upper = str(text or "").upper()
+    return any(re.search(rf"(?<![A-Z0-9]){re.escape(kw)}(?![A-Z0-9])", upper) for kw in keywords)
+
+
+_GPIO_ALIAS_RE = re.compile(r"^(?:P[A-K]\d{1,2}|GPIO\d{1,2}|IO\d{1,2})$", re.IGNORECASE)
+_DEBUG_HW_TOKENS = (
+    "SWDIO",
+    "SWCLK",
+    "SWO",
+    "JTAG",
+    "JTMS",
+    "JTCK",
+    "JTDI",
+    "JTDO",
+    "NJTRST",
+    "TMS",
+    "TCK",
+    "TDI",
+    "TDO",
+    "TRST",
+)
+_CLOCK_HW_TOKENS = (
+    "OSC_IN",
+    "OSC_OUT",
+    "OSCIN",
+    "OSCOUT",
+    "OSC32_IN",
+    "OSC32_OUT",
+    "OSC32IN",
+    "OSC32OUT",
+    "XTAL",
+    "XTAL1",
+    "XTAL2",
+    "XI",
+    "XO",
+    "XIN",
+    "XOUT",
+    "HSE_IN",
+    "HSE_OUT",
+    "LSE_IN",
+    "LSE_OUT",
+)
+_RESET_BOOT0_TOKENS = ("NRST", "RESET", "NRESET", "RST", "MCLR", "BOOT0")
+_PERIPH_NET_TOKENS = ("LED", "KEY", "BTN", "BUTTON", "PWM", "I2C", "SPI", "UART", "SCL", "SDA", "MOSI", "MISO", "TX", "RX", "GPIO")
+_RESERVED_COMP_TOKENS = ("NC", "DNC", "DNP", "DNI", "NM", "NF", "NOPOP", "NO_POP", "UNPOP", "RESERVED", "TESTPOINT")
+
+
+def _has_gpio_alias(pin_name: str) -> bool:
+    segments = [seg.strip() for seg in re.split(r"[/\\,\s]+", str(pin_name or "")) if seg.strip()]
+    return any(_GPIO_ALIAS_RE.match(seg) for seg in segments)
+
+
+def _is_crystal_peer(peer: dict[str, Any]) -> bool:
+    des = str(peer.get("designator") or "").strip().upper()
+    name = str(peer.get("name") or "").strip().upper()
+    pname = str(peer.get("pin_name") or "").strip().upper()
+    if des.startswith(("Y", "X", "XTAL")):
+        return True
+    if any(k in name for k in ("MHZ", "KHZ", "XTAL", "CRYSTAL", "OSC")):
+        return True
+    return _has_hw_token(pname, ("OSC", "OSC1", "OSC2", "XTAL", "XI", "XO", "XIN", "XOUT"))
+
+
+def _is_debug_header_peer(peer: dict[str, Any]) -> bool:
+    des = str(peer.get("designator") or "").strip().upper()
+    name = str(peer.get("name") or "").strip().upper()
+    pname = str(peer.get("pin_name") or "").strip().upper()
+    if any(k in name for k in ("LED", "KEY", "BUTTON", "SENSOR", "IMU", "OLED", "LCD")):
+        return False
+    return (
+        des.startswith(("J", "P", "CN", "HDR", "CON", "SWD", "DBG"))
+        or any(k in name for k in ("SWD", "JTAG", "DEBUG", "STLINK", "DAP", "HEADER", "HDR", "CONN", "PZ2.54", "PINHEADER"))
+        or _has_hw_token(pname, ("SWDIO", "SWCLK", "SWD", "JTAG", "TMS", "TCK", "TDI", "TDO"))
+    )
+
+
+def _is_software_gpio(
+    pin_name: str,
+    net_name: str | None,
+    role: str,
+    peers: list[dict[str, Any]] | None = None,
+) -> bool:
+    """结合复用能力与实际连接外设/网络判断引脚是否允许软件 GPIO 操作。"""
+    if role == "POWER":
+        return False
+
+    peers_list = peers or []
+    segments = [seg.strip() for seg in re.split(r"[/\\,\s]+", str(pin_name or "")) if seg.strip()]
+    has_alias = any(_GPIO_ALIAS_RE.match(seg) for seg in segments)
+    pin_str = str(pin_name or "")
+    net_str = str(net_name or "")
+
+    # 1. 无普通 GPIO 复用名的纯专用脚（NRST/BOOT0/电源/地/无复用晶振或调试脚）直接置 False
+    if not has_alias:
+        if any(_is_ground_net(seg) or _is_power_rail_net(seg) for seg in segments):
+            return False
+        if _has_hw_token(pin_str, _RESET_BOOT0_TOKENS + _CLOCK_HW_TOKENS + _DEBUG_HW_TOKENS):
+            return False
+        if role in {"RESET_BOOT", "CLOCK", "SWD"}:
+            return False
+
+    if _has_hw_token(net_str, ("NRST", "BOOT0")):
+        return False
+
+    # 2. 具备 GPIO 复用能力的晶振脚/下载口：结合实际网络名或对端器件判断是否按专用硬件连接
+    has_clock_alias = _has_hw_token(pin_str, _CLOCK_HW_TOKENS)
+    has_debug_alias = _has_hw_token(pin_str, _DEBUG_HW_TOKENS)
+
+    if has_clock_alias:
+        is_osc_net = _has_hw_token(net_str, _CLOCK_HW_TOKENS + ("OSC", "HSE", "LSE", "XTAL", "CLK"))
+        if is_osc_net or any(_is_crystal_peer(p) for p in peers_list):
+            return False
+        if not has_debug_alias:
+            return True
+
+    if has_debug_alias:
+        is_dbg_net = _has_hw_token(net_str, _DEBUG_HW_TOKENS + ("SWD", "DBG", "DEBUG"))
+        is_periph_net = _has_hw_token(net_str, _PERIPH_NET_TOKENS)
+        if is_dbg_net or (any(_is_debug_header_peer(p) for p in peers_list) and not is_periph_net):
+            return False
+        return True
+
+    if _has_hw_token(net_str, _DEBUG_HW_TOKENS + ("SWD",)) or _has_hw_token(net_str, _CLOCK_HW_TOKENS):
+        return False
+    if any(_is_crystal_peer(p) for p in peers_list):
+        return False
+
+    return True
+
+
+def _classify_signal_role(
+    pin_name: str,
+    net_name: str | None,
+    peer_designators: list[str],
+    peers: list[dict[str, Any]] | None = None,
+) -> str:
     """根据引脚名、网络名与对端器件类型推断信号功能角色。"""
     if not net_name:
         return "UNCONNECTED"
     combined = f"{pin_name} {net_name}".upper()
     peers_upper = " ".join(peer_designators).upper()
+    peers_list = peers or []
+    has_alias = _has_gpio_alias(pin_name)
 
     if any(k in combined for k in ("GND", "VSS", "VCC", "VDD", "3V3", "5V", "VBUS", "VBAT", "1V8", "3.3V")):
         return "POWER"
     if any(k in combined for k in ("USB_D", "USBD", "DM", "DP", "CC1", "CC2", "OTG")):
         return "USB"
-    if any(k in combined for k in ("SWDIO", "SWCLK", "SWD", "JTAG", "TMS", "TCK")):
+    if has_alias:
+        is_dbg_net = _has_hw_token(net_name, _DEBUG_HW_TOKENS + ("SWD", "DBG", "DEBUG"))
+        is_periph_net = _has_hw_token(net_name, _PERIPH_NET_TOKENS)
+        if is_dbg_net or (any(_is_debug_header_peer(p) for p in peers_list) and not is_periph_net):
+            return "SWD"
+    elif any(k in combined for k in ("SWDIO", "SWCLK", "SWD", "JTAG", "TMS", "TCK")):
         return "SWD"
     if _has_signal_token(combined, ("SCL", "SDA", "I2C")):
         return "I2C"
@@ -443,7 +587,12 @@ def _classify_signal_role(pin_name: str, net_name: str | None, peer_designators:
         return "SPI"
     if any(k in combined for k in ("UART", "USART", "TXD", "RXD", "_TX", "_RX", "TX_", "RX_")):
         return "UART"
-    if any(k in combined for k in ("OSC", "XTAL", "HSE", "LSE")):
+    if has_alias:
+        if _has_hw_token(net_name, _CLOCK_HW_TOKENS + ("OSC", "HSE", "LSE", "XTAL")) or any(
+            _is_crystal_peer(p) for p in peers_list
+        ):
+            return "CLOCK"
+    elif any(k in combined for k in ("OSC", "XTAL", "HSE", "LSE")):
         return "CLOCK"
     if any(k in combined for k in ("NRST", "RESET", "RST", "BOOT")):
         return "RESET_BOOT"
@@ -999,7 +1148,8 @@ def extract_mcu_pinmap(
                     }
                 )
         peer_des_list = [p["designator"] for p in peers]
-        role = _classify_signal_role(pin["pin_name"], net_name, peer_des_list)
+        role = _classify_signal_role(pin["pin_name"], net_name, peer_des_list, peers=peers)
+        software_gpio = _is_software_gpio(pin["pin_name"], net_name, role, peers=peers)
         polarity_summary, drive_hints = _analyze_pin_polarity(
             pin,
             net_name,
@@ -1014,6 +1164,7 @@ def extract_mcu_pinmap(
                 "pin_name": pin["pin_name"],
                 "net": net_name,
                 "role": role,
+                "software_gpio": software_gpio,
                 "peers": peers,
                 "polarity_summary": polarity_summary,
                 "drive_hints": drive_hints,
@@ -1033,7 +1184,11 @@ def extract_mcu_pinmap(
     }
 
 
-def run_schematic_diagnostics(parsed_project: dict[str, Any], topology: dict[str, Any]) -> dict[str, Any]:
+def run_schematic_diagnostics(
+    parsed_project: dict[str, Any],
+    topology: dict[str, Any],
+    mcu: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """执行假连接拼写、单端悬空网络、重复位号与物料完整性确定性体检。"""
     issues: list[dict[str, Any]] = []
     nets = topology.get("nets") or {}
@@ -1171,6 +1326,101 @@ def run_schematic_diagnostics(parsed_project: dict[str, Any], topology: dict[str
             }
         )
 
+    # 4. 上浮高风险电气隐患为 warning 级诊断（克制防误报，绝不阻断正常代码生成）
+    def _is_ignored_reserved_component(comp: dict[str, Any], net_name: str) -> bool:
+        des = str(comp.get("designator") or "").strip().upper()
+        if re.match(r"^(?:TP\d*|TP_.*|TEST.*|NC\d*)$", des):
+            return True
+        net_u = str(net_name or "").strip().upper()
+        if net_u in {"NC", "DNC"} or net_u.startswith("NC_") or bool(re.match(r"^TP(?:\d+|_|$)", net_u)):
+            return True
+        attrs = comp.get("attributes") or {}
+        if str(attrs.get("Add into BOM") or "").strip().lower() in {"no", "false", "0"}:
+            return True
+        if str(attrs.get("DNP") or "").strip().lower() in {"yes", "true", "1"}:
+            return True
+        text_fields = " ".join(
+            str(x or "")
+            for x in (
+                comp.get("name"),
+                attrs.get("Value"),
+                attrs.get("Comment"),
+                attrs.get("Description"),
+                attrs.get("LCSC Part Name"),
+            )
+        )
+        if _has_hw_token(text_fields, _RESERVED_COMP_TOKENS):
+            return True
+        return any(zh in text_fields for zh in ("不焊", "空贴", "预留", "测试点"))
+
+    if mcu:
+        mcu_des = str(mcu.get("designator") or "MCU")
+        components = topology.get("components") or {}
+        seen_i2c_pullup_nets: set[str] = set()
+        seen_floating_des: set[str] = set()
+
+        for p in mcu.get("pins") or []:
+            net = str(p.get("net") or "").strip()
+            if not net or p.get("role") == "POWER":
+                continue
+
+            hints = p.get("drive_hints") or []
+            is_explicit_i2c = not net.startswith("N$") and (
+                _has_signal_token(net.upper(), ("I2C", "SCL", "SDA")) or bool(p.get("peers"))
+            )
+            if (
+                p.get("role") == "I2C"
+                and is_explicit_i2c
+                and "missing_external_pullup" in hints
+                and net not in seen_i2c_pullup_nets
+            ):
+                seen_i2c_pullup_nets.add(net)
+                issues.append(
+                    {
+                        "code": "I2C_MISSING_PULLUP",
+                        "severity": "warning",
+                        "message": (
+                            f"I2C 信号网络 {net}（{mcu_des}.{p.get('pin_num')} {p.get('pin_name')}）"
+                            "未检测到外部上拉电阻，建议补充上拉电阻或确认启用内部上拉"
+                        ),
+                        "targets": [net, mcu_des],
+                    }
+                )
+
+            # 外设悬空仅针对直接挂在主控已知信号脚上的孤立单端器件，且自动忽略 NC/DNP/TP* 预留件
+            for member in (nets.get(net) or {}).get("pins") or []:
+                cid = member.get("comp_id")
+                comp = components.get(cid) if cid else None
+                if not comp:
+                    continue
+                des = str(comp.get("designator") or "").strip()
+                if not des or des.upper() == mcu_des.upper() or des in seen_floating_des:
+                    continue
+                kind = _classify_component_kind(comp)
+                if kind not in {"LED", "RESISTOR", "SWITCH", "DIODE", "CAPACITOR"}:
+                    continue
+                if _is_ignored_reserved_component(comp, net):
+                    continue
+                cpins = comp.get("pins") or []
+                if not cpins:
+                    continue
+                connected_pins = [cp for cp in cpins if cp.get("net") is not None]
+                unconnected_pins = [cp for cp in cpins if cp.get("net") is None]
+                if not connected_pins or not unconnected_pins:
+                    continue
+                unique_nets = {str(cp.get("net") or "") for cp in connected_pins if cp.get("net")}
+                if len(cpins) == 2 or (kind == "SWITCH" and len(unique_nets) == 1):
+                    seen_floating_des.add(des)
+                    unconn_nums = ",".join(str(cp.get("pin_num") or "?") for cp in unconnected_pins)
+                    issues.append(
+                        {
+                            "code": "FLOATING_COMPONENT_TERMINAL",
+                            "severity": "warning",
+                            "message": f"外设器件 {_component_label(comp)} 一端连接至 {net}，另一端（引脚 {unconn_nums}）悬空未接回路",
+                            "targets": [des, net],
+                        }
+                    )
+
     return {
         "issue_count": len(issues),
         "issues": issues,
@@ -1287,7 +1537,7 @@ def analyze_project(
     parsed = parse_eprj3_project(project_path)
     topology = build_project_topology(parsed)
     mcu = extract_mcu_pinmap(topology, mcu_designator=mcu_designator)
-    diagnostics = run_schematic_diagnostics(parsed, topology)
+    diagnostics = run_schematic_diagnostics(parsed, topology, mcu=mcu)
     health = parsed.get("project_health") or {}
     result = {
         "project_name": topology["project_name"] or Path(parsed["project_root"]).name,

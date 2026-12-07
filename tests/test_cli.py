@@ -250,12 +250,18 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertEqual(code_p, 0)
             pdata = json.loads(out_p)
             ppins = {p["pin_name"]: p for p in pdata["mcu"]["pins"]}
-            self.assertTrue(ppins["VCC"]["peers_truncated"])
-            self.assertGreater(ppins["VCC"]["total_peers"], 6)
-            self.assertEqual(len(ppins["VCC"]["peers"]), 6)
-            self.assertNotIn("peers_truncated", ppins["PA0"])
+            self.assertEqual(
+                set(ppins["VCC"].keys()),
+                {"pin_num", "pin_name", "net", "role", "software_gpio"},
+            )
+            self.assertFalse(ppins["VCC"]["software_gpio"])
+            self.assertNotIn("peers", ppins["VCC"])
+            self.assertIn("peers", ppins["PA0"])
+            self.assertTrue(ppins["PA0"]["software_gpio"])
+            self.assertIsInstance(pdata["mcu"].get("unconnected_pins"), list)
+            self.assertIn("unconnected_pin_count", pdata["mcu"])
 
-        # 3. 传入多工程父目录（examples/）时友好列出子工程并返回 exit code 2
+        # 3. 传入多工程父目录（examples/）时友好列出子工程、提示 v1/v2 改版对并返回 exit code 2
         code_multi, out_multi, _ = _run_cli(["analyze", str(examples_parent), "--json"])
         self.assertEqual(code_multi, 2)
         mdata = json.loads(out_multi)
@@ -265,11 +271,32 @@ class TestUnifiedCli(unittest.TestCase):
         self.assertIn("01_normal_stm32_board", rel_paths)
         self.assertIn("02_faulty_diagnostics_board", rel_paths)
         self.assertIn("03_revision_v1_v2/v1", rel_paths)
+        self.assertIn("suggested_diff_pairs", mdata)
+        self.assertTrue(
+            any(
+                pair["v1_rel_path"].replace("\\", "/") == "03_revision_v1_v2/v1"
+                and pair["v2_rel_path"].replace("\\", "/") == "03_revision_v1_v2/v2"
+                for pair in mdata["suggested_diff_pairs"]
+            )
+        )
+
+        # 3b. 同名 .eprj3 工程对也应自动生成 suggested_diff_pairs
+        with tempfile.TemporaryDirectory() as tmp:
+            pair_root = Path(tmp)
+            _write_eprj3_variant(pair_root / "alpha_old_copy", name="SameProj", led_pin="PA0")
+            _write_eprj3_variant(pair_root / "beta_new_copy", name="SameProj", led_pin="PA1")
+            code_same, out_same, _ = _run_cli(["analyze", str(pair_root), "--json"])
+            self.assertEqual(code_same, 2)
+            same_data = json.loads(out_same)
+            self.assertEqual(len(same_data.get("suggested_diff_pairs") or []), 1)
+            self.assertEqual(same_data["suggested_diff_pairs"][0]["v1_rel_path"], "alpha_old_copy")
+            self.assertEqual(same_data["suggested_diff_pairs"][0]["v2_rel_path"], "beta_new_copy")
 
         code_multi_txt, _, err_multi_txt = _run_cli(["analyze", str(examples_parent)])
         self.assertEqual(code_multi_txt, 2)
         self.assertIn("多工程父目录", err_multi_txt)
         self.assertIn("01_normal_stm32_board", err_multi_txt)
+        self.assertIn("diff", err_multi_txt)
 
     def test_orphan_eprj3_and_no_mcu_board_cli_messages(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -318,6 +345,36 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertIn("自动跳过固件生成", out_pg)
             self.assertIn("--mcu", out_pg)
             self.assertTrue((root / "out_passive" / "report.md").is_file())
+
+    def test_probe_json_includes_c_compiler_when_cli_missing_or_present(self) -> None:
+        with patch("pinbridge_eda.cli_probe.find_lceda_cli", return_value=None), patch(
+            "pinbridge_eda.cli_probe.detect_c_compiler_info",
+            return_value={"available": False, "compiler": None, "path": None},
+        ):
+            code, out, _ = _run_cli(["probe", "--json"])
+            self.assertEqual(code, 1)
+            data = json.loads(out)
+            self.assertEqual(data["c_compiler"], {"available": False, "compiler": None, "path": None})
+
+        with patch("pinbridge_eda.cli_probe.find_lceda_cli", return_value=Path("C:/mock/lceda-pro.exe")), patch(
+            "pinbridge_eda.cli_probe.run_cli_command",
+            side_effect=[
+                {"ok": True, "stdout_preview": ["4.1.123"], "json": None},
+                {"ok": True, "stdout_preview": [], "json": {"ok": True, "value": {"connected": True}}},
+                {"ok": True, "stdout_preview": [], "json": {"ok": True, "value": {}}},
+            ],
+        ), patch(
+            "pinbridge_eda.cli_probe.detect_c_compiler_info",
+            return_value={"available": True, "compiler": "sdcc", "path": "C:/Program Files/SDCC/bin/sdcc.exe"},
+        ):
+            code, out, _ = _run_cli(["probe", "--json"])
+            self.assertEqual(code, 0)
+            data = json.loads(out)
+            self.assertTrue(data["ok"])
+            self.assertEqual(
+                data["c_compiler"],
+                {"available": True, "compiler": "sdcc", "path": "C:/Program Files/SDCC/bin/sdcc.exe"},
+            )
 
 
 if __name__ == "__main__":

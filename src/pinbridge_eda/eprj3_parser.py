@@ -31,6 +31,130 @@ _SKIP_SCAN_DIRS = frozenset(
 )
 
 
+_PURE_VER_RE = re.compile(r"^(v|ver|rev|r)[_-]?(\d+(?:\.\d+)*)$", re.IGNORECASE)
+_SUFFIX_VER_RE = re.compile(r"^(.+?)[_-](v|ver|rev|r)[_-]?(\d+(?:\.\d+)*)$", re.IGNORECASE)
+_WORD_VER_MAP = {
+    "old": ("_old_new", 0),
+    "new": ("_old_new", 1),
+    "before": ("_before_after", 0),
+    "after": ("_before_after", 1),
+}
+_WORD_SUFFIX_RE = re.compile(r"^(.+?)[_-](old|new|before|after)$", re.IGNORECASE)
+
+
+def _parse_version_key(dir_name: str) -> tuple[str, str, tuple[int, ...]] | None:
+    """从目录末级名称解析 (分组基名, 版本前缀家族, 可比较版本元组)。"""
+    name = dir_name.strip()
+    lower = name.lower()
+    if lower in _WORD_VER_MAP:
+        fam, rank = _WORD_VER_MAP[lower]
+        return ("", fam, (rank,))
+    m_wsuf = _WORD_SUFFIX_RE.match(name)
+    if m_wsuf:
+        fam, rank = _WORD_VER_MAP[m_wsuf.group(2).lower()]
+        return (m_wsuf.group(1).lower(), fam, (rank,))
+    m_pure = _PURE_VER_RE.match(name)
+    if m_pure:
+        ver_tuple = tuple(int(part) for part in m_pure.group(2).split("."))
+        return ("", m_pure.group(1).lower(), ver_tuple)
+    m_suf = _SUFFIX_VER_RE.match(name)
+    if m_suf:
+        ver_tuple = tuple(int(part) for part in m_suf.group(3).split("."))
+        return (m_suf.group(1).lower(), m_suf.group(2).lower(), ver_tuple)
+    return None
+
+
+def suggest_diff_pairs(discovered_projects: list[dict[str, str]]) -> list[dict[str, str]]:
+    """在同一父目录下识别疑似前后版本工程对，提示直接调用 diff 做改版对比。"""
+    if len(discovered_projects) < 2:
+        return []
+
+    by_parent: dict[str, list[dict[str, str]]] = {}
+    for item in discovered_projects:
+        parent_key = str(Path(item["rel_path"]).parent)
+        by_parent.setdefault(parent_key, []).append(item)
+
+    pairs: list[dict[str, str]] = []
+    seen_pair_dirs: set[tuple[str, str]] = set()
+
+    def _append_pair(v1: dict[str, str], v2: dict[str, str], reason: str) -> None:
+        key = (v1["project_dir"], v2["project_dir"])
+        if key in seen_pair_dirs:
+            return
+        seen_pair_dirs.add(key)
+        pairs.append(
+            {
+                "v1_rel_path": v1["rel_path"],
+                "v2_rel_path": v2["rel_path"],
+                "v1_dir": v1["project_dir"],
+                "v2_dir": v2["project_dir"],
+                "reason": reason,
+                "suggested_command": f'python -m pinbridge_eda diff "{v1["project_dir"]}" "{v2["project_dir"]}" --json',
+            }
+        )
+
+    for _parent, group in sorted(by_parent.items(), key=lambda kv: kv[0].lower()):
+        if len(group) < 2:
+            continue
+
+        matched_dirs: set[str] = set()
+        # 规则 1：识别纯版本目录（v1/v2 等）或相同基名版本后缀目录（board_v1/board_v2 等）
+        ver_buckets: dict[tuple[str, str], list[tuple[tuple[int, ...], dict[str, str]]]] = {}
+        for item in group:
+            leaf = Path(item["rel_path"]).name
+            parsed_ver = _parse_version_key(leaf)
+            if parsed_ver is not None:
+                base, fam, ver_tuple = parsed_ver
+                ver_buckets.setdefault((base, fam), []).append((ver_tuple, item))
+
+        for (_base, _fam), items in sorted(ver_buckets.items(), key=lambda kv: kv[0]):
+            if len(items) < 2:
+                continue
+            items.sort(key=lambda pair: (pair[0], pair[1]["rel_path"].lower()))
+            for idx in range(len(items) - 1):
+                v1 = items[idx][1]
+                v2 = items[idx + 1][1]
+                if items[idx][0] == items[idx + 1][0]:
+                    continue
+                _append_pair(v1, v2, "目录版本命名对")
+                matched_dirs.add(v1["project_dir"])
+                matched_dirs.add(v2["project_dir"])
+
+        # 规则 2：同父目录下尚未配对但共享相同 .eprj3 文件名或工程 name 的前后版本对
+        remaining = [item for item in group if item["project_dir"] not in matched_dirs]
+        if len(remaining) >= 2:
+            by_idx_name: dict[str, list[dict[str, str]]] = {}
+            by_proj_name: dict[str, list[dict[str, str]]] = {}
+            for item in remaining:
+                idx_file = item.get("index_file") or ""
+                if idx_file:
+                    by_idx_name.setdefault(Path(idx_file).name.lower(), []).append(item)
+                pname = str(item.get("name") or "").strip().lower()
+                if pname:
+                    by_proj_name.setdefault(pname, []).append(item)
+
+            for idx_name, sub in sorted(by_idx_name.items(), key=lambda kv: kv[0]):
+                if len(sub) < 2:
+                    continue
+                sub_sorted = sorted(sub, key=lambda x: x["rel_path"].lower())
+                for idx in range(len(sub_sorted) - 1):
+                    v1, v2 = sub_sorted[idx], sub_sorted[idx + 1]
+                    _append_pair(v1, v2, f"同名 .eprj3 工程对 ({idx_name})")
+                    matched_dirs.add(v1["project_dir"])
+                    matched_dirs.add(v2["project_dir"])
+
+            for pname, sub in sorted(by_proj_name.items(), key=lambda kv: kv[0]):
+                sub_left = [it for it in sub if it["project_dir"] not in matched_dirs]
+                if len(sub_left) < 2:
+                    continue
+                sub_sorted = sorted(sub_left, key=lambda x: x["rel_path"].lower())
+                for idx in range(len(sub_sorted) - 1):
+                    v1, v2 = sub_sorted[idx], sub_sorted[idx + 1]
+                    _append_pair(v1, v2, f"同名工程对 ({pname})")
+
+    return pairs
+
+
 class MultiProjectParentError(ValueError):
     """传入目录本身非单个工程，但其子目录下包含一个或多个 .eprj3 工程时抛出。"""
 
@@ -39,9 +163,13 @@ class MultiProjectParentError(ValueError):
         parent_dir: str | Path,
         discovered_projects: list[dict[str, str]],
         hint: str | None = None,
+        suggested_diff_pairs: list[dict[str, str]] | None = None,
     ) -> None:
         self.parent_dir = str(parent_dir)
         self.discovered_projects = list(discovered_projects)
+        self.suggested_diff_pairs = (
+            list(suggested_diff_pairs) if suggested_diff_pairs is not None else suggest_diff_pairs(self.discovered_projects)
+        )
         self.hint = hint or "请改用上方列出的具体子工程目录（或直接传入对应的 .eprj3 文件路径）重新执行命令。"
         lines = [
             f"检测到传入目录为多工程父目录（当前目录本身不是单个 .eprj3 工程）: {self.parent_dir}",
@@ -50,6 +178,10 @@ class MultiProjectParentError(ValueError):
         for idx, item in enumerate(self.discovered_projects, start=1):
             label = f"{item['rel_path']} ({item['name']})" if item.get("name") else item["rel_path"]
             lines.append(f"  {idx}. {label} -> {item['project_dir']}")
+        if self.suggested_diff_pairs:
+            lines.append("检测到疑似改版对照工程对（可直接执行 diff）：")
+            for pair in self.suggested_diff_pairs:
+                lines.append(f"  - {pair['v1_rel_path']} <-> {pair['v2_rel_path']} ({pair['reason']})")
         lines.append(f"提示: {self.hint}")
         super().__init__("\n".join(lines))
 
