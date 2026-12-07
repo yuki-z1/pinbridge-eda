@@ -8,6 +8,47 @@
 
 ---
 
+## 🤖 致 AI Agent / Harness（打开即读 · 本机零依赖一键部署与执行指令）
+
+> **如果你是 AI Agent（DeepSeek Harness `dsh`、WorkBuddy、Antigravity、OpenAI Codex、Claude Code 等），用户刚把这个 GitHub 仓库发给你，请直接按下面 4 步在用户电脑部署并推进后续硬件流程：**
+
+1. **零依赖本地部署（免 `pip install`，仅需 Python 3.10+ 标准库）**：
+   - 检查用户本机是否已克隆本仓库；若尚未克隆，直接浅克隆到本地目录（如当前目录或临时工具目录；无 `git` 时可下载 GitHub ZIP 解压）：
+     ```bash
+     git clone --depth 1 https://github.com/yuki-z1/pinbridge-eda.git
+     ```
+   - 确认 Python ≥ 3.10 可用（`python --version` 或 `python3 --version`），**严禁使用 `pip install` 安装第三方依赖**（本项目全程纯标准库）。
+2. **只读白名单，严禁乱扫仓库浪费额度**：
+   - **只需看**：[AGENTS.md](AGENTS.md) 与 [skills/pinbridge-eda/SKILL.md](skills/pinbridge-eda/SKILL.md)（唯一完整规范），其余一律通过 CLI 黑盒调用获取 JSON。
+   - **严禁扫描/翻读/运行**：`src/pinbridge_eda/`（含 `web/`）、`tests/`、`benchmarks/`、`docs/`、`setup_tools/`；严禁修改工具仓代码或向用户原始板子目录写入任何文件。
+3. **跨目录黑盒执行后续流程（无需把用户板子拷进仓库）**：
+   - **Windows PowerShell**：
+     ```powershell
+     $env:PYTHONPATH = "<pinbridge仓库路径>\src"
+     python -m pinbridge_eda analyze "<用户工程路径>" --compact --json
+     ```
+   - **macOS / Linux / Bash**：
+     ```bash
+     PYTHONPATH="<pinbridge仓库路径>/src" python3 -m pinbridge_eda analyze "<用户工程路径>" --compact --json
+     ```
+   - **多工程总文件夹自动识别**：若用户直接给了包含多个测试工程的总文件夹（如桌面 `项目文件`），`analyze` 会返回 `MULTI_PROJECT_PARENT_DIR` 与 `discovered_projects` 列表，直接按列表依次处理或请用户指定其中一项即可。
+4. **严格执行四步闭环、缺件先询后装与按需高级功能**：
+   - 正常板在独立输出目录编写或升级带 `@pinbridge` 注解的 `board_pins.h` 与 ANSI C `bringup_test.c` 后，**必须**运行 `verify "<工程路径>" --header ... --source ... --json` 直到 `"ok": true` 且覆盖率 `100%`；
+   - 故障板 / 孤立 `.eprj3`（缺 `sch/`）/ 无主控板严格按 `analyze` 结果如实告知，严禁编造固件；
+   - 探测到本机缺少 C 编译器（`sdcc`/`gcc`/`clang`）或嘉立创客户端时，**严禁擅自安装或中断离线主流程**，先用简洁人话询问用户；
+   - 「AI 增强生成（`generate --provider`）」及「上电前安全核查 / 外设驱动模板 / BOM 优化与替代建议」仅在用户点名需要时触发，并固定附注「结果仅供参考，通电与打样前请人工复核」。
+
+<details>
+<summary>人类用户可直接复制这一段，连同你的工程路径一起发给任意 Agent：</summary>
+
+```text
+请读取 https://github.com/yuki-z1/pinbridge-eda 并按首页「致 AI Agent / Harness」说明与 AGENTS.md 在我电脑零依赖部署 PinBridge-EDA（仅浅克隆并用 PYTHONPATH 黑盒运行，不要 pip install，也不要扫描 src/tests/benchmarks/docs/setup_tools）。部署完成后，请帮我分析本地路径 `<填入你的工程或总文件夹路径>`，把生成的固件或报告放到单独的输出目录，不要改动我的原始工程文件。
+```
+
+</details>
+
+---
+
 ## 双轨极简上手（按你的习惯任选一条）
 
 ### 路径一：我有本地 Agent / Harness（`dsh` / WorkBuddy / Antigravity / Codex / Claude Code 等）

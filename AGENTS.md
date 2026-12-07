@@ -1,7 +1,19 @@
 # PinBridge-EDA · Agent / Harness 入口速查（AGENTS.md）
 
 > **致所有兼容 Skill / CLI 的本地 Agent / Harness**（如 DeepSeek Harness `dsh`、WorkBuddy、Antigravity、OpenAI Codex、Claude Code 等）：
-> 请先阅读本文件与核心技能说明书 [SKILL.md](skills/pinbridge-eda/SKILL.md)，**严格按白名单黑盒调用 CLI**，严禁扫描无关源码或测试目录。
+> 请先按第 0 节在用户电脑完成零依赖部署，再阅读第 1 节白名单与核心技能说明书 [SKILL.md](skills/pinbridge-eda/SKILL.md)，**严格按黑盒 CLI 调用**，严禁扫描无关源码或测试目录。
+
+---
+
+## 0. 零依赖一键部署（首次在用户电脑上运行）
+
+1. **检查或浅克隆仓库**（若用户电脑尚未下载本仓库）：
+   ```bash
+   git clone --depth 1 https://github.com/yuki-z1/pinbridge-eda.git
+   ```
+   （如本机无 `git`，可下载仓库 ZIP 解压至英文短路径目录。）
+2. **确认 Python 3.10+ 环境**：运行 `python --version`（或 `py -3 --version` / `python3 --version`）。**本项目全程零第三方依赖，严禁执行 `pip install`**。
+3. **处理多工程总文件夹（如 `桌面\项目文件`）**：若用户直接传入包含多个测试项目的总文件夹，`analyze` 会返回 `code: "MULTI_PROJECT_PARENT_DIR"` 与 `discovered_projects` 列表；请按用户需求逐个分析或向用户确认目标子工程路径。
 
 ---
 
