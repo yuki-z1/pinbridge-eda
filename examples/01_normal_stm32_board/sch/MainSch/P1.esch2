@@ -542,9 +542,19 @@
 {"type": "ATTR", "id": "pwr_24_a1", "ticket": 542}||{"parentId": "pwr_24", "key": "Global Net Name", "value": "VCC_3V3"}|
 {"type": "ATTR", "id": "pwr_24_a2", "ticket": 543}||{"parentId": "pwr_24", "key": "Symbol", "value": "sym_pwr"}|
 {"type": "WIRE", "id": "w_49", "ticket": 544}||{"zIndex": 1}|
-{"type": "LINE", "id": "w_49_l", "ticket": 545}||{"startX": 810, "startY": 590, "endX": 830, "endY": 590, "lineGroup": "w_49"}|
-{"type": "ATTR", "id": "w_49_n", "ticket": 546}||{"parentId": "w_49", "key": "NET", "value": "VCC_3V3"}|
-{"type": "COMPONENT", "id": "pwr_25", "ticket": 547}||{"x": 830, "y": 590, "rotation": 0, "isMirror": false}|
+{"type": "LINE", "id": "w_49_l", "ticket": 545}||{"startX": 810, "startY": 590, "endX": 860, "endY": 590, "lineGroup": "w_49"}|
+{"type": "ATTR", "id": "w_49_n", "ticket": 546}||{"parentId": "w_49", "key": "NET", "value": "SHT30_NRST"}|
+{"type": "COMPONENT", "id": "c_r7", "ticket": 655}||{"x": 880, "y": 590, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "c_r7_a1", "ticket": 656}||{"parentId": "c_r7", "key": "Designator", "value": "R7"}|
+{"type": "ATTR", "id": "c_r7_a2", "ticket": 657}||{"parentId": "c_r7", "key": "Value", "value": "10k"}|
+{"type": "ATTR", "id": "c_r7_a3", "ticket": 658}||{"parentId": "c_r7", "key": "Symbol", "value": "sym_2pin"}|
+{"type": "ATTR", "id": "c_r7_a4", "ticket": 659}||{"parentId": "c_r7", "key": "Supplier Footprint", "value": "0402"}|
+{"type": "ATTR", "id": "c_r7_a5", "ticket": 660}||{"parentId": "c_r7", "key": "Supplier Part", "value": "C25744"}|
+{"type": "ATTR", "id": "c_r7_a6", "ticket": 661}||{"parentId": "c_r7", "key": "JLCPCB Part Class", "value": "Basic Part"}|
+{"type": "WIRE", "id": "w_68", "ticket": 662}||{"zIndex": 1}|
+{"type": "LINE", "id": "w_68_l", "ticket": 663}||{"startX": 900, "startY": 590, "endX": 920, "endY": 590, "lineGroup": "w_68"}|
+{"type": "ATTR", "id": "w_68_n", "ticket": 664}||{"parentId": "w_68", "key": "NET", "value": "VCC_3V3"}|
+{"type": "COMPONENT", "id": "pwr_25", "ticket": 547}||{"x": 920, "y": 590, "rotation": 0, "isMirror": false}|
 {"type": "ATTR", "id": "pwr_25_a1", "ticket": 548}||{"parentId": "pwr_25", "key": "Global Net Name", "value": "VCC_3V3"}|
 {"type": "ATTR", "id": "pwr_25_a2", "ticket": 549}||{"parentId": "pwr_25", "key": "Symbol", "value": "sym_pwr"}|
 {"type": "WIRE", "id": "w_50", "ticket": 550}||{"zIndex": 1}|
@@ -652,3 +662,76 @@
 {"type": "COMPONENT", "id": "pwr_35", "ticket": 652}||{"x": 740, "y": 50, "rotation": 0, "isMirror": false}|
 {"type": "ATTR", "id": "pwr_35_a1", "ticket": 653}||{"parentId": "pwr_35", "key": "Global Net Name", "value": "GND"}|
 {"type": "ATTR", "id": "pwr_35_a2", "ticket": 654}||{"parentId": "pwr_35", "key": "Symbol", "value": "sym_pwr"}|
+{"type": "COMPONENT", "id": "c_r8", "ticket": 665}||{"x": 640, "y": 410, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "c_r8_a1", "ticket": 666}||{"parentId": "c_r8", "key": "Designator", "value": "R8"}|
+{"type": "ATTR", "id": "c_r8_a2", "ticket": 667}||{"parentId": "c_r8", "key": "Value", "value": "10k"}|
+{"type": "ATTR", "id": "c_r8_a3", "ticket": 668}||{"parentId": "c_r8", "key": "Symbol", "value": "sym_2pin"}|
+{"type": "ATTR", "id": "c_r8_a4", "ticket": 669}||{"parentId": "c_r8", "key": "Supplier Footprint", "value": "0402"}|
+{"type": "ATTR", "id": "c_r8_a5", "ticket": 670}||{"parentId": "c_r8", "key": "Supplier Part", "value": "C25744"}|
+{"type": "ATTR", "id": "c_r8_a6", "ticket": 671}||{"parentId": "c_r8", "key": "JLCPCB Part Class", "value": "Basic Part"}|
+{"type": "WIRE", "id": "w_69", "ticket": 672}||{"zIndex": 1}|
+{"type": "LINE", "id": "w_69_l", "ticket": 673}||{"startX": 620, "startY": 410, "endX": 600, "endY": 410, "lineGroup": "w_69"}|
+{"type": "ATTR", "id": "w_69_n", "ticket": 674}||{"parentId": "w_69", "key": "NET", "value": "VCC_3V3"}|
+{"type": "COMPONENT", "id": "pwr_36", "ticket": 675}||{"x": 600, "y": 410, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "pwr_36_a1", "ticket": 676}||{"parentId": "pwr_36", "key": "Global Net Name", "value": "VCC_3V3"}|
+{"type": "ATTR", "id": "pwr_36_a2", "ticket": 677}||{"parentId": "pwr_36", "key": "Symbol", "value": "sym_pwr"}|
+{"type": "WIRE", "id": "w_70", "ticket": 678}||{"zIndex": 1}|
+{"type": "LINE", "id": "w_70_l", "ticket": 679}||{"startX": 660, "startY": 410, "endX": 680, "endY": 410, "lineGroup": "w_70"}|
+{"type": "ATTR", "id": "w_70_n", "ticket": 680}||{"parentId": "w_70", "key": "NET", "value": "SPI1_CS"}|
+{"type": "COMPONENT", "id": "c_c5", "ticket": 681}||{"x": 160, "y": 120, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "c_c5_a1", "ticket": 682}||{"parentId": "c_c5", "key": "Designator", "value": "C5"}|
+{"type": "ATTR", "id": "c_c5_a2", "ticket": 683}||{"parentId": "c_c5", "key": "Value", "value": "1uF"}|
+{"type": "ATTR", "id": "c_c5_a3", "ticket": 684}||{"parentId": "c_c5", "key": "Symbol", "value": "sym_2pin"}|
+{"type": "ATTR", "id": "c_c5_a4", "ticket": 685}||{"parentId": "c_c5", "key": "Supplier Footprint", "value": "0402"}|
+{"type": "ATTR", "id": "c_c5_a5", "ticket": 686}||{"parentId": "c_c5", "key": "Supplier Part", "value": "C52923"}|
+{"type": "ATTR", "id": "c_c5_a6", "ticket": 687}||{"parentId": "c_c5", "key": "JLCPCB Part Class", "value": "Basic Part"}|
+{"type": "WIRE", "id": "w_71", "ticket": 688}||{"zIndex": 1}|
+{"type": "LINE", "id": "w_71_l", "ticket": 689}||{"startX": 140, "startY": 120, "endX": 120, "endY": 120, "lineGroup": "w_71"}|
+{"type": "ATTR", "id": "w_71_n", "ticket": 690}||{"parentId": "w_71", "key": "NET", "value": "GND"}|
+{"type": "COMPONENT", "id": "pwr_37", "ticket": 691}||{"x": 120, "y": 120, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "pwr_37_a1", "ticket": 692}||{"parentId": "pwr_37", "key": "Global Net Name", "value": "GND"}|
+{"type": "ATTR", "id": "pwr_37_a2", "ticket": 693}||{"parentId": "pwr_37", "key": "Symbol", "value": "sym_pwr"}|
+{"type": "WIRE", "id": "w_72", "ticket": 694}||{"zIndex": 1}|
+{"type": "LINE", "id": "w_72_l", "ticket": 695}||{"startX": 180, "startY": 120, "endX": 200, "endY": 120, "lineGroup": "w_72"}|
+{"type": "ATTR", "id": "w_72_n", "ticket": 696}||{"parentId": "w_72", "key": "NET", "value": "VCC_3V3"}|
+{"type": "COMPONENT", "id": "pwr_38", "ticket": 697}||{"x": 200, "y": 120, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "pwr_38_a1", "ticket": 698}||{"parentId": "pwr_38", "key": "Global Net Name", "value": "VCC_3V3"}|
+{"type": "ATTR", "id": "pwr_38_a2", "ticket": 699}||{"parentId": "pwr_38", "key": "Symbol", "value": "sym_pwr"}|
+{"type": "COMPONENT", "id": "c_c6", "ticket": 700}||{"x": 780, "y": 660, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "c_c6_a1", "ticket": 701}||{"parentId": "c_c6", "key": "Designator", "value": "C6"}|
+{"type": "ATTR", "id": "c_c6_a2", "ticket": 702}||{"parentId": "c_c6", "key": "Value", "value": "100nF"}|
+{"type": "ATTR", "id": "c_c6_a3", "ticket": 703}||{"parentId": "c_c6", "key": "Symbol", "value": "sym_2pin"}|
+{"type": "ATTR", "id": "c_c6_a4", "ticket": 704}||{"parentId": "c_c6", "key": "Supplier Footprint", "value": "0402"}|
+{"type": "ATTR", "id": "c_c6_a5", "ticket": 705}||{"parentId": "c_c6", "key": "Supplier Part", "value": "C1525"}|
+{"type": "ATTR", "id": "c_c6_a6", "ticket": 706}||{"parentId": "c_c6", "key": "JLCPCB Part Class", "value": "Basic Part"}|
+{"type": "WIRE", "id": "w_73", "ticket": 707}||{"zIndex": 1}|
+{"type": "LINE", "id": "w_73_l", "ticket": 708}||{"startX": 760, "startY": 660, "endX": 740, "endY": 660, "lineGroup": "w_73"}|
+{"type": "ATTR", "id": "w_73_n", "ticket": 709}||{"parentId": "w_73", "key": "NET", "value": "GND"}|
+{"type": "COMPONENT", "id": "pwr_39", "ticket": 710}||{"x": 740, "y": 660, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "pwr_39_a1", "ticket": 711}||{"parentId": "pwr_39", "key": "Global Net Name", "value": "GND"}|
+{"type": "ATTR", "id": "pwr_39_a2", "ticket": 712}||{"parentId": "pwr_39", "key": "Symbol", "value": "sym_pwr"}|
+{"type": "WIRE", "id": "w_74", "ticket": 713}||{"zIndex": 1}|
+{"type": "LINE", "id": "w_74_l", "ticket": 714}||{"startX": 800, "startY": 660, "endX": 820, "endY": 660, "lineGroup": "w_74"}|
+{"type": "ATTR", "id": "w_74_n", "ticket": 715}||{"parentId": "w_74", "key": "NET", "value": "VCC_3V3"}|
+{"type": "COMPONENT", "id": "pwr_40", "ticket": 716}||{"x": 820, "y": 660, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "pwr_40_a1", "ticket": 717}||{"parentId": "pwr_40", "key": "Global Net Name", "value": "VCC_3V3"}|
+{"type": "ATTR", "id": "pwr_40_a2", "ticket": 718}||{"parentId": "pwr_40", "key": "Symbol", "value": "sym_pwr"}|
+{"type": "COMPONENT", "id": "c_c7", "ticket": 719}||{"x": 780, "y": 470, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "c_c7_a1", "ticket": 720}||{"parentId": "c_c7", "key": "Designator", "value": "C7"}|
+{"type": "ATTR", "id": "c_c7_a2", "ticket": 721}||{"parentId": "c_c7", "key": "Value", "value": "100nF"}|
+{"type": "ATTR", "id": "c_c7_a3", "ticket": 722}||{"parentId": "c_c7", "key": "Symbol", "value": "sym_2pin"}|
+{"type": "ATTR", "id": "c_c7_a4", "ticket": 723}||{"parentId": "c_c7", "key": "Supplier Footprint", "value": "0402"}|
+{"type": "ATTR", "id": "c_c7_a5", "ticket": 724}||{"parentId": "c_c7", "key": "Supplier Part", "value": "C1525"}|
+{"type": "ATTR", "id": "c_c7_a6", "ticket": 725}||{"parentId": "c_c7", "key": "JLCPCB Part Class", "value": "Basic Part"}|
+{"type": "WIRE", "id": "w_75", "ticket": 726}||{"zIndex": 1}|
+{"type": "LINE", "id": "w_75_l", "ticket": 727}||{"startX": 760, "startY": 470, "endX": 740, "endY": 470, "lineGroup": "w_75"}|
+{"type": "ATTR", "id": "w_75_n", "ticket": 728}||{"parentId": "w_75", "key": "NET", "value": "GND"}|
+{"type": "COMPONENT", "id": "pwr_41", "ticket": 729}||{"x": 740, "y": 470, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "pwr_41_a1", "ticket": 730}||{"parentId": "pwr_41", "key": "Global Net Name", "value": "GND"}|
+{"type": "ATTR", "id": "pwr_41_a2", "ticket": 731}||{"parentId": "pwr_41", "key": "Symbol", "value": "sym_pwr"}|
+{"type": "WIRE", "id": "w_76", "ticket": 732}||{"zIndex": 1}|
+{"type": "LINE", "id": "w_76_l", "ticket": 733}||{"startX": 800, "startY": 470, "endX": 820, "endY": 470, "lineGroup": "w_76"}|
+{"type": "ATTR", "id": "w_76_n", "ticket": 734}||{"parentId": "w_76", "key": "NET", "value": "VCC_3V3"}|
+{"type": "COMPONENT", "id": "pwr_42", "ticket": 735}||{"x": 820, "y": 470, "rotation": 0, "isMirror": false}|
+{"type": "ATTR", "id": "pwr_42_a1", "ticket": 736}||{"parentId": "pwr_42", "key": "Global Net Name", "value": "VCC_3V3"}|
+{"type": "ATTR", "id": "pwr_42_a2", "ticket": 737}||{"parentId": "pwr_42", "key": "Symbol", "value": "sym_pwr"}|

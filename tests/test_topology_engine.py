@@ -801,6 +801,88 @@ class TestTopologyEngine(unittest.TestCase):
             pwr_des = {c["designator"] for c in full["power_summary"]["power_components"]}
             self.assertTrue({"U4", "F1", "J1"}.issubset(pwr_des))
 
+    def test_pcb_pad_net_consistency_and_mismatch_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "sch_pcb_board"
+            (root / "sch" / "Main").mkdir(parents=True, exist_ok=True)
+            (root / "pcb").mkdir(parents=True, exist_ok=True)
+            (root / "SchPcb.eprj3").write_text(json.dumps({"name": "SchPcb"}), encoding="utf-8")
+
+            sch_lines = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_2p"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"docType":2}|',
+                '{"type":"PIN","ticket":3,"id":"sp1"}||{"x":-20,"y":0}|',
+                '{"type":"ATTR","ticket":4,"id":"sa1"}||{"parentId":"sp1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":5,"id":"sa2"}||{"parentId":"sp1","key":"Pin Name","value":"1"}|',
+                '{"type":"PIN","ticket":6,"id":"sp2"}||{"x":20,"y":0}|',
+                '{"type":"ATTR","ticket":7,"id":"sa3"}||{"parentId":"sp2","key":"Pin Number","value":"2"}|',
+                '{"type":"ATTR","ticket":8,"id":"sa4"}||{"parentId":"sp2","key":"Pin Name","value":"2"}|',
+                '{"type":"DOCHEAD","ticket":10}||{"docType":"SCH_PAGE"}|',
+                '{"type":"META","ticket":11,"id":"META"}||{"title":"P1"}|',
+                '{"type":"COMPONENT","ticket":12,"id":"c_r1"}||{"x":100,"y":100}|',
+                '{"type":"ATTR","ticket":13,"id":"ra1"}||{"parentId":"c_r1","key":"Designator","value":"R1"}|',
+                '{"type":"ATTR","ticket":14,"id":"ra2"}||{"parentId":"c_r1","key":"Value","value":"1k"}|',
+                '{"type":"ATTR","ticket":15,"id":"ra3"}||{"parentId":"c_r1","key":"Symbol","value":"sym_2p"}|',
+                '{"type":"ATTR","ticket":16,"id":"ra4"}||{"parentId":"c_r1","key":"Supplier Footprint","value":"0603"}|',
+                '{"type":"ATTR","ticket":17,"id":"ra5"}||{"parentId":"c_r1","key":"Supplier Part","value":"C21190"}|',
+                '{"type":"COMPONENT","ticket":18,"id":"c_c1"}||{"x":200,"y":100}|',
+                '{"type":"ATTR","ticket":19,"id":"ca1"}||{"parentId":"c_c1","key":"Designator","value":"C1"}|',
+                '{"type":"ATTR","ticket":20,"id":"ca2"}||{"parentId":"c_c1","key":"Value","value":"100nF"}|',
+                '{"type":"ATTR","ticket":21,"id":"ca3"}||{"parentId":"c_c1","key":"Symbol","value":"sym_2p"}|',
+                '{"type":"ATTR","ticket":22,"id":"ca4"}||{"parentId":"c_c1","key":"Supplier Footprint","value":"0402"}|',
+                '{"type":"ATTR","ticket":23,"id":"ca5"}||{"parentId":"c_c1","key":"Supplier Part","value":"C1525"}|',
+                '{"type":"WIRE","ticket":30,"id":"w1"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":31,"id":"l1"}||{"startX":60,"startY":100,"endX":80,"endY":100,"lineGroup":"w1"}|',
+                '{"type":"ATTR","ticket":32,"id":"wa1"}||{"parentId":"w1","key":"NET","value":"VCC_3V3"}|',
+                '{"type":"WIRE","ticket":33,"id":"w2"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":34,"id":"l2"}||{"startX":120,"startY":100,"endX":180,"endY":100,"lineGroup":"w2"}|',
+                '{"type":"ATTR","ticket":35,"id":"wa2"}||{"parentId":"w2","key":"NET","value":"SIG_A"}|',
+                '{"type":"WIRE","ticket":36,"id":"w3"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":37,"id":"l3"}||{"startX":220,"startY":100,"endX":240,"endY":100,"lineGroup":"w3"}|',
+                '{"type":"ATTR","ticket":38,"id":"wa3"}||{"parentId":"w3","key":"NET","value":"GND"}|',
+            ]
+            (root / "sch" / "Main" / "P1.esch2").write_text("\n".join(sch_lines) + "\n", encoding="utf-8")
+
+            def _write_pcb(r1_p2_net: str) -> None:
+                pcb_lines = [
+                    '{"type":"DOCHEAD","ticket":1}||{"docType":"PCB"}|',
+                    '{"type":"META","ticket":2,"id":"META"}||{"title":"PCB1"}|',
+                    '{"type":"LAYER","ticket":3,"id":"L1"}||{"layerType":"TOP","use":true}|',
+                    '{"type":"LAYER","ticket":4,"id":"L2"}||{"layerType":"BOTTOM","use":true}|',
+                    '{"type":"COMPONENT","ticket":10,"id":"pc_r1"}||{"x":100,"y":100}|',
+                    '{"type":"ATTR","ticket":11,"id":"pra1"}||{"parentId":"pc_r1","key":"Designator","value":"R1"}|',
+                    '{"type":"COMPONENT","ticket":12,"id":"pc_c1"}||{"x":200,"y":100}|',
+                    '{"type":"ATTR","ticket":13,"id":"pca1"}||{"parentId":"pc_c1","key":"Designator","value":"C1"}|',
+                    # 无电气焊盘纯丝印图形器件 U6，不应触发误报
+                    '{"type":"COMPONENT","ticket":14,"id":"pc_u6"}||{"x":300,"y":100}|',
+                    '{"type":"ATTR","ticket":15,"id":"pu6a"}||{"parentId":"pc_u6","key":"Designator","value":"U6"}|',
+                    '{"type":"PAD_NET","ticket":20,"id":["PAD_NET","pc_r1","1","e1"]}||{"padNet":"VCC_3V3"}|',
+                    f'{{"type":"PAD_NET","ticket":21,"id":["PAD_NET","pc_r1","2","e2"]}}||{{"padNet":"{r1_p2_net}"}}|',
+                    '{"type":"PAD_NET","ticket":22,"id":["PAD_NET","pc_c1","1","e3"]}||{"padNet":"SIG_A"}|',
+                    '{"type":"PAD_NET","ticket":23,"id":["PAD_NET","pc_c1","2","e4"]}||{"padNet":"GND"}|',
+                ]
+                (root / "pcb" / "PCB1.epcb2").write_text("\n".join(pcb_lines) + "\n", encoding="utf-8")
+
+            _write_pcb("SIG_A")
+            ok_res = analyze_project(root, include_layout_preview=False)
+            ok_cons = ok_res.get("pcb_consistency") or {}
+            self.assertTrue(ok_cons["checked"])
+            self.assertTrue(ok_cons["ok"])
+            self.assertEqual(ok_cons["matched_pins"], 4)
+            self.assertEqual(ok_cons["pcb_non_electrical_components"], ["U6"])
+            self.assertEqual([i for i in ok_res["diagnostics"]["issues"] if i["code"] == "PCB_NET_MISMATCH"], [])
+
+            _write_pcb("SIG_WRONG")
+            bad_res = analyze_project(root, include_layout_preview=False)
+            bad_cons = bad_res.get("pcb_consistency") or {}
+            self.assertTrue(bad_cons["checked"])
+            self.assertFalse(bad_cons["ok"])
+            self.assertEqual(bad_cons["mismatch_count"], 1)
+            self.assertEqual(bad_cons["mismatches"][0]["designator"], "R1")
+            pcb_issues = [i for i in bad_res["diagnostics"]["issues"] if i["code"] == "PCB_NET_MISMATCH"]
+            self.assertEqual(len(pcb_issues), 1)
+            self.assertEqual(pcb_issues[0]["severity"], "warning")
+
 
 if __name__ == "__main__":
     unittest.main()

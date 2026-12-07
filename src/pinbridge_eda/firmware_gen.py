@@ -77,6 +77,7 @@ def translate_drc_violations(
         "I2C_MISSING_PULLUP": "I2C 为开漏总线，请在 SCL/SDA 上补充 2.2k~10k 外部上拉电阻至对应 IO 电压轨（或确认短期测试启用芯片内部弱上拉）。",
         "FLOATING_COMPONENT_TERMINAL": "该二端外设器件仅连接了一端，另一端悬空未构成电流回路，请核对原理图是否漏画接地/电源/对端连线。",
         "PIN_COUNT_MISMATCH": "该器件原理图符号提取脚数少于封装标称脚数，请对照原厂数据手册补全引脚并逐脚核验物理编号后再打样或上电。",
+        "PCB_NET_MISMATCH": "原理图与 PCB 焊盘网络分配存在差异，请在嘉立创EDA中执行「设计 -> 更新 PCB」并跑通原生 ERC/DRC。",
     }
     for issue in (diagnostics or {}).get("issues") or []:
         code = issue.get("code", "DIAG")
@@ -199,6 +200,18 @@ def _is_pin_software_gpio(pin: dict[str, Any]) -> bool:
     if "software_gpio" in pin:
         return bool(pin["software_gpio"])
     return pin.get("role") not in {"POWER", "RESET_BOOT", "CLOCK", "SWD", "USB"}
+
+
+def _parse_gpio_port_bit(pin_name: str) -> tuple[str, int] | None:
+    """从芯片引脚名（如 PA0、PA0/WKUP/ADC0、PB2/BOOT1）提取 GPIO 端口与位号。"""
+    for seg in re.split(r"[/\\,\s]+", str(pin_name or "")):
+        token = seg.strip().upper()
+        match = re.fullmatch(r"P([A-K])(\d{1,2})", token)
+        if match:
+            bit = int(match.group(2))
+            if 0 <= bit <= 31:
+                return (f"GPIO{match.group(1)}", bit)
+    return None
 
 
 def _build_pin_ident_map(signal_pins: list[dict[str, Any]]) -> dict[tuple[str, str], str]:
@@ -375,6 +388,7 @@ def render_board_pins_h(analysis: dict[str, Any]) -> str:
         f" * PinBridge-EDA 自动生成硬件引脚映射头文件",
         f" * 目标工程: {proj_name}",
         f" * 主控芯片: {mcu['designator']} ({mcu['name']}, {mcu.get('footprint', '')})",
+        " * 规范: 封装物理脚号 (*_NUM / *_PACKAGE_PIN) 与 MCU GPIO 端口位号 (*_GPIO_PORT / *_GPIO_BIT / *_GPIO_MASK) 严格分离，严禁将封装脚号直接传给 HAL GPIO 位掩码参数",
         " * 警告: 本文件由真实原理图网表自动提取并经零幻觉校验门禁核对，请勿手工伪造 @pinbridge 标记",
         " */",
         "",
@@ -399,9 +413,18 @@ def render_board_pins_h(analysis: dict[str, Any]) -> str:
         )
         pin_literal = pin_num if pin_num.isdigit() else _c_string_literal(pin_num)
 
-        hw_note = "" if _is_pin_software_gpio(p) else " 【专用硬件脚，禁止软件 GPIO 操作】"
+        is_sw_gpio = _is_pin_software_gpio(p)
+        hw_note = "" if is_sw_gpio else " 【专用硬件脚，禁止软件 GPIO 操作】"
         lines.append(f"/* [{role}] {mcu['designator']}.{pin_num} ({pin_name}) -> 对端: {peers_desc or '无'}{hw_note} */")
         lines.append(f"#define {prefix}_NUM {pin_literal} /* @pinbridge pin={pin_num} net={net} */")
+        lines.append(f"#define {prefix}_PACKAGE_PIN {pin_literal}")
+        if is_sw_gpio:
+            gpio_info = _parse_gpio_port_bit(pin_name)
+            if gpio_info is not None:
+                gpio_port, gpio_bit = gpio_info
+                lines.append(f"#define {prefix}_GPIO_PORT {_c_string_literal(gpio_port)}")
+                lines.append(f"#define {prefix}_GPIO_BIT {gpio_bit}U")
+                lines.append(f"#define {prefix}_GPIO_MASK (1U << {gpio_bit})")
         lines.append(f"#define {prefix}_NET {_c_string_literal(net)}")
         lines.append(f"#define {prefix}_MCU_PIN {_c_string_literal(pin_name)}")
         lines.append("")
@@ -433,6 +456,7 @@ def render_bringup_test_c(analysis: dict[str, Any]) -> str:
         " * 3) 如仅需纯软件模拟演示，请显式传入编译宏 -DPINBRIDGE_SIMULATION_ONLY。",
         " */",
         "#define PINBRIDGE_OK 0",
+        "#define PINBRIDGE_STATUS_MANUAL_CHECK 1",
         "#define PINBRIDGE_ERR_NOT_IMPLEMENTED (-100)",
         "",
         "#ifndef PINBRIDGE_HAL_PROVIDED",
@@ -488,11 +512,11 @@ def render_bringup_test_c(analysis: dict[str, Any]) -> str:
                 lines.append(f"    if (pinbridge_gpio_init({ident}_NUM, 1) != PINBRIDGE_OK) {{ failed += 1; }} /* {net} */")
                 lines.append(f"    if (pinbridge_gpio_write({ident}_NUM, 1) != PINBRIDGE_OK) {{ failed += 1; }}")
                 lines.append("    checked += 1;")
-        lines.append("    pinbridge_log(\"GPIO/KEY bring-up checked\");")
-        lines.append("    return (checked > 0 && failed == 0) ? 1 : 0;")
+        lines.append("    pinbridge_log(\"GPIO/KEY bring-up checked [MANUAL_CHECK: verify LED/KEY physically]\");")
+        lines.append("    return (checked > 0 && failed == 0) ? PINBRIDGE_STATUS_MANUAL_CHECK : 0;")
         lines.append("}")
         lines.append("")
-        test_calls.append("    passed += bringup_test_gpio_and_keys();")
+        test_calls.append("    if (bringup_test_gpio_and_keys() == PINBRIDGE_STATUS_MANUAL_CHECK) { manual_checks += 1; passed += 1; }")
 
     if summary["i2c_bus_count"] > 0:
         lines.append("static int bringup_test_i2c_buses(void) {")
@@ -546,6 +570,7 @@ def render_bringup_test_c(analysis: dict[str, Any]) -> str:
     total_stages = len(test_calls)
     lines.append("int main(void) {")
     lines.append("    int passed = 0;")
+    lines.append("    int manual_checks = 0;")
     lines.append(f"    int total_stages = {total_stages};")
     lines.append("#ifdef PINBRIDGE_SIMULATION_ONLY")
     lines.append(f"    pinbridge_log({_c_string_literal('[SIMULATION] PinBridge Bring-Up Demo: ' + mcu['name'])});")
@@ -553,6 +578,9 @@ def render_bringup_test_c(analysis: dict[str, Any]) -> str:
     lines.append(f"    pinbridge_log({_c_string_literal('PinBridge Bring-Up Start: ' + mcu['name'])});")
     lines.append("#endif")
     lines.extend(test_calls)
+    lines.append("    if (manual_checks > 0) {")
+    lines.append("        pinbridge_log(\"Manual visual/physical confirmation required for LED/KEY\");")
+    lines.append("    }")
     lines.append("    pinbridge_delay_ms(10);")
     lines.append("    return (total_stages > 0 && passed == total_stages) ? 0 : 1;")
     lines.append("}")
@@ -591,11 +619,13 @@ def render_markdown_report(
     """生成可读中文工程诊断与固件桥接报告（章节编号动态连续）。"""
     mcu = analysis.get("mcu")
     diag = analysis.get("diagnostics") or {}
-    pcb_note = (
-        "未包含 .epcb2 板图，已正常完成原理图体检与代码生成，仅跳过 PCB 图面检查"
-        if analysis.get("pcb_skipped")
-        else f"已识别 {analysis.get('pcb_count', 0)} 个 PCB 文档"
-    )
+    pcb_cons = analysis.get("pcb_consistency") or {}
+    if analysis.get("pcb_skipped"):
+        pcb_note = "未包含 .epcb2 板图，已正常完成原理图体检与代码生成，仅跳过 PCB 图面检查"
+    elif pcb_cons.get("summary_zh"):
+        pcb_note = f"已识别 {analysis.get('pcb_count', 0)} 个 PCB 文档（{pcb_cons['summary_zh']}）"
+    else:
+        pcb_note = f"已识别 {analysis.get('pcb_count', 0)} 个 PCB 文档"
     section_no = 1
     lines = [
         f"# PinBridge-EDA 工程分析与固件桥接报告：{analysis.get('project_name') or '未命名工程'}",

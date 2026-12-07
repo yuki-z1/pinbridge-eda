@@ -118,8 +118,14 @@ class TestFirmwareGenAndVerifier(unittest.TestCase):
 
             hdr = Path(res["files"]["header"]).read_text(encoding="utf-8")
             self.assertIn("PIN_LED_STAT_NUM 1", hdr)
+            self.assertIn("PIN_LED_STAT_PACKAGE_PIN 1", hdr)
+            self.assertIn('PIN_LED_STAT_GPIO_PORT "GPIOA"', hdr)
+            self.assertIn("PIN_LED_STAT_GPIO_BIT 0U", hdr)
+            self.assertIn("PIN_LED_STAT_GPIO_MASK (1U << 0)", hdr)
             self.assertIn("PIN_KEY_USER_NUM 2", hdr)
             self.assertIn("PIN_I2C_SCL_NUM 3", hdr)
+            src = Path(res["files"]["source"]).read_text(encoding="utf-8")
+            self.assertIn("PINBRIDGE_STATUS_MANUAL_CHECK", src)
 
     def test_verifier_blocks_hallucinated_pin_and_net_mismatch(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -139,6 +145,48 @@ class TestFirmwareGenAndVerifier(unittest.TestCase):
             joined = "\n".join(verify_res["errors"])
             self.assertIn("HALLUCINATED_PIN", joined)
             self.assertIn("NET_MISMATCH", joined)
+
+            # 兼容 *_PACKAGE_PIN 与 10u 无符号后缀，并能拦截 *_PACKAGE_PIN 宏值篡改
+            pkg_ok_header = "\n".join(
+                [
+                    "#ifndef PKG_OK_H",
+                    "#define PKG_OK_H",
+                    "#define BOARD_LED_PACKAGE_PIN 1u /* @pinbridge pin=1 net=LED_STAT */",
+                    "#define BOARD_KEY_PACKAGE_PIN 2U /* @pinbridge pin=2 net=KEY_USER */",
+                    "#define BOARD_SCL_PACKAGE_PIN 3UL /* @pinbridge pin=3 net=I2C_SCL */",
+                    "#define BOARD_SDA_PACKAGE_PIN 5 /* @pinbridge pin=5 net=None */",
+                    "#define BOARD_TX_PACKAGE_PIN 6 /* @pinbridge pin=6 net=None */",
+                    "#define BOARD_RX_PACKAGE_PIN 7 /* @pinbridge pin=7 net=None */",
+                    "#endif",
+                ]
+            )
+            # 该合成板仅连接 1/2/3 三根信号脚，5/6/7 未连接，故仅写 1/2/3 即可覆盖 100%
+            pkg_ok_min = "\n".join(
+                [
+                    "#ifndef PKG_OK_H",
+                    "#define PKG_OK_H",
+                    "#define BOARD_LED_PACKAGE_PIN 1u /* @pinbridge pin=1 net=LED_STAT */",
+                    "#define BOARD_KEY_PACKAGE_PIN 2U /* @pinbridge pin=2 net=KEY_USER */",
+                    "#define BOARD_SCL_PACKAGE_PIN 3UL /* @pinbridge pin=3 net=I2C_SCL */",
+                    "#endif",
+                ]
+            )
+            pkg_res = verify_generated_header(pkg_ok_min, analysis["mcu"])
+            self.assertTrue(pkg_res["ok"], pkg_res)
+
+            pkg_bad = "\n".join(
+                [
+                    "#ifndef PKG_BAD_H",
+                    "#define PKG_BAD_H",
+                    "#define BOARD_LED_PACKAGE_PIN 9u /* @pinbridge pin=1 net=LED_STAT */",
+                    "#define BOARD_KEY_PACKAGE_PIN 2u /* @pinbridge pin=2 net=KEY_USER */",
+                    "#define BOARD_SCL_PACKAGE_PIN 3u /* @pinbridge pin=3 net=I2C_SCL */",
+                    "#endif",
+                ]
+            )
+            pkg_bad_res = verify_generated_header(pkg_bad, analysis["mcu"])
+            self.assertFalse(pkg_bad_res["ok"])
+            self.assertIn("MACRO_PIN_MISMATCH", "\n".join(pkg_bad_res["errors"]))
 
     def test_faulty_project_blocks_firmware_generation_and_writes_report(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -571,6 +619,9 @@ class TestFirmwareGenAndVerifier(unittest.TestCase):
             hdr_text = Path(res["files"]["header"]).read_text(encoding="utf-8")
             for macro in ("PIN_NRST_NUM", "PIN_BOOT0_NUM", "PIN_OSC_IN_NUM", "PIN_SWDIO_NUM"):
                 self.assertIn(macro, hdr_text)
+            for forbidden_gpio in ("PIN_NRST_GPIO_MASK", "PIN_BOOT0_GPIO_MASK", "PIN_OSC_IN_GPIO_MASK", "PIN_SWDIO_GPIO_MASK"):
+                self.assertNotIn(forbidden_gpio, hdr_text)
+            self.assertIn("PIN_BOOT1_GPIO_MASK (1U << 2)", hdr_text)
             self.assertIn("禁止软件 GPIO 操作", hdr_text)
 
             src_text = Path(res["files"]["source"]).read_text(encoding="utf-8")

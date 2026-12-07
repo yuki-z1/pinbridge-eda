@@ -18,6 +18,7 @@ def _write_eprj3_variant(
     ticket_offset: int = 0,
     led_pin: str = "PA0",
     led_footprint: str = "0603",
+    led_lcsc_id: str = "C2286",
     add_pullup: bool = False,
 ) -> Path:
     """构造可控制坐标噪音或真实电气改版的合成 .eprj3 工程。"""
@@ -87,7 +88,7 @@ def _write_eprj3_variant(
         f'{{"type":"ATTR","ticket":{t + 52},"id":"cl_2"}}||{{"parentId":"c_led_{t}","key":"Value","value":"RED_LED"}}|',
         f'{{"type":"ATTR","ticket":{t + 53},"id":"cl_3"}}||{{"parentId":"c_led_{t}","key":"Symbol","value":"sym_2pin"}}|',
         f'{{"type":"ATTR","ticket":{t + 54},"id":"cl_4"}}||{{"parentId":"c_led_{t}","key":"Supplier Footprint","value":"{led_footprint}"}}|',
-        f'{{"type":"ATTR","ticket":{t + 55},"id":"cl_5"}}||{{"parentId":"c_led_{t}","key":"Supplier Part","value":"C2286"}}|',
+        f'{{"type":"ATTR","ticket":{t + 55},"id":"cl_5"}}||{{"parentId":"c_led_{t}","key":"Supplier Part","value":"{led_lcsc_id}"}}|',
         f'{{"type":"WIRE","ticket":{t + 60},"id":"w_led"}}||{{"zIndex":1}}|',
         f'{{"type":"LINE","ticket":{t + 61},"id":"l_led"}}||{{"startX":{led_x + 20},"startY":{led_y},"endX":{mcu_x - 40},"endY":{led_y},"lineGroup":"w_led"}}|',
         f'{{"type":"ATTR","ticket":{t + 62},"id":"wa_led"}}||{{"parentId":"w_led","key":"NET","value":"LED_STATUS"}}|',
@@ -177,6 +178,21 @@ class TestDiffEngine(unittest.TestCase):
             md_text = render_diff_markdown(res)
             self.assertIn("信号换脚清单", md_text)
             self.assertIn("LED_STATUS", md_text)
+            self.assertIn("FOOTPRINT_LCSC_MISMATCH", md_text)
+            self.assertEqual(len(res["warnings"]), 1)
+            self.assertEqual(res["warnings"][0]["code"], "FOOTPRINT_LCSC_MISMATCH")
+            self.assertEqual(res["warnings"][0]["designator"], "LED1")
+
+            # 若同步更换了立创 C 码，不应误报 FOOTPRINT_LCSC_MISMATCH
+            v2_synced = _write_eprj3_variant(
+                root / "v2_synced",
+                name="RevBoard",
+                led_pin="PA1",
+                led_footprint="0805",
+                led_lcsc_id="C84256",
+            )
+            synced_res = diff_projects(v1, v2_synced)
+            self.assertEqual(synced_res["warnings"], [])
 
             report_only_dir = root / "diff_report_only"
             ro_res = write_diff_bundle(v1, v2, report_only_dir, report_only=True)

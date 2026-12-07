@@ -1278,6 +1278,7 @@ def run_schematic_diagnostics(
     parsed_project: dict[str, Any],
     topology: dict[str, Any],
     mcu: dict[str, Any] | None = None,
+    pcb_consistency: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """执行假连接拼写、单端悬空网络、重复位号与物料完整性确定性体检。"""
     issues: list[dict[str, Any]] = []
@@ -1552,10 +1553,204 @@ def run_schematic_diagnostics(
                         }
                     )
 
+    if pcb_consistency and pcb_consistency.get("checked") and not pcb_consistency.get("ok"):
+        targets: list[str] = []
+        for des in (pcb_consistency.get("only_in_schematic") or [])[:5]:
+            targets.append(des)
+        for des in (pcb_consistency.get("only_in_pcb") or [])[:5]:
+            if des not in targets:
+                targets.append(des)
+        for mm in (pcb_consistency.get("mismatches") or [])[:5]:
+            des = str(mm.get("designator") or "")
+            if des and des not in targets:
+                targets.append(des)
+        issues.append(
+            {
+                "code": "PCB_NET_MISMATCH",
+                "severity": "warning",
+                "message": str(pcb_consistency.get("summary_zh") or "原理图与 PCB 焊盘网络存在不一致"),
+                "targets": targets,
+            }
+        )
+
     return {
         "issue_count": len(issues),
         "issues": issues,
         "part_class_summary": dict(part_class_counts),
+    }
+
+
+def _check_pcb_net_consistency(
+    parsed_project: dict[str, Any],
+    topology: dict[str, Any],
+) -> dict[str, Any] | None:
+    """对比离线原理图拓扑与 PCB 焊盘 PAD_NET 网络分配一致性（不替代原生走线/铜皮 DRC）。"""
+    pcbs = parsed_project.get("pcbs") or []
+    if not pcbs:
+        return None
+
+    pcb_id_to_des: dict[str, str] = {}
+    pcb_all_designators: set[str] = set()
+    pcb_pads_by_des: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+
+    for pcb in pcbs:
+        for comp in pcb.get("components") or []:
+            des = str(comp.get("designator") or "").strip()
+            cid = str(comp.get("id") or "").strip()
+            if des and cid:
+                pcb_id_to_des[cid] = des
+                pcb_all_designators.add(des)
+
+        for rec in (pcb.get("records") or {}).values():
+            if rec.get("type") != "PAD_NET":
+                continue
+            raw_id = rec.get("id")
+            if isinstance(raw_id, str) and raw_id.startswith("["):
+                try:
+                    raw_id = json.loads(raw_id)
+                except json.JSONDecodeError:
+                    raw_id = None
+            if not isinstance(raw_id, list) or len(raw_id) < 3:
+                continue
+            cid = str(raw_id[1])
+            pad_num = str(raw_id[2]).strip()
+            pad_net = str((rec.get("data") or {}).get("padNet") or "").strip()
+            des = pcb_id_to_des.get(cid)
+            if des and pad_num:
+                pcb_pads_by_des[des][pad_num].add(pad_net)
+
+    if not pcb_pads_by_des:
+        return {
+            "checked": False,
+            "ok": True,
+            "summary_zh": "PCB 文档不含 PAD_NET 焊盘网络记录，已跳过焊盘一致性比对",
+        }
+
+    sch_nets = topology.get("nets") or {}
+    sch_pins_by_des: dict[str, dict[str, tuple[str, bool]]] = defaultdict(dict)
+    for comp in (topology.get("components") or {}).values():
+        des = str(comp.get("designator") or "").strip()
+        if not des:
+            continue
+        for pin in comp.get("pins") or []:
+            pnum = str(pin.get("pin_num") or "").strip()
+            if not pnum:
+                continue
+            net = str(pin.get("net") or "").strip()
+            is_auto = bool((sch_nets.get(net) or {}).get("auto")) if net else False
+            sch_pins_by_des[des][pnum] = (net, is_auto)
+
+    sch_des = set(sch_pins_by_des.keys())
+    pcb_des_with_pads = set(pcb_pads_by_des.keys())
+    pcb_non_electrical = sorted(pcb_all_designators - pcb_des_with_pads)
+    only_in_sch = sorted(sch_des - pcb_des_with_pads)
+    only_in_pcb = sorted(pcb_des_with_pads - sch_des)
+
+    checked_pins = 0
+    matched_pins = 0
+    mismatches: list[dict[str, Any]] = []
+    auto_net_pcb_groups: dict[str, set[str]] = defaultdict(set)
+
+    for des in sorted(sch_des & pcb_des_with_pads):
+        sp = sch_pins_by_des[des]
+        pp = pcb_pads_by_des[des]
+        for pnum in sorted(sp, key=lambda x: (0, int(x)) if x.isdigit() else (1, x)):
+            snet, is_auto = sp[pnum]
+            if pnum not in pp:
+                if snet:
+                    checked_pins += 1
+                    mismatches.append(
+                        {
+                            "designator": des,
+                            "pin_num": pnum,
+                            "schematic_net": snet,
+                            "pcb_net": None,
+                            "reason": "PCB 缺少对应编号焊盘",
+                        }
+                    )
+                continue
+
+            checked_pins += 1
+            pnets = {n for n in pp[pnum] if n}
+            if not snet:
+                if pnets:
+                    mismatches.append(
+                        {
+                            "designator": des,
+                            "pin_num": pnum,
+                            "schematic_net": "<未连接>",
+                            "pcb_net": ",".join(sorted(pnets)),
+                            "reason": "原理图未连但 PCB 焊盘挂有网络",
+                        }
+                    )
+                else:
+                    matched_pins += 1
+            elif is_auto:
+                if not pnets:
+                    mismatches.append(
+                        {
+                            "designator": des,
+                            "pin_num": pnum,
+                            "schematic_net": snet,
+                            "pcb_net": "<未连接>",
+                            "reason": "原理图匿名网络在 PCB 焊盘未分配网络",
+                        }
+                    )
+                else:
+                    auto_net_pcb_groups[snet].update(pnets)
+                    matched_pins += 1
+            else:
+                if snet in pnets:
+                    matched_pins += 1
+                else:
+                    mismatches.append(
+                        {
+                            "designator": des,
+                            "pin_num": pnum,
+                            "schematic_net": snet,
+                            "pcb_net": ",".join(sorted(pnets)) or "<未连接>",
+                            "reason": "原理图与 PCB 焊盘网络名不一致",
+                        }
+                    )
+
+    for auto_net, pcb_net_set in sorted(auto_net_pcb_groups.items()):
+        if len(pcb_net_set) > 1:
+            mismatches.append(
+                {
+                    "designator": "*",
+                    "pin_num": "*",
+                    "schematic_net": auto_net,
+                    "pcb_net": ",".join(sorted(pcb_net_set)),
+                    "reason": "同一原理图匿名网络在 PCB 上映射到多个不同网络名",
+                }
+            )
+
+    ok = not only_in_sch and not only_in_pcb and not mismatches
+    if ok:
+        extra = f"，另含无电气焊盘图形件 {', '.join(pcb_non_electrical[:6])}" if pcb_non_electrical else ""
+        summary_zh = (
+            f"原理图与 PCB 焊盘网络一致（{len(sch_des)} 器件 / {matched_pins} 引脚匹配{extra}；"
+            "仍需原生 ERC/DRC 核验走线与铜皮）"
+        )
+    else:
+        summary_zh = (
+            f"原理图与 PCB 焊盘存在差异（仅原理图 {len(only_in_sch)} 件、仅 PCB {len(only_in_pcb)} 件、"
+            f"引脚网络不匹配 {len(mismatches)} 处）"
+        )
+
+    return {
+        "checked": True,
+        "ok": ok,
+        "schematic_components": len(sch_des),
+        "pcb_electrical_components": len(pcb_des_with_pads),
+        "pcb_non_electrical_components": pcb_non_electrical,
+        "checked_pins": checked_pins,
+        "matched_pins": matched_pins,
+        "mismatch_count": len(mismatches),
+        "only_in_schematic": only_in_sch[:20],
+        "only_in_pcb": only_in_pcb[:20],
+        "mismatches": mismatches[:20],
+        "summary_zh": summary_zh,
     }
 
 
@@ -1846,7 +2041,8 @@ def analyze_project(
     parsed = parse_eprj3_project(project_path)
     topology = build_project_topology(parsed)
     mcu = extract_mcu_pinmap(topology, mcu_designator=mcu_designator)
-    diagnostics = run_schematic_diagnostics(parsed, topology, mcu=mcu)
+    pcb_consistency = _check_pcb_net_consistency(parsed, topology)
+    diagnostics = run_schematic_diagnostics(parsed, topology, mcu=mcu, pcb_consistency=pcb_consistency)
     health = parsed.get("project_health") or {}
     result = {
         "project_name": topology["project_name"] or Path(parsed["project_root"]).name,
@@ -1860,6 +2056,7 @@ def analyze_project(
         "schematic_count": len(parsed.get("schematics") or []),
         "pcb_count": len(parsed.get("pcbs") or []),
         "pcb_layers": _detect_pcb_layers(parsed),
+        "pcb_consistency": pcb_consistency,
         "parse_warnings": parsed["warnings"],
         "component_count": len(topology["components"]),
         "net_count": len(topology["nets"]),

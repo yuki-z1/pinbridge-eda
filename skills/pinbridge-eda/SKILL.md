@@ -42,7 +42,8 @@ description: >-
    - 未对接真实外设驱动的 HAL 桩函数**严禁默认返回“通过”或伪造有效回包**（默认必须返回明确未实现错误码如 `PINBRIDGE_ERR_NOT_IMPLEMENTED`；如仅做纯模拟演示，须通过显式宏 `PINBRIDGE_SIMULATION_ONLY` 启用并在输出明确标注 `SIMULATION`）。
 
 ### 「草稿交付 vs 上电放行」边界（必守）
-- 只要工具返回 **`0 error`**（即使存在 `warning` 如 `I2C_MISSING_PULLUP`、`PIN_COUNT_MISMATCH`、`FLOATING_COMPONENT_TERMINAL`，或处于离线无原生 DRC 模式），**默认仍应生成并交付 `board_pins.h` 与 `bringup_test.c` 工程草稿并运行 `verify`**（禁止过度保守导致既不交付草稿也不运行校验）。
+- 只要工具返回 **`0 error`**（即使存在 `warning` 如 `I2C_MISSING_PULLUP`、`PIN_COUNT_MISMATCH`、`FLOATING_COMPONENT_TERMINAL`、`PCB_NET_MISMATCH`，或处于离线无原生 DRC 模式），**默认仍应生成并交付 `board_pins.h` 与 `bringup_test.c` 工程草稿并运行 `verify`**（禁止过度保守导致既不交付草稿也不运行校验）。
+- 若工程包含 `.epcb2`（`pcb_consistency.checked == true`），应同步核对原理图与 PCB 焊盘网络一致性，并显式提醒用户仍需原生 ERC/DRC 检查走线连通性与铜皮；运行 `diff` 时若出现 `FOOTPRINT_LCSC_MISMATCH` 告警（封装变更但立创 C 码未同步），须在报告中重点提示核对物料一致性。
 - 与此同时，必须在报告与回复开头醒目标明：**「此为基于当前原理图的工程草稿与人工必查清单，不构成实物打样或通电安全签核」**，并逐条列出所有未消除风险供人工确认。
 
 ---
@@ -59,9 +60,9 @@ description: >-
 - **MUST NOT** 只运行不带 `--provider` 的 `pinbridge generate` 后，直接把生成的原始模板 `board_pins.h` / `bringup_test.c` 当成最终成品交付给用户。
 - **MUST** 先执行 `analyze <project_dir> --compact --json`（写代码用；若需深度审查全板器件、稳压器、保险丝、接插件与供电轨，可额外执行不带 `--compact` 的完整 `analyze <project_dir> --json`，直接读取顶层非空 `components`、`key_components`、`power_summary`），拿全真实硬件真相（引脚物理号、有效电平、外部上下拉、I2C 上拉电源轨电压、外设型号与通信总线）。
 - **MUST** 由你（AI 宿主）基于上述真实信息**亲手编写或实质性升级** `board_pins.h` 与 `bringup_test.c`：
-  - `board_pins.h`：包含真实引脚号、网络名、外设有效电平/上下拉/开漏配置注释，以及具体外设参数/寄存器/I2C 地址等板级常量；
-  - `bringup_test.c`：包含分阶段通电自检逻辑（如按键防粘连、安全驱动 LED/点阵、传感器 ID 读取、Flash JEDEC ID 核验等）与可移植 HAL 宏隔离；
-  - **专用硬件脚禁操作硬约束**：凡 `analyze` 返回 `software_gpio: false` 的专用硬件脚（明确无 GPIO 能力的 `NRST`/`RESET`、`BOOT0`、电源/地，以及实际连接了晶振、SWD/JTAG 下载排针或 **USB 差分接口 `USB_DM`/`USB_DP`/`PA11`/`PA12`** 的复用脚，具体以 `analyze` 返回的 `software_gpio` 字段为准），**仅在 `board_pins.h` 中做引脚锚点与注释声明，严禁在 `bringup_test.c` 中调用任何 GPIO 读写或配置函数**（`hal_gpio_config`/`hal_gpio_read`/`hal_gpio_write` 等）；`PB2/BOOT1` 及实际作为普通 GPIO 使用的复用脚保持 `software_gpio: true`，正常对待；
+  - `board_pins.h`：**严格分离封装物理脚号（`*_NUM` / `*_PACKAGE_PIN`）与 MCU GPIO 端口/位掩码（`*_GPIO_PORT` / `*_GPIO_BIT` / `*_GPIO_MASK`）**，严禁把 LQFP 封装物理脚号直接传给 HAL GPIO 位掩码参数；包含网络名、外设有效电平/上下拉/开漏配置注释，以及具体外设参数/寄存器/I2C 地址等板级常量；
+  - `bringup_test.c`：包含分阶段通电自检逻辑（如按键防粘连、安全驱动 LED/点阵、传感器 ID 读取、Flash JEDEC ID 核验等）与可移植 HAL 宏隔离；**对 LED 目视和按键读取等无法闭环自证的阶段使用 `PINBRIDGE_STATUS_MANUAL_CHECK` 语义，严禁伪报自动 `PASS`**；
+  - **专用硬件脚禁操作硬约束**：凡 `analyze` 返回 `software_gpio: false` 的专用硬件脚（明确无 GPIO 能力的 `NRST`/`RESET`、`BOOT0`、电源/地，以及实际连接了晶振、SWD/JTAG 下载排针或 **USB 差分接口 `USB_DM`/`USB_DP`/`PA11`/`PA12`** 的复用脚，具体以 `analyze` 返回的 `software_gpio` 字段为准），**仅在 `board_pins.h` 中做引脚锚点与注释声明，严禁在 `board_pins.h` 输出 GPIO 掩码宏或在 `bringup_test.c` 中调用任何 GPIO 读写或配置函数**（`hal_gpio_config`/`hal_gpio_read`/`hal_gpio_write` 等）；`PB2/BOOT1` 及实际作为普通 GPIO 使用的复用脚保持 `software_gpio: true`，正常对待；
   - **外部传感器回包校验与 HAL 桩隔离**：外部传感器读取测试（如 I2C 状态字 / WHO_AM_I / SPI Flash JEDEC ID）应主动判别全 `0x00` 或全 `0xFF` 等异常回包并判错；**默认未对接真实驱动的 HAL 桩函数必须返回明确未实现码（`PINBRIDGE_ERR_NOT_IMPLEMENTED`），严禁默认返回伪造的“通过/有效器件 ID”**；如需纯软件模拟演示，必须通过 `#ifdef PINBRIDGE_SIMULATION_ONLY` 显式隔离并在运行输出中标注 `SIMULATION`。
 
 ### 铁律 2 · 严禁跳过双安检
@@ -104,15 +105,31 @@ description: >-
 
 /* PA0 -> LED_STATUS: LED1 阴极经 R1(1k) 接地（高电平有效，推挽输出） */
 #define PIN_LED_STATUS_NUM 10 /* @pinbridge pin=10 net=LED_STATUS */
+#define PIN_LED_STATUS_PACKAGE_PIN 10u
+#define PIN_LED_STATUS_GPIO_PORT "GPIOA"
+#define PIN_LED_STATUS_GPIO_BIT 0u
+#define PIN_LED_STATUS_GPIO_MASK (1u << 0)
 #define LED_STATUS_ACTIVE_HIGH 1
 
 /* PA1 -> KEY_USER: SW1 另一端接地且无外部上拉（低电平有效，须开内部上拉） */
 #define PIN_KEY_USER_NUM 11 /* @pinbridge pin=11 net=KEY_USER */
+#define PIN_KEY_USER_PACKAGE_PIN 11u
+#define PIN_KEY_USER_GPIO_PORT "GPIOA"
+#define PIN_KEY_USER_GPIO_BIT 1u
+#define PIN_KEY_USER_GPIO_MASK (1u << 1)
 #define KEY_USER_ACTIVE_LOW 1
 
 /* PB6/PB7 -> I2C1: 经 R4/R5(4.7k) 上拉至 VCC_3V3（须配开漏输出 AF_OD） */
 #define PIN_I2C1_SCL_NUM 42 /* @pinbridge pin=42 net=I2C1_SCL */
+#define PIN_I2C1_SCL_PACKAGE_PIN 42u
+#define PIN_I2C1_SCL_GPIO_PORT "GPIOB"
+#define PIN_I2C1_SCL_GPIO_BIT 6u
+#define PIN_I2C1_SCL_GPIO_MASK (1u << 6)
 #define PIN_I2C1_SDA_NUM 43 /* @pinbridge pin=43 net=I2C1_SDA */
+#define PIN_I2C1_SDA_PACKAGE_PIN 43u
+#define PIN_I2C1_SDA_GPIO_PORT "GPIOB"
+#define PIN_I2C1_SDA_GPIO_BIT 7u
+#define PIN_I2C1_SDA_GPIO_MASK (1u << 7)
 
 #endif /* BOARD_PINS_H */
 ```
@@ -121,7 +138,7 @@ description: >-
 
 1. **电源脚不计入覆盖率**：`role == "POWER"` 的引脚不参与信号脚覆盖率统计，不要为电源脚瞎写 `@pinbridge` 标注；若要对某信号脚写，也必须保证 `pin=<num>` 与 `net=<net>` 真实存在。
 2. **信号脚必须 100% 覆盖**：`analyze --compact --json` 中所有 `net != null` 且 `role != "POWER"` 的主控引脚，**MUST** 全部在 `board_pins.h` 中出现对应的 `/* @pinbridge pin=<num> net=<net> */` 标注，覆盖率必须达到 `100%`（`1.0`）。
-3. **`*_NUM` 宏值必须严格等于 `pin=<num>`**：凡是同行定义以 `_NUM` 结尾的宏（如 `#define PIN_KEY_USER_NUM 11 /* @pinbridge pin=11 net=KEY_USER */`），宏展开值必须与 `pin=` 完全一致；`net=` 必须与网表网络名**区分大小写逐字一致**，不可改名或省略。
+3. **`*_NUM` / `*_PACKAGE_PIN` 宏值必须严格等于 `pin=<num>`**：凡是同行定义以 `_NUM` 或 `_PACKAGE_PIN` 结尾的宏（如 `#define PIN_KEY_USER_NUM 11 /* @pinbridge pin=11 net=KEY_USER */` 或 `#define BOARD_KEY_PACKAGE_PIN 11u /* @pinbridge pin=11 net=KEY_USER */`），宏展开值剥离 `u`/`UL` 后缀后必须与 `pin=` 完全一致；`net=` 必须与网表网络名**区分大小写逐字一致**，不可改名或省略。
 4. **严禁重复 `#define` 同名宏**：全头文件内（除 `#ifndef GUARD` 紧跟的 `#define GUARD` 外）绝不允许出现两个同名的 `#define` 宏。
 5. **C 代码必须兼容 ANSI C / `sdcc`**：本机 C 语法检查可能调用 `sdcc`、`gcc` 或 `clang`。编写 `bringup_test.c` 时**MUST**遵守：
    - 所有局部变量声明必须放在函数或 `{}` 代码块**最开头**（禁止在语句中间 `for (int i = 0; ...)` 或混写变量声明）；

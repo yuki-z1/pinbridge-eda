@@ -100,6 +100,30 @@ def _compact_analyze_payload(payload: dict[str, Any]) -> dict[str, Any]:
     if health.get("status") == "ok":
         payload.pop("file_checklist", None)
 
+    pcb_cons = payload.get("pcb_consistency")
+    if isinstance(pcb_cons, dict):
+        compact_pcb_cons: dict[str, Any] = {
+            "checked": bool(pcb_cons.get("checked")),
+            "ok": bool(pcb_cons.get("ok", True)),
+            "summary_zh": pcb_cons.get("summary_zh") or "",
+        }
+        if pcb_cons.get("checked"):
+            for k in (
+                "schematic_components",
+                "pcb_electrical_components",
+                "pcb_non_electrical_components",
+                "checked_pins",
+                "matched_pins",
+                "mismatch_count",
+            ):
+                if k in pcb_cons:
+                    compact_pcb_cons[k] = pcb_cons[k]
+            if not pcb_cons.get("ok"):
+                compact_pcb_cons["only_in_schematic"] = (pcb_cons.get("only_in_schematic") or [])[:10]
+                compact_pcb_cons["only_in_pcb"] = (pcb_cons.get("only_in_pcb") or [])[:10]
+                compact_pcb_cons["mismatches"] = (pcb_cons.get("mismatches") or [])[:10]
+        payload["pcb_consistency"] = compact_pcb_cons
+
     mcu_obj = payload.get("mcu")
     if isinstance(mcu_obj, dict) and isinstance(mcu_obj.get("pins"), list):
         unconnected_pins: list[str] = []
@@ -212,6 +236,8 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
     )
     if analysis.get("pcb_skipped"):
         print("PCB 状态: 当前工程未包含 .epcb2 板图，已跳过 PCB 检查。")
+    elif isinstance(analysis.get("pcb_consistency"), dict) and analysis["pcb_consistency"].get("summary_zh"):
+        print(f"PCB 焊盘一致性: {analysis['pcb_consistency']['summary_zh']}")
     mcu = analysis.get("mcu")
     if mcu:
         print(

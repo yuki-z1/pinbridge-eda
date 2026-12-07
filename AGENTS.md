@@ -26,12 +26,12 @@
 2. **异常分级处置与草稿交付边界**：
    - `is_orphan_index=true` / `status="incomplete"`：停手并请用户补全含 `sch/` 的完整工程文件夹。
    - 存在 `parse_warnings` 或 `severity=="error"`（如 `NET_CASE_MISMATCH`、`DUPLICATE_DESIGNATOR`）：禁止写代码，只输出人话定位与修复建议。
-   - 工具返回 **`0 error`**（即使存在 `I2C_MISSING_PULLUP`、`PIN_COUNT_MISMATCH` 等 `warning` 或处于离线无原生 DRC 模式）：**仍应默认生成并交付 `board_pins.h` 与 `bringup_test.c` 工程草稿并运行 `verify`**，同时在报告与回复中醒目标明“此为基于当前原理图的草稿与人工必查清单，不构成实物打样或通电安全签核”。
+   - 工具返回 **`0 error`**（即使含 `I2C_MISSING_PULLUP`/`PIN_COUNT_MISMATCH`/`PCB_NET_MISMATCH` 等 `warning` 或无原生 DRC）：**仍默认交付 `board_pins.h` 与 `bringup_test.c` 草稿并跑 `verify`**，同时醒目标明“此为草稿与人工必查清单，不构成打样或上电签核”。含 `.epcb2` 时关注 `pcb_consistency`（焊盘网络比对，不替代原生走线 DRC）；`diff` 关注 `FOOTPRINT_LCSC_MISMATCH` 封装/C 码错配告警。
    - `mcu=null`（纯无源/电源板）：保留网表与 BOM 体检并跳过固件生成，提示冷门主控可用 `--mcu <位号>`。
-3. **编写固件（禁偷懒与禁伪报通过）**：依据真实极性与总线写入 `board_pins.h`（带 `/* @pinbridge pin=<num> net=<net> */`，100% 覆盖非 `POWER` 信号脚，不给 `POWER` 脚写 `@pinbridge`）与严格 ANSI C / `sdcc` 兼容的 `bringup_test.c`：
-   - **`software_gpio: false` 专用硬件脚**（`NRST`/`RESET`、`BOOT0`、电源/地、晶振、SWD 调试口及 **USB 差分脚 `USB_DM`/`USB_DP`/`PA11`/`PA12`**，以 `analyze` 返回的 `software_gpio` 为准）**仅在 `board_pins.h` 声明锚点，严禁在 `bringup_test.c` 调用任何 GPIO 配置/读写函数**。
-   - 默认未对接驱动的 HAL 桩必须返回 `PINBRIDGE_ERR_NOT_IMPLEMENTED`（仅显式开启 `PINBRIDGE_SIMULATION_ONLY` 才可做纯模拟演示并标注 `SIMULATION`）。
-4. **强制双安检**：运行 `verify "<工程路径>" --header ... --source ... --json`，必须 `"ok": true` 且 `"signal_coverage": 1.0` 才可交付草稿。
+3. **编写固件（禁偷懒与禁伪报通过）**：依据真实极性与总线写入 `board_pins.h`（带 `/* @pinbridge pin=<num> net=<net> */`，100% 覆盖非 `POWER` 信号脚，不给 `POWER` 脚写 `@pinbridge`；**严格分离封装物理脚号 `*_NUM` / `*_PACKAGE_PIN` 与 MCU GPIO 位掩码 `*_GPIO_PORT` / `*_GPIO_BIT` / `*_GPIO_MASK`**）与严格 ANSI C / `sdcc` 兼容的 `bringup_test.c`：
+   - **`software_gpio: false` 专用硬件脚**（`NRST`/`RESET`、`BOOT0`、电源/地、晶振、SWD 调试口及 **USB 差分脚 `USB_DM`/`USB_DP`/`PA11`/`PA12`**，以 `analyze` 返回的 `software_gpio` 为准）**仅在 `board_pins.h` 声明锚点，严禁在 `bringup_test.c` 生成 GPIO 掩码宏或调用任何 GPIO 操作**。
+   - LED/按键自检采用 `MANUAL_CHECK` 语义（绝不伪报自动 `PASS`）；默认未对接驱动的 HAL 桩必须返回 `PINBRIDGE_ERR_NOT_IMPLEMENTED`（仅显式开启 `PINBRIDGE_SIMULATION_ONLY` 才可模拟并标注 `SIMULATION`）。
+4. **强制双安检**：运行 `verify "<工程路径>" --header ... --source ... --json`（同时核对 `*_NUM` / `*_PACKAGE_PIN` 及 `10u` 无符号后缀），必须 `"ok": true` 且 `"signal_coverage": 1.0` 才可交付草稿。
 
 ## 5. 按需高级功能（非默认）
 - 常规任务**严禁主动调用** `generate --provider` 或生成「上电前安全核查 / 外设驱动模板 / BOM 优化与替代建议」；仅用户点名需要时按需生成，且开头固定附注：`> 结果仅供参考，通电与打样前请人工复核。`

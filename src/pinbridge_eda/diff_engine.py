@@ -120,6 +120,44 @@ def _diff_components(
     return changes
 
 
+def _collect_diff_warnings(
+    v1_comps: dict[str, dict[str, str]],
+    v2_comps: dict[str, dict[str, str]],
+    component_changes: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """检出改版中封装已变更但立创 C 码未同步更新等 SMT 隐患告警。"""
+    warnings: list[dict[str, Any]] = []
+    for ch in component_changes:
+        if ch.get("change") != "modified":
+            continue
+        fields = ch.get("fields") or {}
+        if "footprint" not in fields:
+            continue
+        des = str(ch.get("designator") or "").strip()
+        fp_before = str((fields.get("footprint") or {}).get("before") or "").strip()
+        fp_after = str((fields.get("footprint") or {}).get("after") or "").strip()
+        c1 = v1_comps.get(des) or {}
+        c2 = v2_comps.get(des) or {}
+        lcsc1 = str(c1.get("lcsc_id") or "").strip()
+        lcsc2 = str(c2.get("lcsc_id") or "").strip()
+        if fp_before and fp_after and fp_before != fp_after and lcsc1 and lcsc1 == lcsc2:
+            warnings.append(
+                {
+                    "code": "FOOTPRINT_LCSC_MISMATCH",
+                    "severity": "warning",
+                    "designator": des,
+                    "footprint_before": fp_before,
+                    "footprint_after": fp_after,
+                    "lcsc_id": lcsc2,
+                    "message": (
+                        f"器件 {des} 封装由 {fp_before} 变更为 {fp_after}，"
+                        f"但立创物料 C 码仍为 {lcsc2}（未同步更新），打样/SMT 贴片前请核对封装与料号一致性"
+                    ),
+                }
+            )
+    return warnings
+
+
 def _diff_explicit_nets(
     v1_topo: dict[str, Any],
     v2_topo: dict[str, Any],
@@ -364,6 +402,7 @@ def diff_projects(
     v2_comps = _aggregate_components_by_designator(v2_snap["topology"])
 
     component_changes = _diff_components(v1_comps, v2_comps)
+    diff_warnings = _collect_diff_warnings(v1_comps, v2_comps, component_changes)
     net_changes = _diff_explicit_nets(v1_snap["topology"], v2_snap["topology"])
     mcu_change, pin_changes, remapped_signals = _diff_mcu_and_pins(v1_snap, v2_snap)
 
@@ -427,9 +466,11 @@ def diff_projects(
             "pin_changes": len(pin_changes),
             "remapped_signals": len(remapped_signals),
             "net_changes": len(net_changes),
+            "warnings": len(diff_warnings),
         },
         "mcu_change": mcu_change,
         "component_changes": component_changes,
+        "warnings": diff_warnings,
         "pin_changes": pin_changes,
         "remapped_signals": remapped_signals,
         "net_changes": net_changes,
@@ -444,25 +485,30 @@ def diff_projects(
 def render_diff_markdown(diff_res: dict[str, Any]) -> str:
     """将语义 Diff 结果渲染为中文改版影响评估与固件同步报告。"""
     counts = diff_res.get("summary_counts") or {}
+    diff_warnings = diff_res.get("warnings") or []
+    section_no = 1
     lines = [
         f"# PinBridge-EDA 改版语义 Diff 报告：{diff_res['v1_project']} -> {diff_res['v2_project']}",
         "",
-        "## 1. 变更总览",
+        f"## {section_no}. 变更总览",
         f"- **是否存在电气/固件语义变更**：{'是' if diff_res['has_semantic_changes'] else '否（仅坐标、ticket 或图元排布噪音）'}",
         f"- **器件增删改**：{counts.get('component_changes', 0)} 项",
         f"- **主控引脚变更**：{counts.get('pin_changes', 0)} 项",
         f"- **信号换脚重映射**：{counts.get('remapped_signals', 0)} 项",
         f"- **显式网络增删**：{counts.get('net_changes', 0)} 项",
     ]
+    if diff_warnings:
+        lines.append(f"- **物料/封装一致性告警**：{len(diff_warnings)} 项")
     if diff_res.get("report_only"):
         lines.append("- **输出模式**：仅报告模式（`--report-only`，未生成 `board_pins.patch` 代码补丁）")
     lines.append("")
+    section_no += 1
 
     remapped = diff_res.get("remapped_signals") or []
     if remapped:
         lines.extend(
             [
-                "## 2. 信号换脚清单",
+                f"## {section_no}. 信号换脚清单",
                 "",
                 "| 网络名 | 角色 | V1 原引脚 | V2 新引脚 |",
                 "| :--- | :--- | :--- | :--- |",
@@ -474,12 +520,13 @@ def render_diff_markdown(diff_res: dict[str, Any]) -> str:
                 f"| Pin {item['to_pin']} (`{item['to_pin_name']}`) |"
             )
         lines.append("")
+        section_no += 1
 
     pin_changes = diff_res.get("pin_changes") or []
     if pin_changes:
         lines.extend(
             [
-                "## 3. 主控 MCU 引脚变更明细",
+                f"## {section_no}. 主控 MCU 引脚变更明细",
                 "",
                 "| 引脚 | 引脚名 | 变更类型 | V1 状态 | V2 状态 |",
                 "| :--- | :--- | :--- | :--- | :--- |",
@@ -492,12 +539,13 @@ def render_diff_markdown(diff_res: dict[str, Any]) -> str:
                 f"| {pch['pin_num']} | `{pch['pin_name']}` | `{pch['change']}` | `{v1_desc}` | `{v2_desc}` |"
             )
         lines.append("")
+        section_no += 1
 
     comp_changes = diff_res.get("component_changes") or []
     if comp_changes:
         lines.extend(
             [
-                "## 4. 器件与 BOM 属性变更",
+                f"## {section_no}. 器件与 BOM 属性变更",
                 "",
                 "| 位号 | 变更类型 | 变更详情 |",
                 "| :--- | :--- | :--- |",
@@ -516,22 +564,32 @@ def render_diff_markdown(diff_res: dict[str, Any]) -> str:
                 detail = f"移除 `{before.get('name', '')}` ({before.get('footprint', '')})"
             lines.append(f"| `{cch['designator']}` | `{cch['change']}` | {detail} |")
         lines.append("")
+        section_no += 1
+
+    if diff_warnings:
+        lines.extend([f"## {section_no}. 物料与封装一致性告警", ""])
+        for warn in diff_warnings:
+            lines.append(f"- **[{str(warn.get('severity') or 'warning').upper()}] `{warn.get('code')}`**：{warn.get('message')}")
+            lines.append("  - 建议操作：在嘉立创EDA中核对目标封装对应的立创商城 C 码并同步更新器件属性。")
+        lines.append("")
+        section_no += 1
 
     ht = diff_res.get("highlight_targets") or {}
     lines.extend(
         [
-            "## 5. 推荐编辑器实时高亮目标",
+            f"## {section_no}. 推荐编辑器实时高亮目标",
             f"- **器件位号**：{', '.join(ht.get('components') or []) or '无'}",
             f"- **网络名称**：{', '.join(ht.get('nets') or []) or '无'}",
             "",
         ]
     )
+    section_no += 1
 
     patch_text = diff_res.get("header_patch") or ""
     if patch_text:
         lines.extend(
             [
-                "## 6. `board_pins.h` 固件同步补丁（Unified Diff）",
+                f"## {section_no}. `board_pins.h` 固件同步补丁（Unified Diff）",
                 "",
                 "```diff",
                 patch_text.rstrip("\n"),

@@ -85,10 +85,14 @@ def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None)
                 )
                 continue
 
-            # 若同行定义了 *_NUM 宏，则进一步核对宏值是否等于 claimed_pin
-            if def_m and def_m.group(1).endswith("_NUM") and def_m.group(2):
+            # 若同行定义了 *_NUM 或 *_PACKAGE_PIN 宏，则进一步核对宏值是否等于 claimed_pin（兼容 10u/10UL 后缀）
+            if def_m and def_m.group(1).endswith(("_NUM", "_PACKAGE_PIN")) and def_m.group(2):
                 val_raw = _TAG_RE.sub("", def_m.group(2)).strip().strip('"')
-                if val_raw != claimed_pin:
+                if claimed_pin.isdigit() and re.fullmatch(r"\d+[uUlL]*", val_raw):
+                    val_cmp = re.sub(r"[uUlL]+$", "", val_raw)
+                else:
+                    val_cmp = val_raw
+                if val_cmp != claimed_pin:
                     errors.append(
                         f"MACRO_PIN_MISMATCH: 第 {line_no} 行宏 {def_m.group(1)} 值为 '{val_raw}'，与标注 pin={claimed_pin} 不符"
                     )

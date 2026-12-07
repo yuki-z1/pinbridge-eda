@@ -9,11 +9,11 @@
 > 在仓库根目录运行以下命令（安装后可用 `pinbridge` 替代 `python -m pinbridge_eda`）：
 
 ### 1. `01_normal_stm32_board`（正常参考样例：STM32F103 全物理脚号多外设板）
-- **校准边界与工程内容**：按 ST / Sensirion / Winbond 官方数据手册逐脚校准物理脚号，共 16 颗器件（全含封装与立创 C 码）：
+- **校准边界与工程内容**：按 ST / Sensirion / Winbond 官方数据手册逐脚校准物理脚号，共 21 颗器件（全含封装与立创 C 码）：
   - `U1 (STM32F103C8T6 / LQFP-48, C8734)`：完整 48 脚物理编号（`NRST=7`、`PA0=10`、`PA1=11`、`PA4~PA7=14~17`、`PA9/PA10=30/31`、`SWDIO/SWCLK=34/37`、`PB6/PB7=42/43`、`BOOT0=44` 及标准 `VBAT`/`VDD`/`VSS`/`VDDA`/`VSSA`）；
-  - `U2 (SHT30-DIS / DFN-8, C77052)`：完整 8 脚物理定义（`1=SDA, 2=ADDR(GND), 3=ALERT, 4=SCL, 5=VDD, 6=nRESET(VCC_3V3), 7=R(GND), 8=VSS`）；
-  - `U3 (W25Q64JVSSIQ / SOIC-8, C179171)`：完整 8 脚物理定义（`1=/CS, 2=DO, 3=/WP, 4=GND, 5=DI, 6=CLK, 7=/HOLD, 8=VCC`）；
-  - 外围包含极性明确（`A`/`K`）的 `LED1` + `R1(1k)`、按键 `SW1`、`I2C` 外部 `4.7kΩ` 上拉电阻 `R4/R5`、`NRST` 上拉与滤波 `R3/C4`、`BOOT0` 下拉 `R6`、去耦电容 `C1~C3(100nF)` 及 `UART`/`SWD` 调试排针 `J1/J2`。
+  - `U2 (SHT30-DIS / DFN-8, C77052)`：完整 8 脚物理定义（`1=SDA, 2=ADDR(GND), 3=ALERT, 4=SCL, 5=VDD, 6=nRESET(经 R7 10k 上拉至 VCC_3V3), 7=R(GND), 8=VSS`）；
+  - `U3 (W25Q64JVSSIQ / SOIC-8, C179171)`：完整 8 脚物理定义（`1=/CS(经 R8 10k 上拉至 VCC_3V3), 2=DO, 3=/WP, 4=GND, 5=DI, 6=CLK, 7=/HOLD, 8=VCC`）；
+  - 外围包含极性明确（`A`/`K`）的 `LED1` + `R1(1k)`、按键 `SW1`、`I2C` 外部 `4.7kΩ` 上拉电阻 `R4/R5`、`NRST` 上拉与滤波 `R3/C4`、`BOOT0` 下拉 `R6`、SHT30 `nRESET` 上拉 `R7`、Flash `/CS` 上拉 `R8`、多路电源去耦电容 `C1~C3/C6/C7(100nF)` + `C5(1uF)` 及 `UART`/`SWD` 调试排针 `J1/J2`。
 - **一键运行**：
   ```powershell
   $env:PYTHONPATH = "src"
@@ -53,7 +53,7 @@
   python -m pinbridge_eda diff examples/03_revision_v1_v2/v1 examples/03_revision_v1_v2/v2 --out outputs/ex03_report_only --report-only
   ```
 - **预期结果**：
-  - 彻底过滤坐标与 `ticket` 噪音，仅检出 1 处换脚（`LED_STATUS: Pin 10 PA0 -> Pin 11 PA1`）、1 处新增信号（`I2C1_SCL`）与 2 处 BOM 变更，生成精确的 `board_pins.patch`、`diff_report.md` 与编辑器高亮目标清单（追加 `--report-only` 时仅输出报告与 JSON，不生成 `.patch`）。
+  - 彻底过滤坐标与 `ticket` 噪音，仅检出 1 处换脚（`LED_STATUS: Pin 10 PA0 -> Pin 11 PA1`）、1 处新增信号（`I2C1_SCL`）、2 处 BOM 变更以及 1 条封装/料号一致性告警（`FOOTPRINT_LCSC_MISMATCH`: `LED1` 封装改为 `0805` 但仍沿用 `0603` 物料 `C2286`），生成精确的 `board_pins.patch`、`diff_report.md` 与编辑器高亮目标清单（追加 `--report-only` 时仅输出报告与 JSON，不生成 `.patch`）。
 
 ---
 

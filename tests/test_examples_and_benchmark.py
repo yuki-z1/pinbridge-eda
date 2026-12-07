@@ -35,13 +35,21 @@ class TestExamplesAndBenchmark(unittest.TestCase):
             res01 = generate_firmware_bundle(ex01, tmp_path / "ex01")
             self.assertTrue(res01["ok"], res01)
             self.assertFalse(res01["blocked"])
-            self.assertEqual(res01["analysis"]["component_count"], 16)
+            self.assertEqual(res01["analysis"]["component_count"], 21)
+            self.assertEqual(res01["analysis"]["net_count"], 18)
             self.assertEqual(len(res01["analysis"]["parse_warnings"]), 0)
             issues01 = res01["analysis"]["diagnostics"]["issues"]
             self.assertEqual(issues01, [])
             self.assertEqual(res01["verification"]["signal_coverage"], 1.0)
             self.assertEqual(res01["verification"]["checked_pins"], 14)
             self.assertTrue(res01["syntax_check"]["ok"])
+            hdr01 = (tmp_path / "ex01" / "board_pins.h").read_text(encoding="utf-8")
+            self.assertIn("PIN_LED_STATUS_PACKAGE_PIN 10", hdr01)
+            self.assertIn('PIN_LED_STATUS_GPIO_PORT "GPIOA"', hdr01)
+            self.assertIn("PIN_LED_STATUS_GPIO_MASK (1U << 0)", hdr01)
+            self.assertNotIn("PIN_NRST_GPIO_MASK", hdr01)
+            src01 = (tmp_path / "ex01" / "bringup_test.c").read_text(encoding="utf-8")
+            self.assertIn("PINBRIDGE_STATUS_MANUAL_CHECK", src01)
             report01 = (tmp_path / "ex01" / "report.md").read_text(encoding="utf-8")
             self.assertIn("Basic Part", report01)
             self.assertIn("Extended Part", report01)
@@ -70,6 +78,8 @@ class TestExamplesAndBenchmark(unittest.TestCase):
         self.assertEqual(diff03["remapped_signals"][0]["net"], "LED_STATUS")
         self.assertEqual(diff03["remapped_signals"][0]["from_pin"], "10")
         self.assertEqual(diff03["remapped_signals"][0]["to_pin"], "11")
+        diff_warn_codes = {w["code"] for w in diff03.get("warnings") or []}
+        self.assertIn("FOOTPRINT_LCSC_MISMATCH", diff_warn_codes)
 
     def test_benchmark_dry_run_and_tiered_mock_evaluation(self) -> None:
         config_path = _REPO_ROOT / "benchmarks" / "models_matrix.example.json"
