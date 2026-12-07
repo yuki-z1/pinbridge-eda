@@ -354,8 +354,9 @@ def diff_projects(
     v1_path: str | Path,
     v2_path: str | Path,
     v1_header_path: str | Path | None = None,
+    report_only: bool = False,
 ) -> dict[str, Any]:
-    """执行 V1→V2 原理图语义 Diff，过滤坐标/ticket 噪音并生成 board_pins.h 补丁。"""
+    """执行 V1→V2 原理图语义 Diff，过滤坐标/ticket 噪音；可选仅输出报告不生成代码补丁。"""
     v1_snap = _load_snapshot(v1_path)
     v2_snap = _load_snapshot(v2_path)
 
@@ -387,7 +388,7 @@ def diff_projects(
     header_patch = ""
     patch_added = 0
     patch_removed = 0
-    if v1_header is not None and v2_header is not None and (has_semantic_changes or v1_header_path is not None):
+    if not report_only and v1_header is not None and v2_header is not None and (has_semantic_changes or v1_header_path is not None):
         diff_lines = list(
             difflib.unified_diff(
                 v1_header.splitlines(),
@@ -398,7 +399,11 @@ def diff_projects(
             )
         )
         if diff_lines:
-            header_patch = "\n".join(diff_lines) + "\n"
+            patch_notice = [
+                "# PinBridge-EDA 自动生成的 board_pins.h 改版同步补丁",
+                "# 声明：当前对比基于原理图提取的符号脚号与网络拓扑；应用补丁及打样/上电前，请对照原厂数据手册人工核验物理脚号与电气兼容性。",
+            ]
+            header_patch = "\n".join(patch_notice + diff_lines) + "\n"
             for line in diff_lines:
                 if line.startswith("+") and not line.startswith("+++"):
                     patch_added += 1
@@ -429,6 +434,7 @@ def diff_projects(
         "remapped_signals": remapped_signals,
         "net_changes": net_changes,
         "highlight_targets": highlight_targets,
+        "report_only": bool(report_only),
         "header_patch": header_patch,
         "patch_lines_added": patch_added,
         "patch_lines_removed": patch_removed,
@@ -447,8 +453,10 @@ def render_diff_markdown(diff_res: dict[str, Any]) -> str:
         f"- **主控引脚变更**：{counts.get('pin_changes', 0)} 项",
         f"- **信号换脚重映射**：{counts.get('remapped_signals', 0)} 项",
         f"- **显式网络增删**：{counts.get('net_changes', 0)} 项",
-        "",
     ]
+    if diff_res.get("report_only"):
+        lines.append("- **输出模式**：仅报告模式（`--report-only`，未生成 `board_pins.patch` 代码补丁）")
+    lines.append("")
 
     remapped = diff_res.get("remapped_signals") or []
     if remapped:
@@ -540,9 +548,10 @@ def write_diff_bundle(
     v2_path: str | Path,
     out_dir: str | Path,
     v1_header_path: str | Path | None = None,
+    report_only: bool = False,
 ) -> dict[str, Any]:
-    """执行语义 Diff 并将报告、JSON 摘要与 .patch 补丁写出到指定目录。"""
-    diff_res = diff_projects(v1_path, v2_path, v1_header_path=v1_header_path)
+    """执行语义 Diff 并将报告、JSON 摘要与可选 .patch 补丁写出到指定目录。"""
+    diff_res = diff_projects(v1_path, v2_path, v1_header_path=v1_header_path, report_only=report_only)
     out_path = Path(out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
 
@@ -555,7 +564,7 @@ def write_diff_bundle(
         "report": str(report_file),
         "summary": str(summary_file),
     }
-    if diff_res.get("header_patch"):
+    if not report_only and diff_res.get("header_patch"):
         patch_file = out_path / "board_pins.patch"
         patch_file.write_text(diff_res["header_patch"], encoding="utf-8")
         files["patch"] = str(patch_file)

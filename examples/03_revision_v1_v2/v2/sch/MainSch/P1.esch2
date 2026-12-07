@@ -1,43 +1,43 @@
 {"type": "DOCHEAD", "ticket": 5000}||{"docType": "SYMBOL", "uuid": "sym_mcu"}|
 {"type": "META", "id": "META", "ticket": 5001}||{"docType": 2}|
 {"type": "PIN", "id": "sym_mcu_p1", "ticket": 5002}||{"x": -40, "y": 50}|
-{"type": "ATTR", "id": "sym_mcu_p1_n", "ticket": 5003}||{"parentId": "sym_mcu_p1", "key": "Pin Number", "value": "1"}|
+{"type": "ATTR", "id": "sym_mcu_p1_n", "ticket": 5003}||{"parentId": "sym_mcu_p1", "key": "Pin Number", "value": "10"}|
 {"type": "ATTR", "id": "sym_mcu_p1_m", "ticket": 5004}||{"parentId": "sym_mcu_p1", "key": "Pin Name", "value": "PA0"}|
 {"type": "PIN", "id": "sym_mcu_p2", "ticket": 5005}||{"x": -40, "y": 40}|
-{"type": "ATTR", "id": "sym_mcu_p2_n", "ticket": 5006}||{"parentId": "sym_mcu_p2", "key": "Pin Number", "value": "2"}|
+{"type": "ATTR", "id": "sym_mcu_p2_n", "ticket": 5006}||{"parentId": "sym_mcu_p2", "key": "Pin Number", "value": "11"}|
 {"type": "ATTR", "id": "sym_mcu_p2_m", "ticket": 5007}||{"parentId": "sym_mcu_p2", "key": "Pin Name", "value": "PA1"}|
 {"type": "PIN", "id": "sym_mcu_p3", "ticket": 5008}||{"x": -40, "y": 30}|
-{"type": "ATTR", "id": "sym_mcu_p3_n", "ticket": 5009}||{"parentId": "sym_mcu_p3", "key": "Pin Number", "value": "3"}|
+{"type": "ATTR", "id": "sym_mcu_p3_n", "ticket": 5009}||{"parentId": "sym_mcu_p3", "key": "Pin Number", "value": "7"}|
 {"type": "ATTR", "id": "sym_mcu_p3_m", "ticket": 5010}||{"parentId": "sym_mcu_p3", "key": "Pin Name", "value": "NRST"}|
 {"type": "PIN", "id": "sym_mcu_p4", "ticket": 5011}||{"x": -40, "y": 10}|
-{"type": "ATTR", "id": "sym_mcu_p4_n", "ticket": 5012}||{"parentId": "sym_mcu_p4", "key": "Pin Number", "value": "4"}|
-{"type": "ATTR", "id": "sym_mcu_p4_m", "ticket": 5013}||{"parentId": "sym_mcu_p4", "key": "Pin Name", "value": "VCC"}|
+{"type": "ATTR", "id": "sym_mcu_p4_n", "ticket": 5012}||{"parentId": "sym_mcu_p4", "key": "Pin Number", "value": "24"}|
+{"type": "ATTR", "id": "sym_mcu_p4_m", "ticket": 5013}||{"parentId": "sym_mcu_p4", "key": "Pin Name", "value": "VDD_1"}|
 {"type": "PIN", "id": "sym_mcu_p5", "ticket": 5014}||{"x": -40, "y": 0}|
-{"type": "ATTR", "id": "sym_mcu_p5_n", "ticket": 5015}||{"parentId": "sym_mcu_p5", "key": "Pin Number", "value": "5"}|
-{"type": "ATTR", "id": "sym_mcu_p5_m", "ticket": 5016}||{"parentId": "sym_mcu_p5", "key": "Pin Name", "value": "GND"}|
+{"type": "ATTR", "id": "sym_mcu_p5_n", "ticket": 5015}||{"parentId": "sym_mcu_p5", "key": "Pin Number", "value": "23"}|
+{"type": "ATTR", "id": "sym_mcu_p5_m", "ticket": 5016}||{"parentId": "sym_mcu_p5", "key": "Pin Name", "value": "VSS_1"}|
 {"type": "PIN", "id": "sym_mcu_p6", "ticket": 5017}||{"x": 40, "y": 50}|
-{"type": "ATTR", "id": "sym_mcu_p6_n", "ticket": 5018}||{"parentId": "sym_mcu_p6", "key": "Pin Number", "value": "6"}|
+{"type": "ATTR", "id": "sym_mcu_p6_n", "ticket": 5018}||{"parentId": "sym_mcu_p6", "key": "Pin Number", "value": "42"}|
 {"type": "ATTR", "id": "sym_mcu_p6_m", "ticket": 5019}||{"parentId": "sym_mcu_p6", "key": "Pin Name", "value": "PB6"}|
 {"type": "PIN", "id": "sym_mcu_p7", "ticket": 5020}||{"x": 40, "y": 40}|
-{"type": "ATTR", "id": "sym_mcu_p7_n", "ticket": 5021}||{"parentId": "sym_mcu_p7", "key": "Pin Number", "value": "7"}|
+{"type": "ATTR", "id": "sym_mcu_p7_n", "ticket": 5021}||{"parentId": "sym_mcu_p7", "key": "Pin Number", "value": "43"}|
 {"type": "ATTR", "id": "sym_mcu_p7_m", "ticket": 5022}||{"parentId": "sym_mcu_p7", "key": "Pin Name", "value": "PB7"}|
 {"type": "PIN", "id": "sym_mcu_p8", "ticket": 5023}||{"x": 40, "y": 30}|
-{"type": "ATTR", "id": "sym_mcu_p8_n", "ticket": 5024}||{"parentId": "sym_mcu_p8", "key": "Pin Number", "value": "8"}|
+{"type": "ATTR", "id": "sym_mcu_p8_n", "ticket": 5024}||{"parentId": "sym_mcu_p8", "key": "Pin Number", "value": "30"}|
 {"type": "ATTR", "id": "sym_mcu_p8_m", "ticket": 5025}||{"parentId": "sym_mcu_p8", "key": "Pin Name", "value": "PA9"}|
 {"type": "PIN", "id": "sym_mcu_p9", "ticket": 5026}||{"x": 40, "y": 20}|
-{"type": "ATTR", "id": "sym_mcu_p9_n", "ticket": 5027}||{"parentId": "sym_mcu_p9", "key": "Pin Number", "value": "9"}|
+{"type": "ATTR", "id": "sym_mcu_p9_n", "ticket": 5027}||{"parentId": "sym_mcu_p9", "key": "Pin Number", "value": "31"}|
 {"type": "ATTR", "id": "sym_mcu_p9_m", "ticket": 5028}||{"parentId": "sym_mcu_p9", "key": "Pin Name", "value": "PA10"}|
 {"type": "PIN", "id": "sym_mcu_p10", "ticket": 5029}||{"x": 40, "y": 10}|
-{"type": "ATTR", "id": "sym_mcu_p10_n", "ticket": 5030}||{"parentId": "sym_mcu_p10", "key": "Pin Number", "value": "10"}|
+{"type": "ATTR", "id": "sym_mcu_p10_n", "ticket": 5030}||{"parentId": "sym_mcu_p10", "key": "Pin Number", "value": "14"}|
 {"type": "ATTR", "id": "sym_mcu_p10_m", "ticket": 5031}||{"parentId": "sym_mcu_p10", "key": "Pin Name", "value": "PA4"}|
 {"type": "PIN", "id": "sym_mcu_p11", "ticket": 5032}||{"x": 40, "y": 0}|
-{"type": "ATTR", "id": "sym_mcu_p11_n", "ticket": 5033}||{"parentId": "sym_mcu_p11", "key": "Pin Number", "value": "11"}|
+{"type": "ATTR", "id": "sym_mcu_p11_n", "ticket": 5033}||{"parentId": "sym_mcu_p11", "key": "Pin Number", "value": "15"}|
 {"type": "ATTR", "id": "sym_mcu_p11_m", "ticket": 5034}||{"parentId": "sym_mcu_p11", "key": "Pin Name", "value": "PA5"}|
 {"type": "PIN", "id": "sym_mcu_p12", "ticket": 5035}||{"x": 40, "y": -10}|
-{"type": "ATTR", "id": "sym_mcu_p12_n", "ticket": 5036}||{"parentId": "sym_mcu_p12", "key": "Pin Number", "value": "12"}|
+{"type": "ATTR", "id": "sym_mcu_p12_n", "ticket": 5036}||{"parentId": "sym_mcu_p12", "key": "Pin Number", "value": "16"}|
 {"type": "ATTR", "id": "sym_mcu_p12_m", "ticket": 5037}||{"parentId": "sym_mcu_p12", "key": "Pin Name", "value": "PA6"}|
 {"type": "PIN", "id": "sym_mcu_p13", "ticket": 5038}||{"x": 40, "y": -20}|
-{"type": "ATTR", "id": "sym_mcu_p13_n", "ticket": 5039}||{"parentId": "sym_mcu_p13", "key": "Pin Number", "value": "13"}|
+{"type": "ATTR", "id": "sym_mcu_p13_n", "ticket": 5039}||{"parentId": "sym_mcu_p13", "key": "Pin Number", "value": "17"}|
 {"type": "ATTR", "id": "sym_mcu_p13_m", "ticket": 5040}||{"parentId": "sym_mcu_p13", "key": "Pin Name", "value": "PA7"}|
 {"type": "DOCHEAD", "ticket": 5041}||{"docType": "SYMBOL", "uuid": "sym_2pin"}|
 {"type": "META", "id": "META", "ticket": 5042}||{"docType": 2}|

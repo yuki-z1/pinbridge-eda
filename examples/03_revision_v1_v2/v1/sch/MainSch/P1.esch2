@@ -1,43 +1,43 @@
 {"type": "DOCHEAD", "ticket": 1}||{"docType": "SYMBOL", "uuid": "sym_mcu"}|
 {"type": "META", "id": "META", "ticket": 2}||{"docType": 2}|
 {"type": "PIN", "id": "sym_mcu_p1", "ticket": 3}||{"x": -40, "y": 50}|
-{"type": "ATTR", "id": "sym_mcu_p1_n", "ticket": 4}||{"parentId": "sym_mcu_p1", "key": "Pin Number", "value": "1"}|
+{"type": "ATTR", "id": "sym_mcu_p1_n", "ticket": 4}||{"parentId": "sym_mcu_p1", "key": "Pin Number", "value": "10"}|
 {"type": "ATTR", "id": "sym_mcu_p1_m", "ticket": 5}||{"parentId": "sym_mcu_p1", "key": "Pin Name", "value": "PA0"}|
 {"type": "PIN", "id": "sym_mcu_p2", "ticket": 6}||{"x": -40, "y": 40}|
-{"type": "ATTR", "id": "sym_mcu_p2_n", "ticket": 7}||{"parentId": "sym_mcu_p2", "key": "Pin Number", "value": "2"}|
+{"type": "ATTR", "id": "sym_mcu_p2_n", "ticket": 7}||{"parentId": "sym_mcu_p2", "key": "Pin Number", "value": "11"}|
 {"type": "ATTR", "id": "sym_mcu_p2_m", "ticket": 8}||{"parentId": "sym_mcu_p2", "key": "Pin Name", "value": "PA1"}|
 {"type": "PIN", "id": "sym_mcu_p3", "ticket": 9}||{"x": -40, "y": 30}|
-{"type": "ATTR", "id": "sym_mcu_p3_n", "ticket": 10}||{"parentId": "sym_mcu_p3", "key": "Pin Number", "value": "3"}|
+{"type": "ATTR", "id": "sym_mcu_p3_n", "ticket": 10}||{"parentId": "sym_mcu_p3", "key": "Pin Number", "value": "7"}|
 {"type": "ATTR", "id": "sym_mcu_p3_m", "ticket": 11}||{"parentId": "sym_mcu_p3", "key": "Pin Name", "value": "NRST"}|
 {"type": "PIN", "id": "sym_mcu_p4", "ticket": 12}||{"x": -40, "y": 10}|
-{"type": "ATTR", "id": "sym_mcu_p4_n", "ticket": 13}||{"parentId": "sym_mcu_p4", "key": "Pin Number", "value": "4"}|
-{"type": "ATTR", "id": "sym_mcu_p4_m", "ticket": 14}||{"parentId": "sym_mcu_p4", "key": "Pin Name", "value": "VCC"}|
+{"type": "ATTR", "id": "sym_mcu_p4_n", "ticket": 13}||{"parentId": "sym_mcu_p4", "key": "Pin Number", "value": "24"}|
+{"type": "ATTR", "id": "sym_mcu_p4_m", "ticket": 14}||{"parentId": "sym_mcu_p4", "key": "Pin Name", "value": "VDD_1"}|
 {"type": "PIN", "id": "sym_mcu_p5", "ticket": 15}||{"x": -40, "y": 0}|
-{"type": "ATTR", "id": "sym_mcu_p5_n", "ticket": 16}||{"parentId": "sym_mcu_p5", "key": "Pin Number", "value": "5"}|
-{"type": "ATTR", "id": "sym_mcu_p5_m", "ticket": 17}||{"parentId": "sym_mcu_p5", "key": "Pin Name", "value": "GND"}|
+{"type": "ATTR", "id": "sym_mcu_p5_n", "ticket": 16}||{"parentId": "sym_mcu_p5", "key": "Pin Number", "value": "23"}|
+{"type": "ATTR", "id": "sym_mcu_p5_m", "ticket": 17}||{"parentId": "sym_mcu_p5", "key": "Pin Name", "value": "VSS_1"}|
 {"type": "PIN", "id": "sym_mcu_p6", "ticket": 18}||{"x": 40, "y": 50}|
-{"type": "ATTR", "id": "sym_mcu_p6_n", "ticket": 19}||{"parentId": "sym_mcu_p6", "key": "Pin Number", "value": "6"}|
+{"type": "ATTR", "id": "sym_mcu_p6_n", "ticket": 19}||{"parentId": "sym_mcu_p6", "key": "Pin Number", "value": "42"}|
 {"type": "ATTR", "id": "sym_mcu_p6_m", "ticket": 20}||{"parentId": "sym_mcu_p6", "key": "Pin Name", "value": "PB6"}|
 {"type": "PIN", "id": "sym_mcu_p7", "ticket": 21}||{"x": 40, "y": 40}|
-{"type": "ATTR", "id": "sym_mcu_p7_n", "ticket": 22}||{"parentId": "sym_mcu_p7", "key": "Pin Number", "value": "7"}|
+{"type": "ATTR", "id": "sym_mcu_p7_n", "ticket": 22}||{"parentId": "sym_mcu_p7", "key": "Pin Number", "value": "43"}|
 {"type": "ATTR", "id": "sym_mcu_p7_m", "ticket": 23}||{"parentId": "sym_mcu_p7", "key": "Pin Name", "value": "PB7"}|
 {"type": "PIN", "id": "sym_mcu_p8", "ticket": 24}||{"x": 40, "y": 30}|
-{"type": "ATTR", "id": "sym_mcu_p8_n", "ticket": 25}||{"parentId": "sym_mcu_p8", "key": "Pin Number", "value": "8"}|
+{"type": "ATTR", "id": "sym_mcu_p8_n", "ticket": 25}||{"parentId": "sym_mcu_p8", "key": "Pin Number", "value": "30"}|
 {"type": "ATTR", "id": "sym_mcu_p8_m", "ticket": 26}||{"parentId": "sym_mcu_p8", "key": "Pin Name", "value": "PA9"}|
 {"type": "PIN", "id": "sym_mcu_p9", "ticket": 27}||{"x": 40, "y": 20}|
-{"type": "ATTR", "id": "sym_mcu_p9_n", "ticket": 28}||{"parentId": "sym_mcu_p9", "key": "Pin Number", "value": "9"}|
+{"type": "ATTR", "id": "sym_mcu_p9_n", "ticket": 28}||{"parentId": "sym_mcu_p9", "key": "Pin Number", "value": "31"}|
 {"type": "ATTR", "id": "sym_mcu_p9_m", "ticket": 29}||{"parentId": "sym_mcu_p9", "key": "Pin Name", "value": "PA10"}|
 {"type": "PIN", "id": "sym_mcu_p10", "ticket": 30}||{"x": 40, "y": 10}|
-{"type": "ATTR", "id": "sym_mcu_p10_n", "ticket": 31}||{"parentId": "sym_mcu_p10", "key": "Pin Number", "value": "10"}|
+{"type": "ATTR", "id": "sym_mcu_p10_n", "ticket": 31}||{"parentId": "sym_mcu_p10", "key": "Pin Number", "value": "14"}|
 {"type": "ATTR", "id": "sym_mcu_p10_m", "ticket": 32}||{"parentId": "sym_mcu_p10", "key": "Pin Name", "value": "PA4"}|
 {"type": "PIN", "id": "sym_mcu_p11", "ticket": 33}||{"x": 40, "y": 0}|
-{"type": "ATTR", "id": "sym_mcu_p11_n", "ticket": 34}||{"parentId": "sym_mcu_p11", "key": "Pin Number", "value": "11"}|
+{"type": "ATTR", "id": "sym_mcu_p11_n", "ticket": 34}||{"parentId": "sym_mcu_p11", "key": "Pin Number", "value": "15"}|
 {"type": "ATTR", "id": "sym_mcu_p11_m", "ticket": 35}||{"parentId": "sym_mcu_p11", "key": "Pin Name", "value": "PA5"}|
 {"type": "PIN", "id": "sym_mcu_p12", "ticket": 36}||{"x": 40, "y": -10}|
-{"type": "ATTR", "id": "sym_mcu_p12_n", "ticket": 37}||{"parentId": "sym_mcu_p12", "key": "Pin Number", "value": "12"}|
+{"type": "ATTR", "id": "sym_mcu_p12_n", "ticket": 37}||{"parentId": "sym_mcu_p12", "key": "Pin Number", "value": "16"}|
 {"type": "ATTR", "id": "sym_mcu_p12_m", "ticket": 38}||{"parentId": "sym_mcu_p12", "key": "Pin Name", "value": "PA6"}|
 {"type": "PIN", "id": "sym_mcu_p13", "ticket": 39}||{"x": 40, "y": -20}|
-{"type": "ATTR", "id": "sym_mcu_p13_n", "ticket": 40}||{"parentId": "sym_mcu_p13", "key": "Pin Number", "value": "13"}|
+{"type": "ATTR", "id": "sym_mcu_p13_n", "ticket": 40}||{"parentId": "sym_mcu_p13", "key": "Pin Number", "value": "17"}|
 {"type": "ATTR", "id": "sym_mcu_p13_m", "ticket": 41}||{"parentId": "sym_mcu_p13", "key": "Pin Name", "value": "PA7"}|
 {"type": "DOCHEAD", "ticket": 42}||{"docType": "SYMBOL", "uuid": "sym_2pin"}|
 {"type": "META", "id": "META", "ticket": 43}||{"docType": 2}|

@@ -166,6 +166,7 @@ class TestDiffEngine(unittest.TestCase):
             self.assertIn("--- a/board_pins.h", res["header_patch"])
             self.assertIn("+++ b/board_pins.h", res["header_patch"])
             self.assertIn("PIN_LED_STATUS_NUM", res["header_patch"])
+            self.assertIn("声明：当前对比基于原理图提取的符号脚号与网络拓扑", res["header_patch"])
             self.assertGreater(res["patch_lines_added"], 0)
             self.assertGreater(res["patch_lines_removed"], 0)
 
@@ -176,6 +177,16 @@ class TestDiffEngine(unittest.TestCase):
             md_text = render_diff_markdown(res)
             self.assertIn("信号换脚清单", md_text)
             self.assertIn("LED_STATUS", md_text)
+
+            report_only_dir = root / "diff_report_only"
+            ro_res = write_diff_bundle(v1, v2, report_only_dir, report_only=True)
+            self.assertTrue(ro_res["report_only"])
+            self.assertEqual(ro_res["header_patch"], "")
+            self.assertNotIn("patch", ro_res["files"])
+            self.assertFalse((report_only_dir / "board_pins.patch").exists())
+            self.assertTrue((report_only_dir / "diff_report.md").is_file())
+            self.assertTrue((report_only_dir / "diff_summary.json").is_file())
+            self.assertIn("--report-only", (report_only_dir / "diff_report.md").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

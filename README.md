@@ -18,8 +18,14 @@
 
 ## 方式二：我有本地 AI 助理（Agent / Harness 一句话调用）
 
+> **AI Agent / Harness 核心 4 条硬规则（必看，不折叠）**：
+> 1. **免 `pip install` 零依赖部署**：未克隆先 `git clone --depth 1 https://github.com/yuki-z1/pinbridge-eda.git`（仅需 Python 3.10+ 标准库，**严禁 `pip install`**）。
+> 2. **只读入口白名单，严禁先扫源码**：克隆后**必须先读根目录 `AGENTS.md`，再读 `skills/pinbridge-eda/SKILL.md`；严禁先读或递归扫描 `src/`、`tests/`、`benchmarks/`、`docs/`、`setup_tools/`**。
+> 3. **跨目录黑盒 CLI 用法**：无需拷贝用户板子，直接设 `PYTHONPATH="<仓库路径>\src"`（Linux/macOS 为 `PYTHONPATH="<仓库路径>/src"`）调用 `python -m pinbridge_eda analyze "<工程路径>" --compact --json`，所有产物写入独立输出目录，绝不改动原始工程。
+> 4. **缺件先询后装，离线不阻断**：缺 `sdcc`/`gcc`/`clang` 或 `lceda-pro` 时不得擅自安装，继续走完离线核心流程，并用简洁人话询问用户是否需要安装。
+
 - 直接把本仓库地址 `https://github.com/yuki-z1/pinbridge-eda` 与你的本地 `.eprj3` 工程目录发给 `dsh` / WorkBuddy / Antigravity / OpenAI Codex / Claude Code 等 AI 助理即可，无需拷贝工程、也无需手敲命令。
-- 一句话示例提示词：`请读取 https://github.com/yuki-z1/pinbridge-eda，先只读 AGENTS.md 与 skills/pinbridge-eda/SKILL.md，不要递归扫描仓库，在我电脑零依赖部署 PinBridge-EDA（免 pip install）并分析本地工程 <填入你的工程或总文件夹路径>，把产物写到独立输出目录，不要改动原始工程文件。`
+- 一句话示例提示词：`请读取 https://github.com/yuki-z1/pinbridge-eda，先只读 AGENTS.md 与 skills/pinbridge-eda/SKILL.md，不要递归扫描仓库或先读 src/，在我电脑零依赖部署 PinBridge-EDA（免 pip install）并分析本地工程 <填入你的工程或总文件夹路径>，把产物写到独立输出目录，不要改动原始工程文件。`
 - 如果你正在使用个人对话额度或 Coding Plan / Token Plan，无需在网页填写 API 密钥，直接向 AI 助理索要电路体检、引脚头文件、上电自检代码或按需高级功能即可。
 
 <details>
@@ -75,7 +81,7 @@
 | **1. 输入（Input）** | 嘉立创EDA专业版 `.eprj3` 工程目录（单页或多页原理图 `sch/*/*.esch2` + 可选 `pcb/*.epcb2`），或 V1/V2 两版工程对照目录 |
 | **2. EDA 操作（EDA Operation）** | **双模式联动**：① 离线直读 `.eprj3` 日志容器，执行 `DOCHEAD` 隔离、`ticket` 合并、`UnionFind` 网表拓扑恢复与假连接体检；② 检测到本机 `lceda-pro` CLI 时，通过 `open / invoke --ext-uuid eda` 拉取在线网表、`SCH_Drc.check` 并调用 `SCH_SelectControl.doCrossProbeSelect` / `doSelectPrimitives` 画布高亮定位 |
 | **3. 输出（Output）** | 4 项确定性本地产物：`board_pins.h`（带 `@pinbridge` 真值锚点）、`bringup_test.c`（ANSI C 自检代码）、`report.md`（中文诊断与立创基础/扩展库 BOM 报告）、`verify_trace.log` / `llm_trace.json`（纠错与门禁日志）；改版场景输出 `board_pins.patch` 与 `diff_report.md`；按需大模型产出的 3 项高级功能（上电前安全核查 / 外设驱动模板 / BOM 优化建议） |
-| **4. 验收方法（Verification）** | ① `verify` 逐行零幻觉校验（校验 `PIN_*_NUM` 宏值与 `net=` 区分大小写 `100%` 覆盖全部非电源信号脚）；② 调用本机 C 编译器（`sdcc`/`gcc`/`clang`）联合编译或静态语法检查；③ 48 项自动化单元测试与真机 `cli_verification.json` 存证 |
+| **4. 验收方法（Verification）** | ① `verify` 逐行零幻觉校验（校验 `PIN_*_NUM` 宏值与 `net=` 区分大小写 `100%` 覆盖全部非电源信号脚）；② 调用本机 C 编译器（`sdcc`/`gcc`/`clang`）联合编译或静态语法检查；③ 自动化单元测试全绿与真机 `cli_verification.json` 存证 |
 
 ---
 
@@ -96,7 +102,7 @@ PinBridge-EDA 在 **AI Agent 赛道**采用「**确定性引擎作底座与裁�
 
 | 模型厂商与档位 | 接入方式 | 样例一（正常板）首轮 / 自修复通过率 | 样例二（故障板）安全阻断 | 实测轨迹存证 |
 | :--- | :--- | :--- | :--- | :--- |
-| `Baseline`（离线确定性底座） | 本地零依赖 | `100.0%`（11/11 引脚，`sdcc` 通过） | 正确阻断（退出码 `1`） | `benchmarks/run_benchmark.py --dry-run` |
+| `Baseline`（离线确定性底座） | 本地零依赖 | `100.0%`（14/14 引脚，`sdcc` 通过） | 正确阻断（退出码 `1`） | `benchmarks/run_benchmark.py --dry-run` |
 | 阿里云百炼 / DeepSeek / Google 等多厂商对照 | 按量官方 API + Agent 宿主直调 | *待补充实跑 `traces/*_trace.json`* | *待补充* | *待归档* |
 
 ---
@@ -107,9 +113,9 @@ PinBridge-EDA 不绑定特定开发板或芯片厂商。除仓库内置 3 套 AR
 
 | 工程 / 板卡名称 | 芯片架构与主控 | 板卡来源与协议 | 规模与实测指标 | 复现命令 / 存证 |
 | :--- | :--- | :--- | :--- | :--- |
-| **`01_normal_stm32_board`** | ARM Cortex-M3 (`STM32F103C8T6`) | 本仓库内置公开样例 (`MIT`) | 9 器件 / 15 网络；`11/11` 信号脚 `100%` 覆盖；`sdcc` 编译 `PASS` | `python -m pinbridge_eda generate examples/01_normal_stm32_board --out outputs/ex01` |
-| **`02_faulty_diagnostics_board`** | ARM Cortex-M3 (`STM32F103C8T6`) | 本仓库内置公开样例 (`MIT`) | 植入 5 类假连接/重名/损坏行缺陷；安全门禁精准阻断（exit 1）并输出人话 `report.md` | `python -m pinbridge_eda generate examples/02_faulty_diagnostics_board --out outputs/ex02` |
-| **`03_revision_v1_v2`** | ARM Cortex-M3 (`STM32F103C8T6`) | 本仓库内置公开样例 (`MIT`) | 过滤 `(+240,+240)` 平移与 `+5000` ticket 噪音；精准检出 `PA0→PA1` 换脚与 2 处 BOM 变更 | `python -m pinbridge_eda diff examples/03_revision_v1_v2/v1 examples/03_revision_v1_v2/v2 --out outputs/ex03` |
+| **`01_normal_stm32_board`** | ARM Cortex-M3 (`STM32F103C8T6`) | 本仓库内置公开样例 (`MIT`) | 16 器件 / 17 网络（按 ST/Sensirion/Winbond 手册逐脚校准 48/8/8 脚）；`14/14` 信号脚 `100%` 覆盖；`0 error / 0 warning`、`sdcc` 编译 `PASS` | `python -m pinbridge_eda generate examples/01_normal_stm32_board --out outputs/ex01` |
+| **`02_faulty_diagnostics_board`** | ARM Cortex-M3 (`STM32F103C8T6`) | 本仓库内置公开样例 (`MIT`) | 植入 5 类假连接/重名/损坏行缺陷 + 简化符号触发 `PIN_COUNT_MISMATCH`；安全门禁精准阻断（exit 1）并输出人话 `report.md` | `python -m pinbridge_eda generate examples/02_faulty_diagnostics_board --out outputs/ex02` |
+| **`03_revision_v1_v2`** | ARM Cortex-M3 (`STM32F103C8T6`) | 本仓库内置公开样例 (`MIT`) | 过滤 `(+240,+240)` 平移与 `+5000` ticket 噪音；精准检出 `PA0(Pin 10)→PA1(Pin 11)` 换脚与 2 处 BOM 变更 | `python -m pinbridge_eda diff examples/03_revision_v1_v2/v1 examples/03_revision_v1_v2/v2 --out outputs/ex03` |
 | **`rev3-4layer`**（四层开源大板） | **RISC-V** (`CH32V203C8T6`, LQFP-48) | 嘉立创官方参考仓库 [`using-easyeda-cli-to-design-pcb-with-ai`](https://github.com/easyeda/using-easyeda-cli-to-design-pcb-with-ai)（`MIT`，独立本地参照，未拷入主仓） | **294 器件**（基础库 30 / 扩展库 264）/ **74 网络** / `57` 内嵌库零告警；**20/20** 引脚 `100%` 覆盖、`sdcc` 0 报错；`JLCEDA Pro 4.1.123` 在联网表 `407,558` chars、`336` 在线图元与 `doCrossProbeSelect` 高亮全通 | 脱敏实测存证见 [cli_verification.json](docs/cli_verification.json) |
 | `pix-esp32-p4`（六层板压测） | RISC-V (`ESP32-P4`, 7 页原理图 / 134 器件) | 立创开源硬件平台 `pix-esp32-p4` (`MIT`) | *后续大板压测计划（尚未完成压测）* | 规划见 [examples/README.md](examples/README.md) |
 
@@ -127,7 +133,7 @@ python -m pinbridge_eda generate examples/01_normal_stm32_board --out outputs/ex
 ```
 
 ```text
-固件生成完成: ok=True | 信号引脚覆盖率=100.0% (11/11)
+固件生成完成: ok=True | 信号引脚覆盖率=100.0% (14/14)
 PCB 状态: 当前工程未包含 .epcb2 板图，已正常产出固件代码（跳过 PCB 检查）。
 C 语法核验: PASS (compiler=sdcc, compiled=True)
   - header: outputs\ex01_normal\board_pins.h
@@ -238,7 +244,7 @@ pinbridge-eda/
 │       ├── topology_engine.py     # 确定性网表拓扑恢复、坐标提取与假连接体检引擎
 │       ├── verifier.py            # 零幻觉校验门禁与 C 编译器语法检查
 │       └── web/                   # 零第三方依赖本地网页工作台（http.server 纯 JSON + 静态前端解耦）
-├── tests/                         # 8 个测试文件，共 48 项单元测试
+├── tests/                         # 8 个测试文件，自动化单元测试全覆盖
 ├── .gitignore
 ├── LICENSE                        # MIT 开源协议
 ├── pyproject.toml
@@ -254,13 +260,13 @@ pinbridge-eda/
 ```powershell
 $env:PYTHONPATH = "src"
 
-# 1) 运行全量单元测试（48 项）
+# 1) 运行全量单元测试
 python -m unittest discover -s tests -v
 
 # 2) 探测本机 lceda-pro CLI 与 API 环境
 python -m pinbridge_eda probe
 
-# 3) 解析 .eprj3 工程并执行假连接体检（--compact 跳过大坐标数据供 AI Agent 使用）
+# 3) 解析 .eprj3 工程并执行假连接体检（--compact 跳过大坐标与全量清单供 AI 快速取数；不加则为完整审查 JSON）
 python -m pinbridge_eda analyze examples/01_normal_stm32_board --compact --json
 python -m pinbridge_eda analyze --project <project_dir> --mcu U1 --live
 
@@ -271,8 +277,9 @@ python -m pinbridge_eda generate examples/01_normal_stm32_board --out outputs/ex
 # 5) 外部编程宿主编写固件后，一键过零幻觉与 C 编译校验
 python -m pinbridge_eda verify <project_dir> --header outputs/ex01_normal/board_pins.h --source outputs/ex01_normal/bringup_test.c
 
-# 6) 对比 V1/V2 工程改版语义差异，输出补丁并在编辑器中联动高亮
+# 6) 对比 V1/V2 工程改版语义差异，输出补丁（或 --report-only 仅出报告）并在编辑器中联动高亮
 python -m pinbridge_eda diff examples/03_revision_v1_v2/v1 examples/03_revision_v1_v2/v2 --out outputs/ex03_diff
+python -m pinbridge_eda diff examples/03_revision_v1_v2/v1 examples/03_revision_v1_v2/v2 --out outputs/ex03_report --report-only
 python -m pinbridge_eda diff <v1_dir> <v2_dir> --highlight
 
 # 7) 启动零第三方依赖本地网页工作台（Windows 也可直接双击 start_workbench.bat）

@@ -8,20 +8,25 @@
 
 > 在仓库根目录运行以下命令（安装后可用 `pinbridge` 替代 `python -m pinbridge_eda`）：
 
-### 1. `01_normal_stm32_board`（正常场景：STM32F103 多外设板）
-- **工程内容**：`STM32F103C8T6` 主控（`LQFP-48`, `C8734`）连接 LED 指示灯、按键、复位上拉、I2C 温湿度传感器（`SHT30-DIS`）、SPI Flash（`W25Q64JVSSIQ`）与 UART 调试口，共 9 颗器件（含立创 `Basic Part` 与 `Extended Part`）、15 个电气网络。
+### 1. `01_normal_stm32_board`（正常参考样例：STM32F103 全物理脚号多外设板）
+- **校准边界与工程内容**：按 ST / Sensirion / Winbond 官方数据手册逐脚校准物理脚号，共 16 颗器件（全含封装与立创 C 码）：
+  - `U1 (STM32F103C8T6 / LQFP-48, C8734)`：完整 48 脚物理编号（`NRST=7`、`PA0=10`、`PA1=11`、`PA4~PA7=14~17`、`PA9/PA10=30/31`、`SWDIO/SWCLK=34/37`、`PB6/PB7=42/43`、`BOOT0=44` 及标准 `VBAT`/`VDD`/`VSS`/`VDDA`/`VSSA`）；
+  - `U2 (SHT30-DIS / DFN-8, C77052)`：完整 8 脚物理定义（`1=SDA, 2=ADDR(GND), 3=ALERT, 4=SCL, 5=VDD, 6=nRESET(VCC_3V3), 7=R(GND), 8=VSS`）；
+  - `U3 (W25Q64JVSSIQ / SOIC-8, C179171)`：完整 8 脚物理定义（`1=/CS, 2=DO, 3=/WP, 4=GND, 5=DI, 6=CLK, 7=/HOLD, 8=VCC`）；
+  - 外围包含极性明确（`A`/`K`）的 `LED1` + `R1(1k)`、按键 `SW1`、`I2C` 外部 `4.7kΩ` 上拉电阻 `R4/R5`、`NRST` 上拉与滤波 `R3/C4`、`BOOT0` 下拉 `R6`、去耦电容 `C1~C3(100nF)` 及 `UART`/`SWD` 调试排针 `J1/J2`。
 - **一键运行**：
   ```powershell
   $env:PYTHONPATH = "src"
   python -m pinbridge_eda analyze examples/01_normal_stm32_board
   python -m pinbridge_eda generate examples/01_normal_stm32_board --out outputs/ex01_normal
+  python -m pinbridge_eda verify examples/01_normal_stm32_board --header outputs/ex01_normal/board_pins.h --source outputs/ex01_normal/bringup_test.c
   ```
 - **预期结果**：
-  - `parse_warnings == 0`、`diagnostics.issue_count == 0`；
-  - 生成 `board_pins.h`（覆盖全部 11 路非电源信号引脚，`100%` 零幻觉校验通过）、ANSI C 自检代码 `bringup_test.c`（可通过本机 `sdcc` / `gcc` 编译）及含 **嘉立创 BOM / SMT 贴片友好度摘要** 的 `report.md`。
+  - `parse_warnings == 0`、`diagnostics.issue_count == 0`（`0 error`、`0 warning`）；
+  - 生成 `board_pins.h`（覆盖全部 14 路非电源信号引脚，`100%` 零幻觉校验通过）、ANSI C 自检代码 `bringup_test.c`（可通过本机 `sdcc` / `gcc` 编译）及含 **能力边界声明** 与 **嘉立创 BOM / SMT 贴片友好度摘要** 的 `report.md`。
 
-### 2. `02_faulty_diagnostics_board`（异常场景：假连接、冲突位号与损坏日志行）
-- **工程内容**：刻意植入 5 类典型硬件翻车隐患：
+### 2. `02_faulty_diagnostics_board`（故障阻断演示样例：假连接、冲突位号与损坏日志行）
+- **校准边界与工程内容**：`U1 (STM32F103C8T6)` 采用简化演示符号，关键脚号已对齐真实物理编号（如 `NRST=7`、`PA0=10`、`PA1=11`、`PB6/PB7=42/43`、`PA9/PA10=30/31`、`PA4~PA7=14~17`、`VDD_1=24`、`VSS_1=23`），故意保留简化符号以触发 `PIN_COUNT_MISMATCH` 防呆告警，并植入 5 类典型硬件翻车隐患：
   1. 电源网络大小写不一致假连接：`VCC_3V3` vs `Vcc_3V3`（`NET_CASE_MISMATCH`, `error`）
   2. 信号网络手抖换位：`UART_TX` vs `URAT_TX`（`NET_TYPO_SUSPECT`）
   3. 单脚悬空网络：`LED_ORPHAN`（`SINGLE_PIN_NET`）
@@ -37,17 +42,18 @@
   - 解析器不崩溃并精确报告损坏行号；
   - `generate` 触发安全门禁主动阻断（返回退出码 `1`），拒绝生成误导性 `board_pins.h`，仅输出包含中文修复建议的 `report.md`。
 
-### 3. `03_revision_v1_v2`（改版场景：噪音过滤与语义 Diff 补丁）
-- **工程内容**：
-  - `v1/`：`LED_STATUS` 连接 `U1.1 (PA0)`，`LED1` 封装 `0603`；
-  - `v2/`：整体原理图元件与导线坐标平移 `(+240, +240)`、所有记录 `ticket` 整体偏移 `+5000`（纯布局/版本噪音），同时真实将 `LED_STATUS` 改接到 `U1.2 (PA1)`、`LED1` 封装改为 `0805`、并新增上拉电阻 `R_PU` 与 `I2C1_SCL`（`PB6`）。
+### 3. `03_revision_v1_v2`（改版对比演示样例：噪音过滤与语义 Diff 补丁）
+- **校准边界与工程内容**：采用对齐真实物理脚号子集的简化演示符号（`PA0=10`、`PA1=11`、`PB6=42`），专门用于测试改版噪音屏蔽与语义 Diff 精确度：
+  - `v1/`：`LED_STATUS` 连接 `U1.10 (PA0)`，`LED1` 封装 `0603`；
+  - `v2/`：整体原理图元件与导线坐标平移 `(+240, +240)`、所有记录 `ticket` 整体偏移 `+5000`（纯布局/版本噪音），同时真实将 `LED_STATUS` 改接到 `U1.11 (PA1)`、`LED1` 封装改为 `0805`、并新增上拉电阻 `R_PU` 与 `I2C1_SCL`（`PB6`, Pin 42）。
 - **一键运行**：
   ```powershell
   $env:PYTHONPATH = "src"
   python -m pinbridge_eda diff examples/03_revision_v1_v2/v1 examples/03_revision_v1_v2/v2 --out outputs/ex03_diff
+  python -m pinbridge_eda diff examples/03_revision_v1_v2/v1 examples/03_revision_v1_v2/v2 --out outputs/ex03_report_only --report-only
   ```
 - **预期结果**：
-  - 彻底过滤坐标与 `ticket` 噪音，仅检出 1 处换脚（`LED_STATUS: PA0 -> PA1`）、1 处新增信号（`I2C1_SCL`）与 2 处 BOM 变更，生成精确的 `board_pins.patch`、`diff_report.md` 与编辑器高亮目标清单。
+  - 彻底过滤坐标与 `ticket` 噪音，仅检出 1 处换脚（`LED_STATUS: Pin 10 PA0 -> Pin 11 PA1`）、1 处新增信号（`I2C1_SCL`）与 2 处 BOM 变更，生成精确的 `board_pins.patch`、`diff_report.md` 与编辑器高亮目标清单（追加 `--report-only` 时仅输出报告与 JSON，不生成 `.patch`）。
 
 ---
 

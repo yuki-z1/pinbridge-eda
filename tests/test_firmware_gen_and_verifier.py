@@ -585,6 +585,22 @@ class TestFirmwareGenAndVerifier(unittest.TestCase):
             report_text = Path(res["files"]["report"]).read_text(encoding="utf-8")
             self.assertIn("I2C_MISSING_PULLUP", report_text)
             self.assertIn("FLOATING_COMPONENT_TERMINAL", report_text)
+            self.assertIn("能力边界声明", report_text)
+
+    def test_hal_stubs_do_not_fake_pass_by_default_and_isolate_simulation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = _make_sample_board(Path(tmp) / "proj", with_case_fault=False)
+            res = generate_firmware_bundle(proj, Path(tmp) / "out")
+            self.assertTrue(res["ok"], res)
+            src_text = Path(res["files"]["source"]).read_text(encoding="utf-8")
+            self.assertIn("PINBRIDGE_ERR_NOT_IMPLEMENTED", src_text)
+            self.assertIn("#ifdef PINBRIDGE_SIMULATION_ONLY", src_text)
+            self.assertIn("[SIMULATION]", src_text)
+            # 默认未对接驱动分支必须返回未实现码，绝不能直接返回 0 / 1 伪报通过
+            default_branch = src_text.split("#else", 1)[1].split("#endif", 1)[0]
+            self.assertIn("return PINBRIDGE_ERR_NOT_IMPLEMENTED;", default_branch)
+            self.assertNotIn("return PINBRIDGE_OK;", default_branch)
+            self.assertNotIn("return 1;", default_branch)
 
 
 if __name__ == "__main__":

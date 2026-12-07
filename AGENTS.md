@@ -1,6 +1,6 @@
 # PinBridge-EDA · Agent / Harness 极简速查表（AGENTS.md）
 
-> 兼容 Skill / CLI 的本地 Agent（`dsh`、WorkBuddy、Antigravity、Codex、Claude Code 等）请**先只读本文件与 [SKILL.md](skills/pinbridge-eda/SKILL.md)**，严格通过黑盒 CLI 工作，**禁止递归扫描无关源码**。
+> 兼容 Skill / CLI 的本地 Agent（`dsh`、WorkBuddy、Antigravity、Codex、Claude Code 等）请**先只读本文件与 [SKILL.md](skills/pinbridge-eda/SKILL.md)**，严格通过黑盒 CLI 工作，**禁止先读或递归扫描无关源码**。
 
 ## 1. 零依赖部署 & 跨目录黑盒调用
 - **免 `pip install`**：若本机未克隆，执行 `git clone --depth 1 https://github.com/yuki-z1/pinbridge-eda.git`；确认 Python 3.10+ 可用即可（全程零第三方依赖，严禁 `pip install`）。
@@ -10,22 +10,28 @@
 - **Linux / macOS**：`PYTHONPATH="<仓库路径>/src" python3 -m pinbridge_eda <子命令> ...`
 - **PowerShell 退出码提示**：若 stderr 警告触发 `[exit code: 1]`，以 stdout 实际 JSON（如 `"ok": true`）或末行 `OK` 为准。
 
-## 2. 一次探测与多工程父目录规则
+## 2. 永久工程铁律（严谨、怀疑、精确）
+1. **严禁用软件 Mock 思维糊弄硬件**：涉及真实芯片型号、封装脚号、电气电平或最小系统时，必须核对真实数据手册，严禁编造简化假脚号；报告中的器件数量、引脚号与结论必须与工具实测严格一致。
+2. **不盲信工具 0 报错（双层职责）**：CLI 0 报错仅证明“与当前图纸网表一致”，不代表物理/电气安全正确。写 `board_pins.h` 草稿必须 100% 忠实于图纸网表，但在审查结论中必须主动质疑脚号真伪（如 `PIN_COUNT_MISMATCH`）、电平容限、掉电倒灌及去耦/上拉/回路完整性。
+3. **条件联网核验与离线诚实声明**：具备联网能力时，主动联网核查关键主控、外设脚位、5V 耐压（FT）及高低电平门限的原厂数据手册；若处于离线环境或无法获取官方 PDF，不得阻塞主流程，但必须在报告中显式声明「未联网核验原厂数据手册，待人工确认」。
+4. **严禁伪造成功状态**：编译通过 ≠ 硬件实测通过；未对接真实外设驱动的 HAL 桩函数必须返回明确未实现码（`PINBRIDGE_ERR_NOT_IMPLEMENTED`），严禁默认返回“通过”或伪造有效回包。
+
+## 3. 一次探测与多工程父目录规则
 - **起步探测**：运行 `probe --json` 一次获取客户端 `lceda-pro` 与本机 `c_compiler`（`available`/`compiler`/`path`）状态。
 - **缺件先询后装**：缺少 `sdcc`/`gcc`/`clang` 或 `lceda-pro` 时**严禁擅自安装或中断离线主流程**；先跑完离线体检/静态校验，再用简洁人话告知缺件与可选安装方式（如 `setup_tools\一键安装_C编译器_SDCC.bat`）。
-- **`MULTI_PROJECT_PARENT_DIR` 统一规则**：若用户已明确要求批量检查/处理全部工程，直接按 `discovered_projects` 逐个分析；若仅传父目录且未指明范围，则列出 `discovered_projects` 请用户选定。若返回 `suggested_diff_pairs`，可直接提示或调用 `diff` 对比改版。
+- **`MULTI_PROJECT_PARENT_DIR` 统一规则**：若用户已明确要求批量检查/处理全部工程，直接按 `discovered_projects` 逐个分析；若仅传父目录且未指明范围，则列出 `discovered_projects` 请用户选定。若返回 `suggested_diff_pairs`，可直接提示或调用 `diff`（纯看差异可用 `--report-only`）。
 
-## 3. 四步闭环与硬件硬约束
-1. **精简取数**：`analyze "<工程路径>" --compact --json`（获取 `mcu.pins[]`、`polarity_summary`、`drive_hints`、`diagnostics.issues`）。
-2. **异常分级处置**：
+## 4. 四步闭环与「草稿交付 vs 上电放行」边界
+1. **取数（精简 / 完整按需）**：快速写代码用 `analyze "<工程路径>" --compact --json`；需深度审查稳压器/保险丝/接插件/供电轨时用完整 `analyze "<工程路径>" --json`（读非空 `components`、`key_components`、`power_summary`）。
+2. **异常分级处置与草稿交付边界**：
    - `is_orphan_index=true` / `status="incomplete"`：停手并请用户补全含 `sch/` 的完整工程文件夹。
    - 存在 `parse_warnings` 或 `severity=="error"`（如 `NET_CASE_MISMATCH`、`DUPLICATE_DESIGNATOR`）：禁止写代码，只输出人话定位与修复建议。
-   - `I2C_MISSING_PULLUP` / `FLOATING_COMPONENT_TERMINAL` 等 `warning`：**不阻断生成**，但在报告与回复中显式提醒。
+   - 工具返回 **`0 error`**（即使存在 `I2C_MISSING_PULLUP`、`PIN_COUNT_MISMATCH` 等 `warning` 或处于离线无原生 DRC 模式）：**仍应默认生成并交付 `board_pins.h` 与 `bringup_test.c` 工程草稿并运行 `verify`**，同时在报告与回复中醒目标明“此为基于当前原理图的草稿与人工必查清单，不构成实物打样或通电安全签核”。
    - `mcu=null`（纯无源/电源板）：保留网表与 BOM 体检并跳过固件生成，提示冷门主控可用 `--mcu <位号>`。
-3. **编写固件（禁偷懒交模板）**：依据真实极性与总线写入 `board_pins.h`（带 `/* @pinbridge pin=<num> net=<net> */`，100% 覆盖非 `POWER` 信号脚，不给 `POWER` 脚写 `@pinbridge`）与严格 ANSI C / `sdcc` 兼容的 `bringup_test.c`：
-   - **`software_gpio: false` 专用硬件脚**（`NRST`/`RESET`、`BOOT0`、电源/地及实际接晶振/调试排针的复用脚，具体以 `analyze` 返回的 `software_gpio` 字段为准）**仅在 `board_pins.h` 声明锚点与注释，严禁在 `bringup_test.c` 调用任何 GPIO 配置/读写函数**（`PB2/BOOT1` 及作为普通 GPIO 复用的引脚保持 `true`）。
-   - 外部传感器读取（如 I2C 状态字）应判别全 `0x00`/全 `0xFF` 异常回包，默认弱桩返回有效模拟值。
-4. **强制双安检**：运行 `verify "<工程路径>" --header ... --source ... --json`，必须 `"ok": true` 且 `"signal_coverage": 1.0` 才可交付。
+3. **编写固件（禁偷懒与禁伪报通过）**：依据真实极性与总线写入 `board_pins.h`（带 `/* @pinbridge pin=<num> net=<net> */`，100% 覆盖非 `POWER` 信号脚，不给 `POWER` 脚写 `@pinbridge`）与严格 ANSI C / `sdcc` 兼容的 `bringup_test.c`：
+   - **`software_gpio: false` 专用硬件脚**（`NRST`/`RESET`、`BOOT0`、电源/地、晶振、SWD 调试口及 **USB 差分脚 `USB_DM`/`USB_DP`/`PA11`/`PA12`**，以 `analyze` 返回的 `software_gpio` 为准）**仅在 `board_pins.h` 声明锚点，严禁在 `bringup_test.c` 调用任何 GPIO 配置/读写函数**。
+   - 默认未对接驱动的 HAL 桩必须返回 `PINBRIDGE_ERR_NOT_IMPLEMENTED`（仅显式开启 `PINBRIDGE_SIMULATION_ONLY` 才可做纯模拟演示并标注 `SIMULATION`）。
+4. **强制双安检**：运行 `verify "<工程路径>" --header ... --source ... --json`，必须 `"ok": true` 且 `"signal_coverage": 1.0` 才可交付草稿。
 
-## 4. 按需高级功能（非默认）
+## 5. 按需高级功能（非默认）
 - 常规任务**严禁主动调用** `generate --provider` 或生成「上电前安全核查 / 外设驱动模板 / BOM 优化与替代建议」；仅用户点名需要时按需生成，且开头固定附注：`> 结果仅供参考，通电与打样前请人工复核。`

@@ -35,16 +35,17 @@ class TestExamplesAndBenchmark(unittest.TestCase):
             res01 = generate_firmware_bundle(ex01, tmp_path / "ex01")
             self.assertTrue(res01["ok"], res01)
             self.assertFalse(res01["blocked"])
-            self.assertEqual(res01["analysis"]["component_count"], 9)
+            self.assertEqual(res01["analysis"]["component_count"], 16)
             self.assertEqual(len(res01["analysis"]["parse_warnings"]), 0)
             issues01 = res01["analysis"]["diagnostics"]["issues"]
-            self.assertEqual([it for it in issues01 if it["severity"] == "error"], [])
-            self.assertTrue(any(it["code"] == "I2C_MISSING_PULLUP" and it["severity"] == "warning" for it in issues01))
+            self.assertEqual(issues01, [])
             self.assertEqual(res01["verification"]["signal_coverage"], 1.0)
+            self.assertEqual(res01["verification"]["checked_pins"], 14)
             self.assertTrue(res01["syntax_check"]["ok"])
             report01 = (tmp_path / "ex01" / "report.md").read_text(encoding="utf-8")
             self.assertIn("Basic Part", report01)
             self.assertIn("Extended Part", report01)
+            self.assertIn("能力边界声明", report01)
 
             res02 = generate_firmware_bundle(ex02, tmp_path / "ex02")
             self.assertFalse(res02["ok"])
@@ -59,6 +60,7 @@ class TestExamplesAndBenchmark(unittest.TestCase):
                     "DUPLICATE_DESIGNATOR",
                     "MISSING_FOOTPRINT",
                     "MISSING_LCSC_ID",
+                    "PIN_COUNT_MISMATCH",
                 }.issubset(codes02)
             )
 
@@ -66,8 +68,8 @@ class TestExamplesAndBenchmark(unittest.TestCase):
         self.assertTrue(diff03["has_semantic_changes"])
         self.assertEqual(len(diff03["remapped_signals"]), 1)
         self.assertEqual(diff03["remapped_signals"][0]["net"], "LED_STATUS")
-        self.assertEqual(diff03["remapped_signals"][0]["from_pin"], "1")
-        self.assertEqual(diff03["remapped_signals"][0]["to_pin"], "2")
+        self.assertEqual(diff03["remapped_signals"][0]["from_pin"], "10")
+        self.assertEqual(diff03["remapped_signals"][0]["to_pin"], "11")
 
     def test_benchmark_dry_run_and_tiered_mock_evaluation(self) -> None:
         config_path = _REPO_ROOT / "benchmarks" / "models_matrix.example.json"

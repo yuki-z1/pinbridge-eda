@@ -93,7 +93,8 @@ def _format_compact_peer(peer: dict[str, Any]) -> str:
 def _compact_analyze_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """深度压缩 analyze --compact 输出体积，同时完整保留信号连接、极性与专用脚标记。"""
     payload["compact"] = True
-    payload.pop("layout_preview", None)
+    for full_key in ("layout_preview", "components", "key_components", "power_summary", "wires", "bounds"):
+        payload.pop(full_key, None)
 
     health = payload.get("project_health") or {}
     if health.get("status") == "ok":
@@ -343,10 +344,22 @@ def _cmd_verify(args: argparse.Namespace) -> int:
 
 
 def _cmd_diff(args: argparse.Namespace) -> int:
+    report_only = bool(getattr(args, "report_only", False))
     if args.out:
-        result = write_diff_bundle(args.v1_dir, args.v2_dir, args.out, v1_header_path=args.v1_header)
+        result = write_diff_bundle(
+            args.v1_dir,
+            args.v2_dir,
+            args.out,
+            v1_header_path=args.v1_header,
+            report_only=report_only,
+        )
     else:
-        result = diff_projects(args.v1_dir, args.v2_dir, v1_header_path=args.v1_header)
+        result = diff_projects(
+            args.v1_dir,
+            args.v2_dir,
+            v1_header_path=args.v1_header,
+            report_only=report_only,
+        )
 
     if args.highlight:
         ht = result.get("highlight_targets") or {}
@@ -516,7 +529,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_probe.add_argument("--json", action="store_true", help="输出结构化 JSON")
     p_probe.set_defaults(func=_cmd_probe)
 
-    p_analyze = sub.add_parser("analyze", help="解析 .eprj3 工程网表、识别主控引脚并执行假连接体检")
+    p_analyze = sub.add_parser(
+        "analyze",
+        help="解析 .eprj3 工程网表、识别主控引脚并执行假连接体检",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description=(
+            "解析 .eprj3 工程网表、识别主控引脚并执行假连接体检。\n"
+            "输出模式区别（--json）：\n"
+            "  - 默认完整模式：输出 mcu、diagnostics，以及非空全量审查字段 components、key_components、power_summary、wires、bounds、layout_preview；\n"
+            "  - --compact 模式：省略上述全量清单与坐标图元，仅保留精简 mcu.pins、unconnected_pins 与 diagnostics 供 AI 快速取数。"
+        ),
+    )
     p_analyze.add_argument("project_dir", nargs="?", help=".eprj3 工程目录或索引文件路径")
     p_analyze.add_argument("--project", dest="project_opt", help="工程目录或索引文件路径（位置参数别名）")
     p_analyze.add_argument("--mcu", help="手动指定主控芯片位号（如 U1）")
@@ -558,6 +581,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_diff.add_argument("v2_dir", help="V2 工程目录或索引文件")
     p_diff.add_argument("--v1-header", help="可选的 V1 已有 board_pins.h 文件路径")
     p_diff.add_argument("--out", help="可选的报告与补丁输出目录")
+    p_diff.add_argument("--report-only", action="store_true", help="仅输出中文改版报告与结构化差异 JSON，不生成 board_pins.patch 代码补丁")
     p_diff.add_argument("--highlight", action="store_true", help="自动在活跃编辑器中交叉高亮受影响器件与网络")
     p_diff.add_argument("--session", help="指定 lceda-pro 会话 ID")
     p_diff.add_argument("--json", action="store_true", help="输出结构化 JSON")

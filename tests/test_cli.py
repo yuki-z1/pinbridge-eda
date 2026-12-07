@@ -376,6 +376,35 @@ class TestUnifiedCli(unittest.TestCase):
                 {"available": True, "compiler": "sdcc", "path": "C:/Program Files/SDCC/bin/sdcc.exe"},
             )
 
+    def test_analyze_full_vs_compact_and_diff_report_only_cli(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "proj").mkdir()
+            proj = _build_synthetic_board(root / "proj", include_faults=False)
+
+            code_full, out_full, _ = _run_cli(["analyze", str(proj), "--json"])
+            self.assertEqual(code_full, 0)
+            full_data = json.loads(out_full)
+            for k in ("components", "key_components", "power_summary", "wires", "bounds", "layout_preview"):
+                self.assertIsNotNone(full_data.get(k))
+
+            code_cmp, out_cmp, _ = _run_cli(["analyze", str(proj), "--compact", "--json"])
+            self.assertEqual(code_cmp, 0)
+            cmp_data = json.loads(out_cmp)
+            for k in ("components", "key_components", "power_summary", "wires", "bounds", "layout_preview"):
+                self.assertNotIn(k, cmp_data)
+
+            # diff --report-only CLI 参数不写出 board_pins.patch
+            v1 = _write_eprj3_variant(root / "v1", name="CliRo", led_pin="PA0")
+            v2 = _write_eprj3_variant(root / "v2", name="CliRo", led_pin="PA1")
+            ro_out = root / "ro_out"
+            code_ro, out_ro, _ = _run_cli(["diff", str(v1), str(v2), "--out", str(ro_out), "--report-only", "--json"])
+            self.assertEqual(code_ro, 0)
+            ro_data = json.loads(out_ro)
+            self.assertTrue(ro_data["report_only"])
+            self.assertNotIn("patch", ro_data["files"])
+            self.assertFalse((ro_out / "board_pins.patch").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

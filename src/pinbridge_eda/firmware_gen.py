@@ -76,6 +76,7 @@ def translate_drc_violations(
         "MISSING_LCSC_ID": "如需嘉立创 SMT 贴片，建议在器件属性绑定立创商城 C 码；仅手工焊或测试孔可忽略。",
         "I2C_MISSING_PULLUP": "I2C 为开漏总线，请在 SCL/SDA 上补充 2.2k~10k 外部上拉电阻至对应 IO 电压轨（或确认短期测试启用芯片内部弱上拉）。",
         "FLOATING_COMPONENT_TERMINAL": "该二端外设器件仅连接了一端，另一端悬空未构成电流回路，请核对原理图是否漏画接地/电源/对端连线。",
+        "PIN_COUNT_MISMATCH": "该器件原理图符号提取脚数少于封装标称脚数，请对照原厂数据手册补全引脚并逐脚核验物理编号后再打样或上电。",
     }
     for issue in (diagnostics or {}).get("issues") or []:
         code = issue.get("code", "DIAG")
@@ -197,7 +198,7 @@ def _is_pin_software_gpio(pin: dict[str, Any]) -> bool:
     """判断引脚是否可作为软件 GPIO 操作，兼容未显式携带 software_gpio 字段的精简对象。"""
     if "software_gpio" in pin:
         return bool(pin["software_gpio"])
-    return pin.get("role") not in {"POWER", "RESET_BOOT", "CLOCK", "SWD"}
+    return pin.get("role") not in {"POWER", "RESET_BOOT", "CLOCK", "SWD", "USB"}
 
 
 def _build_pin_ident_map(signal_pins: list[dict[str, Any]]) -> dict[tuple[str, str], str]:
@@ -425,15 +426,33 @@ def render_bringup_test_c(analysis: dict[str, Any]) -> str:
         '#include "board_pins.h"',
         "",
         f"/* 自检范围摘要: {summary['summary_line_zh']} */",
-        "/* 轻量板级 HAL 桩函数：接入真实 MCU SDK 时可定义 PINBRIDGE_HAL_PROVIDED 并替换为底层外设驱动 */",
+        "/*",
+        " * HAL 桩状态隔离说明:",
+        " * 1) 接入真实 MCU SDK 时，定义 PINBRIDGE_HAL_PROVIDED 并提供以下底层函数;",
+        " * 2) 默认未对接真实驱动时，严禁伪报通过，所有桩函数返回 PINBRIDGE_ERR_NOT_IMPLEMENTED (-100);",
+        " * 3) 如仅需纯软件模拟演示，请显式传入编译宏 -DPINBRIDGE_SIMULATION_ONLY。",
+        " */",
+        "#define PINBRIDGE_OK 0",
+        "#define PINBRIDGE_ERR_NOT_IMPLEMENTED (-100)",
+        "",
         "#ifndef PINBRIDGE_HAL_PROVIDED",
+        "#ifdef PINBRIDGE_SIMULATION_ONLY",
         "static void pinbridge_log(const char *msg) { (void)msg; }",
-        "static void pinbridge_gpio_init(int pin_num, int is_output) { (void)pin_num; (void)is_output; }",
+        "static int pinbridge_gpio_init(int pin_num, int is_output) { (void)pin_num; (void)is_output; return PINBRIDGE_OK; }",
         "static int pinbridge_gpio_read(int pin_num) { (void)pin_num; return 1; }",
-        "static void pinbridge_gpio_write(int pin_num, int level) { (void)pin_num; (void)level; }",
-        "static int pinbridge_i2c_probe(const char *bus_name) { (void)bus_name; return 0; }",
-        "static int pinbridge_spi_probe(int cs_pin) { (void)cs_pin; return 0; }",
+        "static int pinbridge_gpio_write(int pin_num, int level) { (void)pin_num; (void)level; return PINBRIDGE_OK; }",
+        "static int pinbridge_i2c_probe(const char *bus_name) { (void)bus_name; return PINBRIDGE_OK; }",
+        "static int pinbridge_spi_probe(int cs_pin) { (void)cs_pin; return PINBRIDGE_OK; }",
         "static void pinbridge_delay_ms(unsigned int ms) { (void)ms; }",
+        "#else",
+        "static void pinbridge_log(const char *msg) { (void)msg; }",
+        "static int pinbridge_gpio_init(int pin_num, int is_output) { (void)pin_num; (void)is_output; return PINBRIDGE_ERR_NOT_IMPLEMENTED; }",
+        "static int pinbridge_gpio_read(int pin_num) { (void)pin_num; return PINBRIDGE_ERR_NOT_IMPLEMENTED; }",
+        "static int pinbridge_gpio_write(int pin_num, int level) { (void)pin_num; (void)level; return PINBRIDGE_ERR_NOT_IMPLEMENTED; }",
+        "static int pinbridge_i2c_probe(const char *bus_name) { (void)bus_name; return PINBRIDGE_ERR_NOT_IMPLEMENTED; }",
+        "static int pinbridge_spi_probe(int cs_pin) { (void)cs_pin; return PINBRIDGE_ERR_NOT_IMPLEMENTED; }",
+        "static void pinbridge_delay_ms(unsigned int ms) { (void)ms; }",
+        "#endif",
         "#endif",
         "",
     ]
@@ -462,12 +481,12 @@ def render_bringup_test_c(analysis: dict[str, Any]) -> str:
             pin_num = str(p["pin_num"])
             ident = ident_map[(pin_num, net)]
             if p["role"] == "BUTTON":
-                lines.append(f"    pinbridge_gpio_init({ident}_NUM, 0); /* {net} */")
+                lines.append(f"    if (pinbridge_gpio_init({ident}_NUM, 0) != PINBRIDGE_OK) {{ failed += 1; }} /* {net} */")
                 lines.append(f"    if (pinbridge_gpio_read({ident}_NUM) < 0) {{ failed += 1; }}")
                 lines.append("    checked += 1;")
             else:
-                lines.append(f"    pinbridge_gpio_init({ident}_NUM, 1); /* {net} */")
-                lines.append(f"    pinbridge_gpio_write({ident}_NUM, 1);")
+                lines.append(f"    if (pinbridge_gpio_init({ident}_NUM, 1) != PINBRIDGE_OK) {{ failed += 1; }} /* {net} */")
+                lines.append(f"    if (pinbridge_gpio_write({ident}_NUM, 1) != PINBRIDGE_OK) {{ failed += 1; }}")
                 lines.append("    checked += 1;")
         lines.append("    pinbridge_log(\"GPIO/KEY bring-up checked\");")
         lines.append("    return (checked > 0 && failed == 0) ? 1 : 0;")
@@ -528,7 +547,11 @@ def render_bringup_test_c(analysis: dict[str, Any]) -> str:
     lines.append("int main(void) {")
     lines.append("    int passed = 0;")
     lines.append(f"    int total_stages = {total_stages};")
+    lines.append("#ifdef PINBRIDGE_SIMULATION_ONLY")
+    lines.append(f"    pinbridge_log({_c_string_literal('[SIMULATION] PinBridge Bring-Up Demo: ' + mcu['name'])});")
+    lines.append("#else")
     lines.append(f"    pinbridge_log({_c_string_literal('PinBridge Bring-Up Start: ' + mcu['name'])});")
+    lines.append("#endif")
     lines.extend(test_calls)
     lines.append("    pinbridge_delay_ms(10);")
     lines.append("    return (total_stages > 0 && passed == total_stages) ? 0 : 1;")
@@ -576,6 +599,10 @@ def render_markdown_report(
     section_no = 1
     lines = [
         f"# PinBridge-EDA 工程分析与固件桥接报告：{analysis.get('project_name') or '未命名工程'}",
+        "",
+        "> **能力边界声明**：本报告中的零幻觉覆盖率与离线 0 报错仅证明产物与当前解析的原理图网表一致，"
+        "不替代原生原理图/PCB ERC/DRC、原厂数据手册物理脚号核验、PCB 走线连通性、电源载流及热设计人工签核；"
+        "打样与首次上电前请务必人工复核。",
         "",
         f"## {section_no}. 工程总览",
         f"- **有效器件总数**：{analysis.get('component_count', 0)}",

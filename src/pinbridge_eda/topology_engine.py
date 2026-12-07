@@ -469,8 +469,42 @@ _CLOCK_HW_TOKENS = (
     "LSE_OUT",
 )
 _RESET_BOOT0_TOKENS = ("NRST", "RESET", "NRESET", "RST", "MCLR", "BOOT0")
+_USB_HW_TOKENS = (
+    "USB_DM",
+    "USB_DP",
+    "USBDM",
+    "USBDP",
+    "USB1DM",
+    "USB1DP",
+    "USB2DM",
+    "USB2DP",
+    "USB_DN",
+    "USB_D_P",
+    "USB_D_N",
+    "OTG_DM",
+    "OTG_DP",
+    "OTG_FS_DM",
+    "OTG_FS_DP",
+    "OTG_HS_DM",
+    "OTG_HS_DP",
+    "USBD_M",
+    "USBD_P",
+)
+_USB_CONNECTOR_PIN_TOKENS = ("DP", "DM", "DP1", "DP2", "DN1", "DN2", "D+", "D-", "USB_DP", "USB_DM", "USBD+", "USBD-")
 _PERIPH_NET_TOKENS = ("LED", "KEY", "BTN", "BUTTON", "PWM", "I2C", "SPI", "UART", "SCL", "SDA", "MOSI", "MISO", "TX", "RX", "GPIO")
 _RESERVED_COMP_TOKENS = ("NC", "DNC", "DNP", "DNI", "NM", "NF", "NOPOP", "NO_POP", "UNPOP", "RESERVED", "TESTPOINT")
+
+
+def _is_usb_connector_peer(peer: dict[str, Any]) -> bool:
+    des = str(peer.get("designator") or "").strip().upper()
+    name = str(peer.get("name") or "").strip().upper()
+    pname = str(peer.get("pin_name") or "").strip().upper()
+    if any(k in name for k in ("TYPE-C", "TYPE_C", "USB-C", "USB_C", "MICRO_USB", "MINI_USB", "USB")):
+        return True
+    if des.startswith(("J", "P", "CN", "CON", "USB")):
+        if pname in _USB_CONNECTOR_PIN_TOKENS or _has_hw_token(pname, ("DP", "DM", "DP1", "DP2", "DN1", "DN2", "USB_DP", "USB_DM")):
+            return True
+    return False
 
 
 def _has_gpio_alias(pin_name: str) -> bool:
@@ -553,6 +587,22 @@ def _is_software_gpio(
     if any(_is_crystal_peer(p) for p in peers_list):
         return False
 
+    # 3. USB 专用差分脚（含 PA11/PA12 等具备 GPIO 复用能力的 USB 口）：连向 USB 接口或 USB 差分网络时禁操作
+    has_usb_pin_alias = _has_hw_token(pin_str, _USB_HW_TOKENS) or any(
+        k in pin_str.upper() for k in ("USB_D", "USBD", "OTG")
+    )
+    is_usb_net = _has_hw_token(net_str, _USB_HW_TOKENS) or any(
+        k in net_str.upper() for k in ("USB_D", "USBDM", "USBDP", "OTG_DM", "OTG_DP")
+    )
+    is_periph_net = _has_hw_token(net_str, _PERIPH_NET_TOKENS)
+    has_usb_peer = any(_is_usb_connector_peer(p) for p in peers_list)
+    if role == "USB" or is_usb_net:
+        return False
+    if has_usb_pin_alias and has_usb_peer:
+        return False
+    if has_usb_peer and not is_periph_net:
+        return False
+
     return True
 
 
@@ -572,7 +622,17 @@ def _classify_signal_role(
 
     if any(k in combined for k in ("GND", "VSS", "VCC", "VDD", "3V3", "5V", "VBUS", "VBAT", "1V8", "3.3V")):
         return "POWER"
-    if any(k in combined for k in ("USB_D", "USBD", "DM", "DP", "CC1", "CC2", "OTG")):
+    if has_alias:
+        net_upper = str(net_name or "").upper()
+        is_periph_net = _has_hw_token(net_name, _PERIPH_NET_TOKENS)
+        is_usb_net = (
+            _has_hw_token(net_name, _USB_HW_TOKENS)
+            or any(k in net_upper for k in ("USB_D", "USBD", "OTG", "CC1", "CC2"))
+            or (_has_hw_token(net_name, ("DM", "DP")) and not is_periph_net)
+        )
+        if is_usb_net or (any(_is_usb_connector_peer(p) for p in peers_list) and not is_periph_net):
+            return "USB"
+    elif any(k in combined for k in ("USB_D", "USBD", "DM", "DP", "CC1", "CC2", "OTG")):
         return "USB"
     if has_alias:
         is_dbg_net = _has_hw_token(net_name, _DEBUG_HW_TOKENS + ("SWD", "DBG", "DEBUG"))
@@ -1184,6 +1244,36 @@ def extract_mcu_pinmap(
     }
 
 
+_PKG_PIN_PATTERNS = (
+    re.compile(r"(?<![A-Z0-9])(?:L|T|P|M|F)?QFP[-_\s]?(\d{2,3})(?![A-Z0-9])", re.IGNORECASE),
+    re.compile(r"(?<![A-Z0-9])(?:W|U|V|H|VF)?QFN[-_\s]?(\d{1,3})(?![A-Z0-9])", re.IGNORECASE),
+    re.compile(r"(?<![A-Z0-9])(?:W|U|T)?DFN[-_\s]?(\d{1,3})(?![A-Z0-9])", re.IGNORECASE),
+    re.compile(r"(?<![A-Z0-9])VFQFPN[-_\s]?(\d{1,3})(?![A-Z0-9])", re.IGNORECASE),
+    re.compile(
+        r"(?<![A-Z0-9])(?:SOIC|SOP|SSOP|TSSOP|MSOP|HTSSOP|VSSOP|ESOP|HSOP|TSOP|VSOP)[-_\s]?(\d{1,3})(?![A-Z0-9])",
+        re.IGNORECASE,
+    ),
+    re.compile(r"(?<![A-Z0-9])(\d{1,3})[-_\s]?SOP(?![A-Z0-9])", re.IGNORECASE),
+    re.compile(r"(?<![A-Z0-9])(?:P|C|S)?DIP[-_\s]?(\d{1,3})(?![A-Z0-9])", re.IGNORECASE),
+    re.compile(r"(?<![A-Z0-9])(?:LGA|BGA|FBGA|TFBGA|UFBGA|VFBGA|WLCSP)[-_\s]?(\d{1,3})(?![A-Z0-9])", re.IGNORECASE),
+    re.compile(r"(?<![A-Z0-9])(?:SOT-?23|SOT-?323|SOT-?363|SC-?70)-(\d{1,2})(?![A-Z0-9])", re.IGNORECASE),
+)
+
+
+def _extract_expected_package_pin_count(footprint: str | None) -> int | None:
+    """从 IC 封装名提取标称脚数；忽略 0402/0603/SOT-23(无后缀) 等非脚数数字。"""
+    fp = str(footprint or "").strip()
+    if not fp:
+        return None
+    for pat in _PKG_PIN_PATTERNS:
+        m = pat.search(fp)
+        if m:
+            cnt = int(m.group(1))
+            if 4 <= cnt <= 1024:
+                return cnt
+    return None
+
+
 def run_schematic_diagnostics(
     parsed_project: dict[str, Any],
     topology: dict[str, Any],
@@ -1325,6 +1415,47 @@ def run_schematic_diagnostics(
                 "targets": missing_lcsc,
             }
         )
+
+    # 3b. 封装标称脚数 vs 原理图符号提取脚数一致性的通用防呆检查（按位号聚合以兼容多单元拆分）
+    grouped_for_pkg: dict[str, dict[str, Any]] = {}
+    for comp in (topology.get("components") or {}).values():
+        des = str(comp.get("designator") or "").strip()
+        if not des:
+            continue
+        bucket = grouped_for_pkg.setdefault(
+            des,
+            {
+                "designator": des,
+                "name": str(comp.get("name") or "").strip(),
+                "footprint": str(comp.get("footprint") or "").strip(),
+                "pin_nums": set(),
+            },
+        )
+        if not bucket["name"] and comp.get("name"):
+            bucket["name"] = str(comp.get("name") or "").strip()
+        if not bucket["footprint"] and comp.get("footprint"):
+            bucket["footprint"] = str(comp.get("footprint") or "").strip()
+        for p in comp.get("pins") or []:
+            pnum = str(p.get("pin_num") or "").strip()
+            if pnum:
+                bucket["pin_nums"].add(pnum)
+
+    for des in sorted(grouped_for_pkg):
+        info = grouped_for_pkg[des]
+        expected_pins = _extract_expected_package_pin_count(info["footprint"])
+        extracted_pins = len(info["pin_nums"])
+        if expected_pins is not None and 0 < extracted_pins < expected_pins:
+            issues.append(
+                {
+                    "code": "PIN_COUNT_MISMATCH",
+                    "severity": "warning",
+                    "message": (
+                        f"器件 {des} ({info['name'] or des}, 封装 {info['footprint']}) 封装标称 {expected_pins} 脚，"
+                        f"但原理图符号仅提取出 {extracted_pins} 脚：原理图使用简化符号，物理脚号未覆盖完整封装，不可直接据此打样或上电"
+                    ),
+                    "targets": [des],
+                }
+            )
 
     # 4. 上浮高风险电气隐患为 warning 级诊断（克制防误报，绝不阻断正常代码生成）
     def _is_ignored_reserved_component(comp: dict[str, Any], net_name: str) -> bool:
@@ -1528,6 +1659,184 @@ def _build_layout_preview(
     }
 
 
+_POWER_IC_NAME_RE = re.compile(
+    r"(?:LDO|VREG|REGULATOR|BUCK|BOOST|DCDC|DC-DC|PMIC|ME6211|AMS1117|AP2112|SY80\d+|XC6206|LM2596|TPS\d+|MP1584|RT9013|HT7333|TLV\d+)",
+    re.IGNORECASE,
+)
+_FUSE_NAME_RE = re.compile(r"(?:FUSE|PTC|ASMD\d+|POLY|PPTC|MF-MSMF)", re.IGNORECASE)
+
+
+def _build_review_summaries(
+    topology: dict[str, Any],
+    mcu: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """构建完整 analyze --json 所需的非空器件清单、关键器件与供电摘要。"""
+    grouped: dict[str, dict[str, Any]] = {}
+    for comp in (topology.get("components") or {}).values():
+        des = str(comp.get("designator") or "").strip()
+        if not des:
+            continue
+        entry = grouped.get(des)
+        if entry is None:
+            grouped[des] = {
+                "designator": des,
+                "name": str(comp.get("name") or "").strip(),
+                "footprint": str(comp.get("footprint") or "").strip(),
+                "lcsc_id": str(comp.get("lcsc_id") or "").strip(),
+                "part_class": str(comp.get("part_class") or "").strip(),
+                "sheet": str(comp.get("sheet") or "").strip(),
+                "kind": _classify_component_kind(comp),
+                "pins": list(comp.get("pins") or []),
+            }
+        else:
+            for field in ("name", "footprint", "lcsc_id", "part_class", "sheet"):
+                if not entry[field] and comp.get(field):
+                    entry[field] = str(comp.get(field) or "").strip()
+            entry["pins"].extend(comp.get("pins") or [])
+
+    mcu_des = str((mcu or {}).get("designator") or "").strip().upper()
+    components_list: list[dict[str, Any]] = []
+    led_count = sum(1 for item in grouped.values() if item["kind"] == "LED")
+
+    for des in sorted(grouped):
+        item = grouped[des]
+        pins = item["pins"]
+        nets = sorted({str(p.get("net")) for p in pins if p.get("net")})
+        supply_rails = [n for n in nets if _is_power_rail_net(n)]
+        connected_pins = sum(1 for p in pins if p.get("net") is not None)
+        components_list.append(
+            {
+                "designator": des,
+                "name": item["name"],
+                "footprint": item["footprint"],
+                "lcsc_id": item["lcsc_id"],
+                "part_class": item["part_class"],
+                "kind": item["kind"],
+                "pin_count": len(pins),
+                "connected_pin_count": connected_pins,
+                "nets": nets,
+                "supply_rails": supply_rails,
+                "sheet": item["sheet"],
+            }
+        )
+
+    key_components: list[dict[str, Any]] = []
+    power_components: list[dict[str, Any]] = []
+    decoupling_by_rail: dict[str, int] = defaultdict(int)
+    decoupling_total = 0
+
+    for comp in components_list:
+        des = comp["designator"]
+        des_u = des.upper()
+        name_u = comp["name"].upper()
+        kind = comp["kind"]
+        nets = comp["nets"]
+        rails = comp["supply_rails"]
+        has_gnd = any(_is_ground_net(n) for n in nets)
+
+        is_fuse = (
+            (des_u.startswith(("F", "PTC")) and not des_u.startswith("FB"))
+            or _FUSE_NAME_RE.search(name_u) is not None
+        )
+        is_crystal = des_u.startswith(("Y", "X", "XTAL")) or any(k in name_u for k in ("MHZ", "KHZ", "XTAL", "CRYSTAL"))
+        is_transistor = des_u.startswith(("Q", "VT", "MOS"))
+        is_power_ic = kind == "IC" and (
+            _POWER_IC_NAME_RE.search(name_u) is not None or (len(rails) >= 2 and des_u != mcu_des)
+        )
+
+        if kind == "CAPACITOR" and rails and has_gnd:
+            decoupling_total += 1
+            for r in rails:
+                decoupling_by_rail[r] += 1
+
+        category = None
+        if des_u == mcu_des:
+            category = "MCU"
+        elif is_power_ic:
+            category = "POWER_REGULATOR"
+        elif is_fuse:
+            category = "FUSE_PROTECTION"
+        elif kind == "IC":
+            category = "IC"
+        elif kind == "CONNECTOR":
+            category = "CONNECTOR"
+        elif is_crystal:
+            category = "CRYSTAL"
+        elif kind == "SWITCH":
+            category = "SWITCH"
+        elif kind == "DIODE":
+            category = "DIODE"
+        elif is_transistor:
+            category = "TRANSISTOR"
+        elif kind == "LED" and led_count <= 16:
+            category = "LED"
+
+        if category is not None:
+            key_components.append(
+                {
+                    "designator": des,
+                    "name": comp["name"],
+                    "footprint": comp["footprint"],
+                    "lcsc_id": comp["lcsc_id"],
+                    "part_class": comp["part_class"],
+                    "category": category,
+                    "pin_count": comp["pin_count"],
+                    "nets": nets,
+                    "supply_rails": rails,
+                }
+            )
+
+        power_role = None
+        if is_power_ic:
+            power_role = "regulator_or_converter"
+        elif is_fuse:
+            power_role = "fuse_or_protection"
+        elif kind == "CONNECTOR" and rails:
+            power_role = "power_connector"
+        elif kind in {"DIODE", "OTHER"} and is_transistor and rails:
+            power_role = "power_switch_or_protection"
+        elif kind == "DIODE" and rails:
+            power_role = "power_diode_or_tvs"
+
+        if power_role is not None:
+            power_components.append(
+                {
+                    "designator": des,
+                    "name": comp["name"],
+                    "footprint": comp["footprint"],
+                    "lcsc_id": comp["lcsc_id"],
+                    "role": power_role,
+                    "nets": nets,
+                }
+            )
+
+    power_rails: list[dict[str, Any]] = []
+    for net_name, net_entry in sorted((topology.get("nets") or {}).items()):
+        if not (_is_power_rail_net(net_name) or _is_ground_net(net_name)):
+            continue
+        sample_comps = sorted({str(p.get("designator") or "") for p in (net_entry.get("pins") or []) if p.get("designator")})
+        power_rails.append(
+            {
+                "net": net_name,
+                "component_count": len(sample_comps),
+                "sample_components": sample_comps[:12],
+            }
+        )
+
+    return {
+        "components": components_list,
+        "key_components": key_components,
+        "power_summary": {
+            "power_rails": power_rails,
+            "power_components": power_components,
+            "decoupling_capacitors": {
+                "count": decoupling_total,
+                "by_rail": dict(sorted(decoupling_by_rail.items())),
+            },
+        },
+    }
+
+
 def analyze_project(
     project_path: str | Path,
     mcu_designator: str | None = None,
@@ -1560,7 +1869,14 @@ def analyze_project(
         "diagnostics": diagnostics,
     }
     if include_layout_preview:
-        result["layout_preview"] = _build_layout_preview(parsed, topology, mcu)
+        layout_preview = _build_layout_preview(parsed, topology, mcu)
+        review = _build_review_summaries(topology, mcu)
+        result["components"] = review["components"]
+        result["key_components"] = review["key_components"]
+        result["power_summary"] = review["power_summary"]
+        result["wires"] = layout_preview["wires"]
+        result["bounds"] = layout_preview["bounds"]
+        result["layout_preview"] = layout_preview
     return result
 
 

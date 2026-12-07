@@ -677,6 +677,130 @@ class TestTopologyEngine(unittest.TestCase):
             floating = [i for i in res["diagnostics"]["issues"] if i["code"] == "FLOATING_COMPONENT_TERMINAL"]
             self.assertEqual(floating, [])
 
+    def test_pin_count_mismatch_usb_protection_and_full_review_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "usb_pkg_board"
+            (root / "sch" / "Main").mkdir(parents=True, exist_ok=True)
+            (root / "UsbPkg.eprj3").write_text(json.dumps({"name": "UsbPkg"}), encoding="utf-8")
+
+            lines = [
+                # 简化 8 脚 MCU 符号，但封装为 LQFP-48 -> 应报 PIN_COUNT_MISMATCH
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_mcu"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"docType":2}|',
+            ]
+            pin_defs = [
+                ("32", "PA11/USB1DM", -40, 30),
+                ("33", "PA12/USB1DP", -40, 20),
+                ("10", "PA0", -40, 10),
+                ("11", "PA1", -40, 0),
+                ("24", "VDD_1", 40, 30),
+                ("23", "VSS_1", 40, 20),
+                ("42", "PB6", 40, 10),
+                ("43", "PB7", 40, 0),
+            ]
+            for idx, (pnum, pname, px, py) in enumerate(pin_defs, start=1):
+                lines.append(f'{{"type":"PIN","ticket":{10 + idx * 3},"id":"mp{idx}"}}||{{"x":{px},"y":{py}}}|')
+                lines.append(f'{{"type":"ATTR","ticket":{11 + idx * 3},"id":"ma{idx}_1"}}||{{"parentId":"mp{idx}","key":"Pin Number","value":"{pnum}"}}|')
+                lines.append(f'{{"type":"ATTR","ticket":{12 + idx * 3},"id":"ma{idx}_2"}}||{{"parentId":"mp{idx}","key":"Pin Name","value":"{pname}"}}|')
+
+            # USB Type-C 连接器符号 (4 脚匹配 SMD 封装，无标称脚数不误报)
+            lines.extend([
+                '{"type":"DOCHEAD","ticket":50}||{"docType":"SYMBOL","uuid":"sym_usb"}|',
+                '{"type":"META","ticket":51,"id":"META"}||{"docType":2}|',
+                '{"type":"PIN","ticket":52,"id":"up1"}||{"x":-20,"y":10}|',
+                '{"type":"ATTR","ticket":53,"id":"ua1"}||{"parentId":"up1","key":"Pin Number","value":"A6"}|',
+                '{"type":"ATTR","ticket":54,"id":"ua2"}||{"parentId":"up1","key":"Pin Name","value":"Dp1"}|',
+                '{"type":"PIN","ticket":55,"id":"up2"}||{"x":-20,"y":0}|',
+                '{"type":"ATTR","ticket":56,"id":"ua3"}||{"parentId":"up2","key":"Pin Number","value":"A7"}|',
+                '{"type":"ATTR","ticket":57,"id":"ua4"}||{"parentId":"up2","key":"Pin Name","value":"Dn1"}|',
+                '{"type":"PIN","ticket":58,"id":"up3"}||{"x":-20,"y":-10}|',
+                '{"type":"ATTR","ticket":59,"id":"ua5"}||{"parentId":"up3","key":"Pin Number","value":"A4"}|',
+                '{"type":"ATTR","ticket":60,"id":"ua6"}||{"parentId":"up3","key":"Pin Name","value":"VBUS"}|',
+                '{"type":"PIN","ticket":61,"id":"up4"}||{"x":-20,"y":-20}|',
+                '{"type":"ATTR","ticket":62,"id":"ua7"}||{"parentId":"up4","key":"Pin Number","value":"A1"}|',
+                '{"type":"ATTR","ticket":63,"id":"ua8"}||{"parentId":"up4","key":"Pin Name","value":"GND"}|',
+                # LDO SOT-23-5（只给 3 脚做简化示例时也会触发；这里 5 脚完整给齐测试不误报）
+                '{"type":"DOCHEAD","ticket":70}||{"docType":"SYMBOL","uuid":"sym_ldo5"}|',
+                '{"type":"META","ticket":71,"id":"META"}||{"docType":2}|',
+            ])
+            for idx, (pnum, pname, py) in enumerate([(1, "VIN", 20), (2, "GND", 10), (3, "EN", 0), (4, "NC", -10), (5, "VOUT", -20)], start=1):
+                lines.append(f'{{"type":"PIN","ticket":{72 + idx * 3},"id":"lp{idx}"}}||{{"x":-20,"y":{py}}}|')
+                lines.append(f'{{"type":"ATTR","ticket":{73 + idx * 3},"id":"la{idx}_1"}}||{{"parentId":"lp{idx}","key":"Pin Number","value":"{pnum}"}}|')
+                lines.append(f'{{"type":"ATTR","ticket":{74 + idx * 3},"id":"la{idx}_2"}}||{{"parentId":"lp{idx}","key":"Pin Name","value":"{pname}"}}|')
+
+            lines.extend([
+                '{"type":"DOCHEAD","ticket":100}||{"docType":"SYMBOL","uuid":"sym_2p"}|',
+                '{"type":"META","ticket":101,"id":"META"}||{"docType":2}|',
+                '{"type":"PIN","ticket":102,"id":"tp1"}||{"x":-20,"y":0}|',
+                '{"type":"ATTR","ticket":103,"id":"ta1"}||{"parentId":"tp1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":104,"id":"ta2"}||{"parentId":"tp1","key":"Pin Name","value":"1"}|',
+                '{"type":"PIN","ticket":105,"id":"tp2"}||{"x":20,"y":0}|',
+                '{"type":"ATTR","ticket":106,"id":"ta3"}||{"parentId":"tp2","key":"Pin Number","value":"2"}|',
+                '{"type":"ATTR","ticket":107,"id":"ta4"}||{"parentId":"tp2","key":"Pin Name","value":"2"}|',
+                '{"type":"DOCHEAD","ticket":120}||{"docType":"SCH_PAGE"}|',
+                '{"type":"META","ticket":121,"id":"META"}||{"title":"P1"}|',
+                '{"type":"COMPONENT","ticket":122,"id":"c_u1"}||{"x":200,"y":200}|',
+                '{"type":"ATTR","ticket":123,"id":"u1a"}||{"parentId":"c_u1","key":"Designator","value":"U1"}|',
+                '{"type":"ATTR","ticket":124,"id":"u1b"}||{"parentId":"c_u1","key":"Manufacturer Part","value":"STM32F103C8T6"}|',
+                '{"type":"ATTR","ticket":125,"id":"u1c"}||{"parentId":"c_u1","key":"CPU Core","value":"ARM Cortex-M3"}|',
+                '{"type":"ATTR","ticket":126,"id":"u1d"}||{"parentId":"c_u1","key":"Symbol","value":"sym_mcu"}|',
+                '{"type":"ATTR","ticket":127,"id":"u1e"}||{"parentId":"c_u1","key":"Supplier Footprint","value":"LQFP-48"}|',
+                '{"type":"COMPONENT","ticket":130,"id":"c_j1"}||{"x":60,"y":220}|',
+                '{"type":"ATTR","ticket":131,"id":"j1a"}||{"parentId":"c_j1","key":"Designator","value":"J1"}|',
+                '{"type":"ATTR","ticket":132,"id":"j1b"}||{"parentId":"c_j1","key":"Manufacturer Part","value":"TYPE-C 16PIN"}|',
+                '{"type":"ATTR","ticket":133,"id":"j1c"}||{"parentId":"c_j1","key":"Symbol","value":"sym_usb"}|',
+                '{"type":"ATTR","ticket":134,"id":"j1d"}||{"parentId":"c_j1","key":"Supplier Footprint","value":"SMD"}|',
+                '{"type":"COMPONENT","ticket":140,"id":"c_u4"}||{"x":360,"y":200}|',
+                '{"type":"ATTR","ticket":141,"id":"u4a"}||{"parentId":"c_u4","key":"Designator","value":"U4"}|',
+                '{"type":"ATTR","ticket":142,"id":"u4b"}||{"parentId":"c_u4","key":"Manufacturer Part","value":"ME6211C33M5G-N"}|',
+                '{"type":"ATTR","ticket":143,"id":"u4c"}||{"parentId":"c_u4","key":"Symbol","value":"sym_ldo5"}|',
+                '{"type":"ATTR","ticket":144,"id":"u4d"}||{"parentId":"c_u4","key":"Supplier Footprint","value":"SOT-23-5"}|',
+                '{"type":"COMPONENT","ticket":150,"id":"c_f1"}||{"x":360,"y":260}|',
+                '{"type":"ATTR","ticket":151,"id":"f1a"}||{"parentId":"c_f1","key":"Designator","value":"F1"}|',
+                '{"type":"ATTR","ticket":152,"id":"f1b"}||{"parentId":"c_f1","key":"Manufacturer Part","value":"ASMD1206-075"}|',
+                '{"type":"ATTR","ticket":153,"id":"f1c"}||{"parentId":"c_f1","key":"Symbol","value":"sym_2p"}|',
+                '{"type":"ATTR","ticket":154,"id":"f1d"}||{"parentId":"c_f1","key":"Supplier Footprint","value":"1206"}|',
+                # USB_DM/USB_DP 连线
+                '{"type":"WIRE","ticket":160,"id":"w_dm"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":161,"id":"l_dm"}||{"startX":40,"startY":220,"endX":160,"endY":230,"lineGroup":"w_dm"}|',
+                '{"type":"ATTR","ticket":162,"id":"wa_dm"}||{"parentId":"w_dm","key":"NET","value":"USB_DM"}|',
+                '{"type":"WIRE","ticket":163,"id":"w_dp"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":164,"id":"l_dp"}||{"startX":40,"startY":230,"endX":160,"endY":220,"lineGroup":"w_dp"}|',
+                '{"type":"ATTR","ticket":165,"id":"wa_dp"}||{"parentId":"w_dp","key":"NET","value":"USB_DP"}|',
+                # 供电网络 VBUS / 5V / 3V3 / GND
+                '{"type":"WIRE","ticket":166,"id":"w_vbus"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":167,"id":"l_vbus"}||{"startX":40,"startY":210,"endX":340,"endY":260,"lineGroup":"w_vbus"}|',
+                '{"type":"ATTR","ticket":168,"id":"wa_vbus"}||{"parentId":"w_vbus","key":"NET","value":"VBUS"}|',
+                '{"type":"WIRE","ticket":169,"id":"w_5v"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":170,"id":"l_5v"}||{"startX":380,"startY":260,"endX":340,"endY":220,"lineGroup":"w_5v"}|',
+                '{"type":"ATTR","ticket":171,"id":"wa_5v"}||{"parentId":"w_5v","key":"NET","value":"5V"}|',
+                '{"type":"WIRE","ticket":172,"id":"w_3v3"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":173,"id":"l_3v3"}||{"startX":340,"startY":180,"endX":240,"endY":230,"lineGroup":"w_3v3"}|',
+                '{"type":"ATTR","ticket":174,"id":"wa_3v3"}||{"parentId":"w_3v3","key":"NET","value":"3V3"}|',
+                '{"type":"WIRE","ticket":175,"id":"w_gnd"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":176,"id":"l_gnd"}||{"startX":40,"startY":200,"endX":340,"endY":210,"lineGroup":"w_gnd"}|',
+                '{"type":"ATTR","ticket":177,"id":"wa_gnd"}||{"parentId":"w_gnd","key":"NET","value":"GND"}|',
+            ])
+            (root / "sch" / "Main" / "P1.esch2").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            full = analyze_project(root, include_layout_preview=True)
+            pins = {p["pin_name"]: p for p in full["mcu"]["pins"]}
+            self.assertEqual(pins["PA11/USB1DM"]["role"], "USB")
+            self.assertFalse(pins["PA11/USB1DM"]["software_gpio"])
+            self.assertEqual(pins["PA12/USB1DP"]["role"], "USB")
+            self.assertFalse(pins["PA12/USB1DP"]["software_gpio"])
+
+            mismatch = [i for i in full["diagnostics"]["issues"] if i["code"] == "PIN_COUNT_MISMATCH"]
+            self.assertEqual(len(mismatch), 1)
+            self.assertEqual(mismatch[0]["targets"], ["U1"])
+            self.assertEqual(mismatch[0]["severity"], "warning")
+
+            # 完整模式非 null 审查字段检查
+            for key in ("components", "key_components", "power_summary", "wires", "bounds", "layout_preview"):
+                self.assertIsNotNone(full.get(key), f"{key} should not be None")
+            pwr_des = {c["designator"] for c in full["power_summary"]["power_components"]}
+            self.assertTrue({"U4", "F1", "J1"}.issubset(pwr_des))
+
 
 if __name__ == "__main__":
     unittest.main()

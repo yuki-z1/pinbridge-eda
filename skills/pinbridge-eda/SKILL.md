@@ -26,7 +26,28 @@ description: >-
 
 ---
 
-## 五大核心铁律（MUST / MUST NOT · 违反即失败）
+## 永久工程铁律（全局生效 · 严谨、怀疑、精确）
+
+1. **严谨精确，严禁用软件 Mock 思维糊弄硬件**：
+   - 凡涉及真实芯片型号、封装脚号、电气电平或最小系统，必须核对真实数据手册规格，严禁编造简化的假脚号；
+   - 报告中的器件数量、引脚号、诊断条目与结论必须与工具实测输出严格一致，杜绝记忆串扰或凭空补全。
+2. **不盲信 Skill 与工具 0 报错，保持工程怀疑态度**：
+   - 确定性 CLI 只负责证明“提取结果与当前原理图网表一致”，**绝不代表“图纸在物理和电气上安全正确”**；
+   - AI 必须承担**「双层职责」**：写 `board_pins.h` 引脚草稿时 **100% 忠实于图纸网表**（防抄错）；但在审查结论中必须**主动质疑图纸合理性**（封装与符号脚数是否匹配如 `PIN_COUNT_MISMATCH`、5V/3.3V 电平容限与跨压上拉、掉电倒灌、去耦电容/复位上拉/回路完整性）。
+3. **条件联网核验，离线诚实降级**：
+   - 若当前宿主具备联网能力，审查关键主控、外设脚位、5V 耐压（FT）及高低电平门限时，**鼓励主动联网核查原厂数据手册**；
+   - 若处于离线环境或无法获取官方 PDF，**不得阻塞主流程**，但必须在报告与回复中显式声明：**「未联网核验原厂数据手册，待人工确认」**，严禁伪装已核验。
+4. **严禁伪造成功状态**：
+   - `verify` 与 C 编译器编译通过 **≠** 硬件实测通过；
+   - 未对接真实外设驱动的 HAL 桩函数**严禁默认返回“通过”或伪造有效回包**（默认必须返回明确未实现错误码如 `PINBRIDGE_ERR_NOT_IMPLEMENTED`；如仅做纯模拟演示，须通过显式宏 `PINBRIDGE_SIMULATION_ONLY` 启用并在输出明确标注 `SIMULATION`）。
+
+### 「草稿交付 vs 上电放行」边界（必守）
+- 只要工具返回 **`0 error`**（即使存在 `warning` 如 `I2C_MISSING_PULLUP`、`PIN_COUNT_MISMATCH`、`FLOATING_COMPONENT_TERMINAL`，或处于离线无原生 DRC 模式），**默认仍应生成并交付 `board_pins.h` 与 `bringup_test.c` 工程草稿并运行 `verify`**（禁止过度保守导致既不交付草稿也不运行校验）。
+- 与此同时，必须在报告与回复开头醒目标明：**「此为基于当前原理图的工程草稿与人工必查清单，不构成实物打样或通电安全签核」**，并逐条列出所有未消除风险供人工确认。
+
+---
+
+## 五大核心执行铁律（MUST / MUST NOT · 违反即失败）
 
 ### 铁律 0 · 严格扮演“工具使用者”而非“工具开发者”
 - 无论用户如何口语化提问（如“帮我看看我的项目”“帮我写一下引脚和通电测试代码”），只要任务涉及分析电路板、排错、改版 Diff 或编写固件：
@@ -34,21 +55,21 @@ description: >-
   - **MUST NOT** 往用户原始电路板工程目录（`.eprj3` / `sch/` / `pcb/` 所在目录）中新建、修改或写入任何文件；
   - **MUST** 将所有生成的固件代码、体检报告与补丁统一写到用户指定的输出目录或仓库 `outputs/` 下。
 
-### 铁律 1 · 严禁拿固定模板偷懒交差
+### 铁律 1 · 严禁拿固定模板偷懒交差 & 隔离 HAL 桩状态
 - **MUST NOT** 只运行不带 `--provider` 的 `pinbridge generate` 后，直接把生成的原始模板 `board_pins.h` / `bringup_test.c` 当成最终成品交付给用户。
-- **MUST** 先执行 `analyze <project_dir> --compact --json`，从返回的 `mcu.pins[]`、`peers[]`、`polarity_summary`（对端接线与电源极性摘要）和 `drive_hints` 拿全真实硬件真相（有效电平、外部上下拉情况、I2C 上拉电源轨电压、外设型号与通信总线）。
+- **MUST** 先执行 `analyze <project_dir> --compact --json`（写代码用；若需深度审查全板器件、稳压器、保险丝、接插件与供电轨，可额外执行不带 `--compact` 的完整 `analyze <project_dir> --json`，直接读取顶层非空 `components`、`key_components`、`power_summary`），拿全真实硬件真相（引脚物理号、有效电平、外部上下拉、I2C 上拉电源轨电压、外设型号与通信总线）。
 - **MUST** 由你（AI 宿主）基于上述真实信息**亲手编写或实质性升级** `board_pins.h` 与 `bringup_test.c`：
   - `board_pins.h`：包含真实引脚号、网络名、外设有效电平/上下拉/开漏配置注释，以及具体外设参数/寄存器/I2C 地址等板级常量；
-  - `bringup_test.c`：包含分阶段通电自检逻辑（如按键防粘连、安全驱动 LED/点阵、传感器 ID 读取、Flash JEDEC ID 核验等）与可移植 HAL 弱桩/宏隔离；
-  - **专用硬件脚禁操作硬约束**：凡 `analyze` 返回 `software_gpio: false` 的专用硬件脚（明确无 GPIO 能力的 `NRST`/`RESET`、`BOOT0`、电源/地，以及实际连接了晶振/下载排针的复用脚，具体以 `analyze` 结合实际外设与网络名判定的 `software_gpio` 为准），**仅在 `board_pins.h` 中做引脚锚点与注释声明，严禁在 `bringup_test.c` 中调用任何 GPIO 读写或配置函数**（`hal_gpio_config`/`hal_gpio_read`/`hal_gpio_write` 等）；`PB2/BOOT1` 及实际作为普通 GPIO 使用的复用脚保持 `software_gpio: true`，正常对待；
-  - **外部传感器回包校验与桩值真实性**：外部传感器读取测试（如 I2C 状态字 / WHO_AM_I / SPI Flash JEDEC ID）应主动判别全 `0x00` 或全 `0xFF` 等异常回包并判错，同时在默认 HAL 弱桩函数中返回有效的模拟器件 ID/状态值，兼顾零依赖编译通过与上电逻辑真实性。
+  - `bringup_test.c`：包含分阶段通电自检逻辑（如按键防粘连、安全驱动 LED/点阵、传感器 ID 读取、Flash JEDEC ID 核验等）与可移植 HAL 宏隔离；
+  - **专用硬件脚禁操作硬约束**：凡 `analyze` 返回 `software_gpio: false` 的专用硬件脚（明确无 GPIO 能力的 `NRST`/`RESET`、`BOOT0`、电源/地，以及实际连接了晶振、SWD/JTAG 下载排针或 **USB 差分接口 `USB_DM`/`USB_DP`/`PA11`/`PA12`** 的复用脚，具体以 `analyze` 返回的 `software_gpio` 字段为准），**仅在 `board_pins.h` 中做引脚锚点与注释声明，严禁在 `bringup_test.c` 中调用任何 GPIO 读写或配置函数**（`hal_gpio_config`/`hal_gpio_read`/`hal_gpio_write` 等）；`PB2/BOOT1` 及实际作为普通 GPIO 使用的复用脚保持 `software_gpio: true`，正常对待；
+  - **外部传感器回包校验与 HAL 桩隔离**：外部传感器读取测试（如 I2C 状态字 / WHO_AM_I / SPI Flash JEDEC ID）应主动判别全 `0x00` 或全 `0xFF` 等异常回包并判错；**默认未对接真实驱动的 HAL 桩函数必须返回明确未实现码（`PINBRIDGE_ERR_NOT_IMPLEMENTED`），严禁默认返回伪造的“通过/有效器件 ID”**；如需纯软件模拟演示，必须通过 `#ifdef PINBRIDGE_SIMULATION_ONLY` 显式隔离并在运行输出中标注 `SIMULATION`。
 
 ### 铁律 2 · 严禁跳过双安检
 - 只要你产出、修改或覆盖了任何 `.h` / `.c` 文件，**MUST** 调用 `verify --json` 执行双安检（零幻觉网表核验 + 本机 C 编译器 `gcc`/`clang`/`sdcc` 语法编译检查）：
   ```powershell
   $env:PYTHONPATH = "src"; python -m pinbridge_eda verify "<project_dir>" --header "<out_dir>/board_pins.h" --source "<out_dir>/bringup_test.c" --json
   ```
-- **MUST NOT** 在未运行 `verify` 或 `ok` 不为 `true` 时向用户交付代码；只有看到 `"ok": true`、`"signal_coverage": 1.0` 且 `errors` 为空数组，才允许交付。
+- **MUST NOT** 在未运行 `verify` 或 `ok` 不为 `true` 时向用户交付代码；只有看到 `"ok": true`、`"signal_coverage": 1.0` 且 `errors` 为空数组，才允许交付草稿。
 - 若 `verify` 报错，**MUST** 依据返回的 `errors` 逐条自行修复并重跑 `verify`（最多自修复 2 轮；2 轮仍失败须如实汇报报错）。
 
 ### 铁律 3 · 严禁擅自发散与翻读黑名单目录
@@ -58,37 +79,40 @@ description: >-
   - **MUST NOT** 擅自运行项目的单元测试（`python -m unittest ...`）或 `benchmarks/` 压测脚本。
 - 一切硬件分析、校验与对比信息**只允许通过标准 CLI 黑盒命令获取**；所有必知规矩已全部写在本说明书中。
 
-### 铁律 4 · 缺完整工程主动索要 & 故障板严禁硬写
+### 铁律 4 · 缺完整工程主动索要 & 致命错误阻断
 - **完整工程文件夹要求**：离线解析 `.eprj3` **MUST** 提供**完整的工程文件夹**（同时包含 `.eprj3` 索引文件以及配套的 `sch/*/*.esch2` 原理图/器件文件），**绝对不能只给单个孤立的 `.eprj3` 索引文件**。
 - **遇到残缺工程立即停手**：当用户只提供了单个 `.eprj3` 文件，或 `analyze` 返回 `is_orphan_index=true`、`has_schematics=false`、`status="incomplete"`、`total_components=0` 时，**MUST NOT** 猜测引脚或强行写代码；**MUST** 停下来用通俗大白话告诉用户缺少配套原理图与器件数据，并主动请求用户提供**完整工程文件夹路径与访问权限**后再继续。
 - **遇到多工程父目录处理规则（统一口径）**：当 `analyze` 返回错误码 `MULTI_PROJECT_PARENT_DIR` 时：
   - 若用户已在提示中**明确要求批量检查/处理全部工程**，则直接按 `discovered_projects` 逐个执行分析（若同时返回 `suggested_diff_pairs` 可顺便或直接调用 `diff` 做改版对比）；
   - 若用户只丢了一个包含多个工程的父目录且**未指明处理范围**，则直接列出 `discovered_projects`（及可选 `suggested_diff_pairs`）请用户选定目标子工程。
-- **故障板严禁硬写固件**：当 `analyze` 存在 `parse_warnings`（日志文件损坏）或 `severity == "error"` 电气假连接/重复位号（例如 `NET_CASE_MISMATCH`、`DUPLICATE_DESIGNATOR`），或 `generate` 触发安全门禁拦截（exit code 1）时，**MUST NOT** 强行编造固件头文件或 C 代码，**MUST** 仅输出清晰的大白话中文故障定位与修复指引（可运行 `generate` 生成仅含体检报告的 `report.md`）。
+- **致命故障严禁硬写固件**：当 `analyze` 存在 `parse_warnings`（日志文件损坏）或 `severity == "error"` 电气假连接/重复位号（例如 `NET_CASE_MISMATCH`、`DUPLICATE_DESIGNATOR`），或 `generate` 触发安全门禁拦截（exit code 1）时，**MUST NOT** 强行编造固件头文件或 C 代码，**MUST** 仅输出清晰的大白话中文故障定位与修复指引（可运行 `generate` 生成仅含体检报告的 `report.md`）。
 
 ---
 
 ## `verify` 硬规矩与 `@pinbridge` 写法（省去翻源码）
 
-### 标准 `@pinbridge` 头文件最简示例
+### 标准 `@pinbridge` 头文件最简示例（对齐 STM32F103C8T6 LQFP-48 真实物理脚号）
 
 ```c
 #ifndef BOARD_PINS_H
 #define BOARD_PINS_H
 
-/* 主控: U1 STM32F103C8T6 (LQFP-48) | 注意: 电源脚不标注 @pinbridge */
+/*
+ * 草稿声明：本文件严格提取自当前原理图网表，不构成实物通电安全签核。
+ * 主控: U1 STM32F103C8T6 (LQFP-48) | 注意: 电源脚不标注 @pinbridge
+ */
 
 /* PA0 -> LED_STATUS: LED1 阴极经 R1(1k) 接地（高电平有效，推挽输出） */
-#define PIN_LED_STATUS_NUM 1 /* @pinbridge pin=1 net=LED_STATUS */
+#define PIN_LED_STATUS_NUM 10 /* @pinbridge pin=10 net=LED_STATUS */
 #define LED_STATUS_ACTIVE_HIGH 1
 
 /* PA1 -> KEY_USER: SW1 另一端接地且无外部上拉（低电平有效，须开内部上拉） */
-#define PIN_KEY_USER_NUM 2 /* @pinbridge pin=2 net=KEY_USER */
+#define PIN_KEY_USER_NUM 11 /* @pinbridge pin=11 net=KEY_USER */
 #define KEY_USER_ACTIVE_LOW 1
 
-/* PB6/PB7 -> I2C1: 经 R3/R4(4.7k) 上拉至 5V（须配开漏输出 AF_OD） */
-#define PIN_I2C1_SCL_NUM 6 /* @pinbridge pin=6 net=I2C1_SCL */
-#define PIN_I2C1_SDA_NUM 7 /* @pinbridge pin=7 net=I2C1_SDA */
+/* PB6/PB7 -> I2C1: 经 R4/R5(4.7k) 上拉至 VCC_3V3（须配开漏输出 AF_OD） */
+#define PIN_I2C1_SCL_NUM 42 /* @pinbridge pin=42 net=I2C1_SCL */
+#define PIN_I2C1_SDA_NUM 43 /* @pinbridge pin=43 net=I2C1_SDA */
 
 #endif /* BOARD_PINS_H */
 ```
@@ -97,25 +121,25 @@ description: >-
 
 1. **电源脚不计入覆盖率**：`role == "POWER"` 的引脚不参与信号脚覆盖率统计，不要为电源脚瞎写 `@pinbridge` 标注；若要对某信号脚写，也必须保证 `pin=<num>` 与 `net=<net>` 真实存在。
 2. **信号脚必须 100% 覆盖**：`analyze --compact --json` 中所有 `net != null` 且 `role != "POWER"` 的主控引脚，**MUST** 全部在 `board_pins.h` 中出现对应的 `/* @pinbridge pin=<num> net=<net> */` 标注，覆盖率必须达到 `100%`（`1.0`）。
-3. **`*_NUM` 宏值必须严格等于 `pin=<num>`**：凡是同行定义以 `_NUM` 结尾的宏（如 `#define PIN_KEY_USER_NUM 2 /* @pinbridge pin=2 net=KEY_USER */`），宏展开值必须与 `pin=` 完全一致；`net=` 必须与网表网络名**区分大小写逐字一致**，不可改名或省略。
+3. **`*_NUM` 宏值必须严格等于 `pin=<num>`**：凡是同行定义以 `_NUM` 结尾的宏（如 `#define PIN_KEY_USER_NUM 11 /* @pinbridge pin=11 net=KEY_USER */`），宏展开值必须与 `pin=` 完全一致；`net=` 必须与网表网络名**区分大小写逐字一致**，不可改名或省略。
 4. **严禁重复 `#define` 同名宏**：全头文件内（除 `#ifndef GUARD` 紧跟的 `#define GUARD` 外）绝不允许出现两个同名的 `#define` 宏。
 5. **C 代码必须兼容 ANSI C / `sdcc`**：本机 C 语法检查可能调用 `sdcc`、`gcc` 或 `clang`。编写 `bringup_test.c` 时**MUST**遵守：
    - 所有局部变量声明必须放在函数或 `{}` 代码块**最开头**（禁止在语句中间 `for (int i = 0; ...)` 或混写变量声明）；
    - 严禁声明大栈数组（避免 8051/小内存模式栈溢出），严禁使用 C++ 风格变长数组或 GNU 扩展；
-   - 保留 `#ifndef PINBRIDGE_HAL_PROVIDED` 条件编译的弱桩/宏隔离接口，不直接 `#include` 不存在的厂商 SDK 头文件，确保零外部依赖即可单文件编译通过。
+   - 保留 `#ifndef PINBRIDGE_HAL_PROVIDED` 条件编译接口（默认返回 `PINBRIDGE_ERR_NOT_IMPLEMENTED`，仅 `#ifdef PINBRIDGE_SIMULATION_ONLY` 可模拟演示），不直接 `#include` 不存在的厂商 SDK 头文件，确保零外部依赖即可单文件编译通过。
 
 ---
 
 ## 标准 4 步作业闭环
 
-1. **第 1 步 · 精简取数与体检**：
-   执行 `analyze "<project_dir>" --compact --json`。检查 `project_health`、`parse_warnings`、`diagnostics.issues`；若缺工程文件、遇到多工程父目录或发现 `error` 级故障，按「铁律 4」处理并立即停止写代码。
-2. **第 2 步 · 读懂外设与极性**：
-   直接读取输出中的 `mcu.pins[]`：结合 `role`、`peers`、`polarity_summary` 与 `drive_hints`，一次性确定所有 LED 有效电平、按键上下拉需求、I2C 是否上拉至 5V（是否必须开漏）、SPI/UART 挂接传感器型号及器件供电轨。
-3. **第 3 步 · 编写/升级固件文件**：
-   若仅需生成输出目录骨架或体检报告，可运行 `generate`；若要交付固件代码，**MUST** 按「铁律 1」与「5 条校验红线」编写或升级 `<out_dir>/board_pins.h` 与 `<out_dir>/bringup_test.c`。
-4. **第 4 步 · 强制双安检后交付**：
-   运行 `verify "<project_dir>" --header "<out_dir>/board_pins.h" --source "<out_dir>/bringup_test.c" --json`，确认 `"ok": true` 后再向用户汇报结果（列出主控型号、关键极性要点、校验覆盖率与编译器检查结果）。
+1. **第 1 步 · 精简取数与工程怀疑**：
+   执行 `analyze "<project_dir>" --compact --json`（需审查全板电源/保险丝/接插件时补充运行不带 `--compact` 的 `analyze "<project_dir>" --json`）。检查 `project_health`、`parse_warnings`、`diagnostics.issues`（含 `PIN_COUNT_MISMATCH`）；若缺工程文件、遇到多工程父目录或发现 `error` 级故障，按「铁律 4」处理并立即停止写代码。若仅含 `warning` 或 `0 error`，继续交付工程草稿并记录所有隐患。
+2. **第 2 步 · 读懂外设极性并核查手册**：
+   直接读取输出中的 `mcu.pins[]`：结合 `role`、`peers`、`polarity_summary` 与 `drive_hints`，确定所有 LED 有效电平、按键上下拉需求、I2C 上拉电源轨、USB/SWD/晶振/复位等 `software_gpio: false` 专用脚及器件供电轨；条件允许时联网核查原厂数据手册，离线时显式声明「未联网核验原厂数据手册，待人工确认」。
+3. **第 3 步 · 编写/升级固件草稿**：
+   按「铁律 1」与「5 条校验红线」编写或升级 `<out_dir>/board_pins.h` 与 `<out_dir>/bringup_test.c`（HAL 桩默认不伪报通过）。
+4. **第 4 步 · 强制双安检后交付草稿与审查清单**：
+   运行 `verify "<project_dir>" --header "<out_dir>/board_pins.h" --source "<out_dir>/bringup_test.c" --json`，确认 `"ok": true` 后再向用户交付工程草稿、能力边界声明（不构成上电签核）、人工必查清单与数据手册核验状态。
 
 ---
 
@@ -123,12 +147,14 @@ description: >-
 
 | 场景 | 标准命令 | 说明 |
 | :--- | :--- | :--- |
-| 精简查板（AI 首选） | `analyze "<dir>" --compact --json` | 跳过庞大 `layout_preview`，附带外设极性摘要与供电轨 |
-| 完整查板 / 联动编辑器 | `analyze "<dir>" --live --json` | 读取运行中的嘉立创EDA专业版在线网表与 DRC |
+| 精简查板（AI 写代码首选） | `analyze "<dir>" --compact --json` | 省略全量清单与 `layout_preview`，附带极性摘要与专用脚标记 |
+| 完整查板（深度电路审查） | `analyze "<dir>" --json` | 输出非空 `components`、`key_components`、`power_summary`、`wires`、`bounds` |
+| 联动编辑器在线提取 | `analyze "<dir>" --live --json` | 读取运行中的嘉立创EDA专业版在线网表与 DRC |
 | 指定主控芯片 | `analyze "<dir>" --mcu U1 --compact --json` | 多颗芯片时手动锁定主控位号 |
 | 双安检（必跑） | `verify "<dir>" --header "<h>" --source "<c>" --json` | 零幻觉 `@pinbridge` 核验 + 本地 C 编译器检查 |
 | 输出体检报告 / 基线 | `generate "<dir>" --out "<out>" --json` | 故障板返回 exit 1 仅产 `report.md`；禁直接交模板 |
-| 硬件改版 Diff | `diff "<v1>" "<v2>" --out "<out>" --json` | 过滤坐标噪音，输出语义 Diff 与 `board_pins.patch` |
+| 硬件改版 Diff（含补丁） | `diff "<v1>" "<v2>" --out "<out>" --json` | 过滤坐标噪音，输出语义 Diff 与 `board_pins.patch` |
+| 硬件改版 Diff（仅报告） | `diff "<v1>" "<v2>" --out "<out>" --report-only --json` | 仅输出中文改版报告与差异 JSON，不生成 `.patch` 代码补丁 |
 | 画布交叉高亮 | `highlight --components U1,U5 --nets IMU_CS` | 在嘉立创EDA中缩放高亮定位器件或网络 |
 | 启动本地网页工作台 | `web --host 127.0.0.1 --port 8765` | 零第三方依赖可视化界面 |
 | 探测本机环境 | `probe --json` | 一次探测 `lceda-pro` CLI、编辑器连通与 `c_compiler` 状态 |
@@ -146,7 +172,7 @@ description: >-
 
 - 常规电路体检、`board_pins.h` 与 `bringup_test.c` 任务中，**MUST NOT 主动调用** `generate --provider` 或额外运行 3 项高级功能（上电前安全核查 / 外设驱动模板 / BOM 优化与替代建议），防止拉长思考时间与浪费额度。
 - 仅当用户**主动点名需要**上述某一项高级产出时才按需执行：
-  - 严格基于 `analyze --compact --json` 拿到的真实网表、极性摘要与 BOM（编写外设驱动模板时必须严格对齐 `board_pins.h` 引脚宏），严禁编造网表外引脚或物料；
+  - 严格基于 `analyze` 拿到的真实网表、极性摘要与 BOM（编写外设驱动模板时必须严格对齐 `board_pins.h` 引脚宏），严禁编造网表外引脚或物料；
   - **MUST** 在输出开头固定附注：`> 结果仅供参考，通电与打样前请人工复核。`
 
 ---
