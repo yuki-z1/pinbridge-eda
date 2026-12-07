@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
+import socket
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from pinbridge_eda.verifier import verify_generated_header
 
-_CODE_FENCE_RE = re.compile(r"```(?:c|h|cpp)?\s*\n([\s\S]*?)```", re.IGNORECASE)
+_CODE_FENCE_RE = re.compile(r"```(?:c|h|cpp)?[ \t]*\r?\n([\s\S]*?)```", re.IGNORECASE)
 
 # 官方订阅套餐专属端点（Token Plan / Coding Plan，零反代直连）
 SUBSCRIPTION_ENDPOINTS: dict[str, dict[str, Any]] = {
@@ -116,6 +118,29 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
 }
 
 
+def dedupe_model_ids(models: Iterable[Any]) -> list[str]:
+    """去除空白项并保持首次出现顺序去重模型 ID。"""
+    seen: set[str] = set()
+    result: list[str] = []
+    for item in models or ():
+        clean = str(item or "").strip()
+        if not clean or clean in seen:
+            continue
+        seen.add(clean)
+        result.append(clean)
+    return result
+
+
+def _sanitize_secret(text: str, api_key: str) -> str:
+    """脱敏文本中可能误包含的明文 API Key 与 Bearer 凭据。"""
+    cleaned = str(text or "")
+    key_clean = (api_key or "").strip()
+    if key_clean:
+        cleaned = cleaned.replace(key_clean, "[REDACTED]")
+    cleaned = re.sub(r"(?i)(Bearer\s+)[^\s,;\"']+", r"\1[REDACTED]", cleaned)
+    return cleaned
+
+
 class LlmClientError(RuntimeError):
     """大模型 HTTP 请求或响应解析异常。"""
 
@@ -185,17 +210,259 @@ def _is_native_anthropic_endpoint(base_url: str, protocol: str | None = None) ->
     return False
 
 
+def _open_url(req: urllib.request.Request, timeout: int = 12):
+    """封装标准库 urlopen 以便单测精准隔离而不影响本地测试客户端。"""
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def _extract_discovered_model_ids(payload: Any) -> list[str]:
+    """兼容解析 OpenAI / Anthropic / Gemini 格式的 /models 响应体。"""
+    items: list[Any] = []
+    if isinstance(payload, dict):
+        if isinstance(payload.get("data"), list):
+            items = payload["data"]
+        elif isinstance(payload.get("models"), list):
+            items = payload["models"]
+    elif isinstance(payload, list):
+        items = payload
+
+    extracted: list[str] = []
+    for entry in items:
+        raw_id = ""
+        if isinstance(entry, str):
+            raw_id = entry
+        elif isinstance(entry, dict):
+            raw_id = str(entry.get("id") or entry.get("name") or entry.get("model") or "")
+        raw_id = raw_id.strip()
+        if raw_id.startswith("models/"):
+            raw_id = raw_id[len("models/"):]
+        if raw_id:
+            extracted.append(raw_id)
+    return dedupe_model_ids(extracted)
+
+
+def discover_models(
+    base_url: str,
+    api_key: str,
+    *,
+    provider_id: str | None = None,
+    protocol: str | None = None,
+    timeout_sec: int = 12,
+) -> dict[str, Any]:
+    """拉取远端可用模型清单（去重并按字母序排序），不支持 /models 时温和提示改用手动添加。"""
+    pid = str(provider_id or "").strip()
+    preset_url = str((PROVIDER_PRESETS.get(pid) or {}).get("base_url") or "").strip()
+    effective_url = (base_url or "").strip() or preset_url
+    key_clean = (api_key or "").strip()
+
+    def _fallback(reason: str, message: str) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "source": "fallback",
+            "fallback": True,
+            "models": [],
+            "count": 0,
+            "reason": reason,
+            "message": _sanitize_secret(message, key_clean),
+        }
+
+    mismatch = check_subscription_endpoint_mismatch(
+        key_clean,
+        effective_url,
+        provider_id=pid or None,
+        protocol=protocol,
+    )
+    if mismatch.get("mismatch"):
+        return {
+            "ok": False,
+            "blocked_by_mismatch": True,
+            "source": "blocked",
+            "fallback": False,
+            "models": [],
+            "count": 0,
+            "mismatch": mismatch,
+            "message": _sanitize_secret(str(mismatch.get("reason") or ""), key_clean),
+        }
+
+    parsed_url = urllib.parse.urlparse(effective_url)
+    if not effective_url or parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc:
+        return _fallback(
+            "invalid_base_url",
+            "未检测到有效的 API 地址；若需填写模型，请使用下方手动添加模型 ID。",
+        )
+
+    if not key_clean:
+        return _fallback(
+            "missing_api_key",
+            "请先填写 API 密钥后再检测；若当前接口不支持自动拉取模型列表，请使用下方手动添加模型 ID。",
+        )
+
+    endpoint = effective_url.rstrip("/")
+    models_url = endpoint if endpoint.endswith("/models") else f"{endpoint}/models"
+    is_anthropic = _is_native_anthropic_endpoint(effective_url, protocol=protocol)
+    headers: dict[str, str] = {"Accept": "application/json"}
+    if is_anthropic:
+        headers["x-api-key"] = key_clean
+        headers["anthropic-version"] = "2023-06-01"
+    else:
+        headers["Authorization"] = f"Bearer {key_clean}"
+
+    req = urllib.request.Request(models_url, method="GET", headers=headers)
+    try:
+        with _open_url(req, timeout=timeout_sec) as resp:
+            body_text = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        code = getattr(exc, "code", 0)
+        return _fallback(
+            f"http_{code}",
+            "当前接口不支持自动拉取模型列表，请使用下方手动添加模型 ID。",
+        )
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return _fallback(
+            "network_error",
+            "当前接口不支持自动拉取模型列表，请使用下方手动添加模型 ID。",
+        )
+
+    try:
+        payload = json.loads(body_text)
+    except json.JSONDecodeError:
+        return _fallback(
+            "invalid_json",
+            "当前接口不支持自动拉取模型列表，请使用下方手动添加模型 ID。",
+        )
+
+    raw_models = _extract_discovered_model_ids(payload)
+    if not raw_models:
+        return _fallback(
+            "empty_list",
+            "当前接口不支持自动拉取模型列表，请使用下方手动添加模型 ID。",
+        )
+
+    sorted_models = sorted(raw_models, key=lambda m: m.lower())
+    return {
+        "ok": True,
+        "source": "remote",
+        "fallback": False,
+        "models": sorted_models,
+        "count": len(sorted_models),
+        "message": f"已检测到 {len(sorted_models)} 个可用模型，可在下方搜索并勾选选用。",
+    }
+
+
+def _extract_message_text(raw_content: Any) -> str:
+    """兼容提取 OpenAI 字符串或分段 content block 列表中的纯文本。"""
+    if raw_content is None:
+        return ""
+    if isinstance(raw_content, str):
+        return raw_content
+    if isinstance(raw_content, list):
+        parts: list[str] = []
+        for blk in raw_content:
+            if isinstance(blk, str):
+                parts.append(blk)
+            elif isinstance(blk, dict):
+                btype = blk.get("type")
+                if btype in {None, "text", "output_text"} and blk.get("text") is not None:
+                    parts.append(str(blk.get("text")))
+        return "".join(parts)
+    return str(raw_content)
+
+
+def _parse_sse_stream_lines(
+    lines_iter: Iterable[Any],
+    is_anthropic: bool,
+    fallback_model: str = "",
+    deadline: float | None = None,
+) -> tuple[str, str, dict[str, Any], bool]:
+    """逐行解析 OpenAI / Anthropic SSE 流式响应，忽略思维链文本并在超总时长时及时止损。"""
+    parts: list[str] = []
+    resolved_model = fallback_model
+    usage: dict[str, Any] = {}
+    hit_deadline = False
+
+    for raw_line in lines_iter:
+        if deadline is not None and time.perf_counter() > deadline:
+            hit_deadline = True
+            break
+        if isinstance(raw_line, bytes):
+            line = raw_line.decode("utf-8", errors="replace").strip()
+        else:
+            line = str(raw_line or "").strip()
+        if not line or line.startswith(":"):
+            continue
+        if not line.startswith("data:"):
+            continue
+        data_str = line[5:].strip()
+        if not data_str or data_str == "[DONE]":
+            if data_str == "[DONE]":
+                break
+            continue
+        try:
+            evt = json.loads(data_str)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(evt, dict):
+            continue
+
+        if is_anthropic:
+            etype = str(evt.get("type") or "")
+            if etype == "message_start":
+                msg = evt.get("message") or {}
+                if isinstance(msg, dict):
+                    if msg.get("model"):
+                        resolved_model = str(msg["model"])
+                    if isinstance(msg.get("usage"), dict):
+                        usage.update(msg["usage"])
+            elif etype == "content_block_delta":
+                delta = evt.get("delta") or {}
+                if isinstance(delta, dict) and delta.get("type") in {None, "text_delta"} and delta.get("text") is not None:
+                    parts.append(str(delta.get("text")))
+            elif etype == "message_delta":
+                if isinstance(evt.get("usage"), dict):
+                    usage.update(evt["usage"])
+            elif evt.get("error"):
+                err_obj = evt.get("error")
+                err_msg = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)
+                raise LlmClientError(f"模型流式返回错误: {err_msg or '未知错误'}")
+        else:
+            if evt.get("model"):
+                resolved_model = str(evt["model"])
+            if isinstance(evt.get("usage"), dict):
+                usage = evt["usage"]
+            if evt.get("error"):
+                err_obj = evt.get("error")
+                err_msg = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)
+                raise LlmClientError(f"模型流式返回错误: {err_msg or '未知错误'}")
+            choices = evt.get("choices") or []
+            if choices and isinstance(choices[0], dict):
+                delta = choices[0].get("delta") or {}
+                if isinstance(delta, dict) and delta.get("content") is not None:
+                    text_piece = _extract_message_text(delta.get("content"))
+                    if text_piece:
+                        parts.append(text_piece)
+                elif isinstance(choices[0].get("message"), dict):
+                    msg_text = _extract_message_text(choices[0]["message"].get("content"))
+                    if msg_text and not parts:
+                        parts.append(msg_text)
+
+    return "".join(parts), resolved_model, usage, hit_deadline
+
+
 def chat_completion(
     base_url: str,
     api_key: str,
     model: str,
     messages: list[dict[str, str]],
-    timeout_sec: int = 60,
+    timeout_sec: int = 120,
     temperature: float = 0.1,
     proxy_url: str | None = None,
     protocol: str | None = None,
+    stream: bool = True,
+    retry_policy: str = "default",
+    max_total_sec: float | None = None,
+    max_tokens: int | None = None,
 ) -> dict[str, Any]:
-    """使用标准库 urllib 调用 OpenAI 兼容或原生 Anthropic Messages 接口。"""
+    """使用标准库 urllib 调用 OpenAI 兼容或原生 Anthropic Messages 接口（只要流式持续输出绝不中断）。"""
     mismatch = check_subscription_endpoint_mismatch(api_key, base_url, protocol=protocol)
     if mismatch.get("mismatch"):
         raise LlmClientError(
@@ -214,73 +481,203 @@ def chat_completion(
             for m in messages
             if m.get("role") != "system"
         ]
-        body_dict: dict[str, Any] = {
+        base_body_dict: dict[str, Any] = {
             "model": model,
-            "max_tokens": 4096,
+            "max_tokens": int(max_tokens) if max_tokens is not None else 8192,
             "temperature": temperature,
             "messages": chat_messages,
         }
         if system_parts:
-            body_dict["system"] = "\n\n".join(system_parts)
+            base_body_dict["system"] = "\n\n".join(system_parts)
         headers = {
             "Content-Type": "application/json",
+            "Accept": "text/event-stream, application/json",
             "x-api-key": api_key,
             "anthropic-version": "2023-06-01",
         }
     else:
         if not endpoint.endswith("/chat/completions"):
             endpoint = f"{endpoint}/chat/completions"
-        body_dict = {
+        base_body_dict = {
             "model": model,
             "messages": messages,
             "temperature": temperature,
         }
+        if max_tokens is not None:
+            base_body_dict["max_tokens"] = int(max_tokens)
         headers = {
             "Content-Type": "application/json",
+            "Accept": "text/event-stream, application/json",
             "Authorization": f"Bearer {api_key}",
         }
-
-    payload = json.dumps(body_dict, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(endpoint, data=payload, method="POST", headers=headers)
 
     handlers: list[Any] = []
     if proxy_url:
         handlers.append(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
     opener = urllib.request.build_opener(*handlers)
 
+    policy = (retry_policy or "default").strip().lower()
+    max_attempts = 1 if policy == "none" else (3 if policy == "all" else 2)
+    transient_codes = {408, 429, 500, 502, 503, 504}
+    use_stream = bool(stream)
     started = time.perf_counter()
-    try:
-        with opener.open(req, timeout=timeout_sec) as resp:
-            body_text = resp.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as exc:
-        err_body = exc.read().decode("utf-8", errors="replace")
-        raise LlmClientError(f"HTTP {exc.code} 请求失败: {err_body[:300]}") from exc
-    except urllib.error.URLError as exc:
-        raise LlmClientError(f"网络连接失败: {exc.reason}") from exc
+    total_budget = max(0.01, float(max_total_sec)) if max_total_sec is not None else None
+    deadline = (started + total_budget) if total_budget is not None else None
 
-    latency_ms = round((time.perf_counter() - started) * 1000, 1)
-    try:
-        data = json.loads(body_text)
-    except json.JSONDecodeError as exc:
-        raise LlmClientError(f"响应非有效 JSON: {exc.msg}") from exc
+    def _is_timeout_exc(exc: BaseException) -> bool:
+        if isinstance(exc, (TimeoutError, socket.timeout)):
+            return True
+        if isinstance(exc, urllib.error.URLError):
+            reason = getattr(exc, "reason", None)
+            if isinstance(reason, (TimeoutError, socket.timeout)):
+                return True
+        return "timed out" in str(exc).lower()
 
-    content = ""
-    if is_anthropic:
-        blocks = data.get("content") or []
-        content = "".join(
-            str(b.get("text") or "") for b in blocks if isinstance(b, dict) and b.get("type") == "text"
-        )
-    else:
-        choices = data.get("choices") or []
-        if choices and isinstance(choices[0], dict):
-            content = str((choices[0].get("message") or {}).get("content") or "")
+    attempt = 1
+    param_adjustments = 0
+    while attempt <= max_attempts:
+        attempt_started = time.perf_counter()
+        if deadline is not None:
+            remaining = deadline - attempt_started
+            if remaining <= 0:
+                raise LlmClientError(
+                    f"模型生成总耗时已超过 {int(total_budget or 0)}s 上限，已自动中止。建议在「模型设置」切换响应更快的模型后重试。"
+                )
+            req_timeout = min(float(timeout_sec), remaining)
+        else:
+            req_timeout = float(timeout_sec)
 
-    return {
-        "content": content,
-        "model": data.get("model", model),
-        "usage": data.get("usage", {}),
-        "latency_ms": latency_ms,
-    }
+        body_dict = dict(base_body_dict)
+        if use_stream:
+            body_dict["stream"] = True
+        payload = json.dumps(body_dict, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(endpoint, data=payload, method="POST", headers=headers)
+
+        try:
+            with opener.open(req, timeout=req_timeout) as resp:
+                resp_headers = getattr(resp, "headers", None)
+                ctype = ""
+                if resp_headers is not None:
+                    ctype = str(resp_headers.get("Content-Type") or "").lower()
+                if "text/event-stream" in ctype and callable(getattr(resp, "readline", None)):
+                    def _iter_lines() -> Iterable[bytes]:
+                        while True:
+                            if deadline is not None and time.perf_counter() > deadline:
+                                break
+                            line = resp.readline()
+                            if not line:
+                                break
+                            yield line
+
+                    content, resolved_model, usage, hit_deadline = _parse_sse_stream_lines(
+                        _iter_lines(),
+                        is_anthropic=is_anthropic,
+                        fallback_model=model,
+                        deadline=deadline,
+                    )
+                    if hit_deadline and not content.strip():
+                        raise LlmClientError(
+                            f"模型生成总耗时超过 {int(total_budget or 0)}s 且未输出正文（可能思考耗时过长），已自动中止。建议在「模型设置」切换响应更快的模型。"
+                        )
+                    latency_ms = round((time.perf_counter() - started) * 1000, 1)
+                    return {
+                        "content": content,
+                        "model": resolved_model or model,
+                        "usage": usage,
+                        "latency_ms": latency_ms,
+                    }
+
+                body_text = resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            try:
+                err_body = _sanitize_secret(exc.read().decode("utf-8", errors="replace"), api_key)
+            finally:
+                try:
+                    exc.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            attempt_elapsed = time.perf_counter() - attempt_started
+            err_lower = err_body.lower()
+            has_budget = (deadline is None) or ((deadline - time.perf_counter()) > 5.0)
+            if exc.code in {400, 422} and param_adjustments < 2 and has_budget:
+                if "temperature" in base_body_dict and "temperature" in err_lower:
+                    base_body_dict.pop("temperature", None)
+                    param_adjustments += 1
+                    continue
+                if use_stream and "stream" in err_lower:
+                    use_stream = False
+                    param_adjustments += 1
+                    continue
+
+            retryable = (policy == "all") or (policy == "default" and exc.code in transient_codes)
+            has_full_retry_budget = (deadline is None) or ((deadline - time.perf_counter()) > 15.0)
+            if retryable and attempt < max_attempts and attempt_elapsed < 25.0 and has_full_retry_budget:
+                attempt += 1
+                time.sleep(1.0)
+                continue
+            raise LlmClientError(f"HTTP {exc.code} 请求失败: {err_body[:300]}") from exc
+        except (TimeoutError, socket.timeout, http.client.IncompleteRead, urllib.error.URLError, OSError) as exc:
+            attempt_elapsed = time.perf_counter() - attempt_started
+            has_full_retry_budget = (deadline is None) or ((deadline - time.perf_counter()) > 15.0)
+            if attempt < max_attempts and attempt_elapsed < 25.0 and has_full_retry_budget:
+                attempt += 1
+                time.sleep(1.0)
+                continue
+            if _is_timeout_exc(exc):
+                raise LlmClientError(
+                    f"模型连续 {timeout_sec}s 无任何新数据返回（已耗时 {int(attempt_elapsed)}s），可能上游服务或代理卡断。建议重试或在「模型设置」切换更稳定的模型。"
+                ) from exc
+            reason_txt = getattr(exc, "reason", None) or str(exc)
+            raise LlmClientError(_sanitize_secret(f"网络连接失败: {reason_txt}", api_key)) from exc
+
+        stripped_text = body_text.lstrip()
+        if stripped_text.startswith("data:"):
+            content, resolved_model, usage, hit_deadline = _parse_sse_stream_lines(
+                stripped_text.splitlines(),
+                is_anthropic=is_anthropic,
+                fallback_model=model,
+                deadline=deadline,
+            )
+            if hit_deadline and not content.strip():
+                raise LlmClientError(
+                    f"模型生成总耗时超过 {int(total_budget or 0)}s 且未输出正文，已自动中止。建议切换响应更快的模型。"
+                )
+            latency_ms = round((time.perf_counter() - started) * 1000, 1)
+            return {
+                "content": content,
+                "model": resolved_model or model,
+                "usage": usage,
+                "latency_ms": latency_ms,
+            }
+
+        latency_ms = round((time.perf_counter() - started) * 1000, 1)
+        try:
+            data = json.loads(body_text)
+        except json.JSONDecodeError as exc:
+            raise LlmClientError(f"响应非有效 JSON: {exc.msg}") from exc
+
+        content = ""
+        if is_anthropic:
+            blocks = data.get("content") or []
+            content = "".join(
+                str(b.get("text") or "")
+                for b in blocks
+                if isinstance(b, dict) and b.get("type") in {None, "text", "output_text"}
+            )
+        else:
+            choices = data.get("choices") or []
+            if choices and isinstance(choices[0], dict):
+                msg_obj = choices[0].get("message") or {}
+                content = _extract_message_text(msg_obj.get("content"))
+
+        return {
+            "content": content,
+            "model": data.get("model", model),
+            "usage": data.get("usage", {}),
+            "latency_ms": latency_ms,
+        }
+
+    raise LlmClientError("模型请求未完成，请重试。")
 
 
 def build_compact_topology_prompt(analysis: dict[str, Any]) -> list[dict[str, str]]:
@@ -330,23 +727,143 @@ def _extract_code_block(text: str) -> str:
     return match.group(1).strip() if match else text.strip()
 
 
+def _unwrap_markdown_fence(text: str) -> str:
+    stripped = (text or "").strip()
+    m = re.match(r"^```(?:markdown|md)?[ \t]*\r?\n([\s\S]*?)\r?\n```\s*$", stripped, re.IGNORECASE)
+    return m.group(1).strip() if m else stripped
+
+
+def build_bringup_source_prompt(analysis: dict[str, Any], board_pins_h: str) -> list[dict[str, str]]:
+    """根据真实拓扑极性与已核验的 board_pins.h 构造 ANSI C 板级自检代码 Prompt。"""
+    mcu = analysis.get("mcu") or {}
+    signal_pins = [
+        {
+            "pin_num": p.get("pin_num"),
+            "pin_name": p.get("pin_name"),
+            "net": p.get("net"),
+            "role": p.get("role"),
+            "software_gpio": p.get("software_gpio"),
+            "polarity_summary": p.get("polarity_summary"),
+            "drive_hints": p.get("drive_hints"),
+            "peers": [f"{x.get('designator')}({x.get('name')})" for x in (p.get("peers") or [])[:4]],
+        }
+        for p in (mcu.get("pins") or [])
+        if p.get("net") is not None and p.get("role") != "POWER"
+    ]
+    context = {
+        "project_name": analysis.get("project_name"),
+        "mcu": {
+            "designator": mcu.get("designator"),
+            "name": mcu.get("name"),
+            "footprint": mcu.get("footprint"),
+        },
+        "signal_pins": signal_pins,
+    }
+    system_msg = (
+        "你是资深嵌入式固件工程师。请严格依据给定的 `board_pins.h` 与主控外设拓扑 JSON，"
+        "生成板级最小上电自检 C 程序 `bringup_test.c`。\n"
+        "硬性约束：\n"
+        "1. 开头必须 `#include \"board_pins.h\"`，严禁重定义宏或虚构 `board_pins.h` 中不存在的宏名与引脚。\n"
+        "2. 严格兼容 ANSI C / SDCC：所有局部变量声明必须放在函数或 `{}` 代码块最开头；禁止变长数组。\n"
+        "3. 使用 `#ifndef PINBRIDGE_HAL_PROVIDED` 隔离底层 HAL 桩函数；未对接真实硬件时所有桩默认返回 `-100`（仅 `#ifdef PINBRIDGE_SIMULATION_ONLY` 可模拟）；"
+        "目视 LED/手动按键等无法自动闭环自证的阶段返回 `PINBRIDGE_STATUS_MANUAL_CHECK (1)`，严禁伪报 PASS；并必须包含 `int main(void)` 入口。\n"
+        "4. 凡 `software_gpio` 为 `false` 的专用硬件脚（晶振/SWD/USB/NRST/BOOT0 等），严禁调用任何 GPIO 读写或配置函数。\n"
+        "5. 只输出单个 ```c 代码块，不要附加长篇解释。"
+    )
+    user_msg = (
+        "已核验通过的 `board_pins.h`：\n```c\n"
+        + board_pins_h
+        + "\n```\n\n真实外设拓扑与极性摘要 JSON：\n"
+        + json.dumps(context, ensure_ascii=False, indent=2)
+    )
+    return [
+        {"role": "system", "content": system_msg},
+        {"role": "user", "content": user_msg},
+    ]
+
+
+def build_engineering_report_prompt(
+    analysis: dict[str, Any],
+    drc_zh: list[dict[str, Any]],
+    verify_res: dict[str, Any],
+    syntax_res: dict[str, Any],
+    model_name: str = "",
+) -> list[dict[str, str]]:
+    """根据真实分析、体检、BOM 与校验结果构造中文工程诊断报告 Prompt。"""
+    mcu = analysis.get("mcu") or {}
+    diag = analysis.get("diagnostics") or {}
+    signal_pins = [
+        {
+            "pin_num": p.get("pin_num"),
+            "pin_name": p.get("pin_name"),
+            "net": p.get("net"),
+            "role": p.get("role"),
+            "polarity_summary": p.get("polarity_summary"),
+            "peers": [f"{x.get('designator')}({x.get('name')})" for x in (p.get("peers") or [])[:3]],
+        }
+        for p in (mcu.get("pins") or [])
+        if p.get("net") is not None and p.get("role") != "POWER"
+    ]
+    report_ctx = {
+        "project_name": analysis.get("project_name"),
+        "model": model_name or "configured-llm",
+        "component_count": analysis.get("component_count", 0),
+        "net_count": analysis.get("net_count", 0),
+        "unconnected_pin_count": analysis.get("unconnected_pin_count", 0),
+        "pcb_skipped": bool(analysis.get("pcb_skipped")),
+        "mcu": {
+            "designator": mcu.get("designator"),
+            "name": mcu.get("name"),
+            "footprint": mcu.get("footprint"),
+            "lcsc_id": mcu.get("lcsc_id"),
+            "connected_pins": mcu.get("connected_pins"),
+            "total_pins": mcu.get("total_pins"),
+        }
+        if mcu
+        else None,
+        "signal_pins": signal_pins,
+        "drc_issues": drc_zh,
+        "part_class_summary": diag.get("part_class_summary") or {},
+        "power_on_review": analysis.get("power_on_review"),
+        "verification": verify_res,
+        "syntax_check": syntax_res,
+    }
+    system_msg = (
+        "你是资深硬件系统审查工程师。请严格依据提供的真实解析、校验与编译 JSON 生成中文 Markdown 格式《工程诊断与上电核查报告》（`report.md`）。\n"
+        "硬性约束：\n"
+        "1. 严禁虚构不存在的器件位号、引脚号、网络名或测试结果；统计数字、覆盖率与编译结果必须严格忠实于输入 JSON。\n"
+        "2. 报告开头必须包含能力边界与人工复核声明：> 大模型辅助生成 · 仅供参考，不替代原生原理图/PCB ERC/DRC 与原厂数据手册核验，打样与首次上电前请务必人工复核。\n"
+        "3. 结构清晰专业，按顺序涵盖：工程总览、主控引脚与总线/极性分析、电气体检与上电前安全复核清单、网表与 C 语法校验结论、嘉立创 BOM / SMT 贴片建议。"
+    )
+    user_msg = "请根据以下工程真值与校验实测数据输出完整 `report.md`：\n" + json.dumps(
+        report_ctx, ensure_ascii=False, indent=2
+    )
+    return [
+        {"role": "system", "content": system_msg},
+        {"role": "user", "content": user_msg},
+    ]
+
+
 ADVANCED_FEATURES: dict[str, dict[str, str]] = {
     "power_safety": {
         "title": "上电前安全核查",
         "filename": "power_safety_checklist.md",
         "content_type": "markdown",
+        "eta": "约 2–4 分钟",
         "desc": "通电前电源对地短路测量顺序、上下拉状态与调试口接线核对",
     },
     "peripheral_driver": {
         "title": "外设驱动模板",
         "filename": "peripheral_drivers_template.c",
         "content_type": "c",
+        "eta": "约 4–8 分钟",
         "desc": "基于识别出的传感器与总线，生成可直接补全业务的初始化驱动模板",
     },
     "bom_optimize": {
         "title": "BOM 优化与替代建议",
         "filename": "bom_optimization.md",
         "content_type": "markdown",
+        "eta": "约 2–4 分钟",
         "desc": "排查立创扩展库阻容合并方案与常用器件替代型号",
     },
 }
@@ -357,7 +874,7 @@ def build_advanced_feature_prompt(
     analysis: dict[str, Any],
     board_pins_h: str = "",
 ) -> list[dict[str, str]]:
-    """基于工程真实拓扑/网表/器件摘要构造 3 项高级功能提示词，严禁脱离网表编造。"""
+    """基于工程真实拓扑/网表/器件摘要按功能瘦身构造 3 项高级功能提示词，严禁脱离网表编造。"""
     if feature_id not in ADVANCED_FEATURES:
         raise ValueError(f"不支持的高级功能类型: {feature_id}")
 
@@ -386,75 +903,147 @@ def build_advanced_feature_prompt(
         }
         for p in (mcu.get("pins") or [])
         if p.get("net") is not None and p.get("role") == "POWER"
-    ][:24]
+    ][:32]
 
     comps_raw = (analysis.get("layout_preview") or {}).get("components") or []
-    bom_items = [
-        {
-            "designator": c.get("designator"),
-            "name": c.get("name"),
-            "footprint": c.get("footprint"),
-            "lcsc_id": c.get("lcsc_id"),
-            "part_class": c.get("part_class"),
-        }
-        for c in comps_raw[:120]
-    ]
-
     diag = analysis.get("diagnostics") or {}
-    context = {
-        "project_name": analysis.get("project_name"),
-        "component_count": analysis.get("component_count", 0),
-        "net_count": analysis.get("net_count", 0),
-        "mcu": {
+    mcu_brief = (
+        {
             "designator": mcu.get("designator"),
             "name": mcu.get("name"),
             "footprint": mcu.get("footprint"),
             "lcsc_id": mcu.get("lcsc_id"),
         }
         if mcu
-        else None,
-        "signal_pins": signal_pins,
-        "power_pins": power_pins,
-        "part_class_summary": diag.get("part_class_summary") or {},
-        "issues": diag.get("issues") or [],
-        "bom_items": bom_items,
-    }
+        else None
+    )
 
     if feature_id == "power_safety":
+        power_kw_re = re.compile(r"(LDO|BUCK|BOOST|DCDC|REG|PMIC|USB|TYPE-?C|POWER|TVS|ESD|DIODE|LED|SW|KEY|VCC|VDD|5V|3V3|1V8|BAT)", re.IGNORECASE)
+        key_comps = [
+            {
+                "designator": c.get("designator"),
+                "name": c.get("name"),
+                "footprint": c.get("footprint"),
+                "part_class": c.get("part_class"),
+            }
+            for c in comps_raw
+            if re.match(r"^(U|Q|D|J|F|L|FB|SW|K)\d+", str(c.get("designator") or ""), re.IGNORECASE)
+            or power_kw_re.search(str(c.get("name") or ""))
+        ][:40]
+        key_signals = [
+            p for p in signal_pins
+            if p.get("polarity_summary") or p.get("role") in {"I2C", "SPI", "UART", "BUTTON", "LED", "SWD", "USB", "BOOT"}
+        ][:40]
+        context = {
+            "project_name": analysis.get("project_name"),
+            "component_count": analysis.get("component_count", 0),
+            "net_count": analysis.get("net_count", 0),
+            "mcu": mcu_brief,
+            "power_pins": power_pins,
+            "key_signal_pins": key_signals,
+            "power_on_review": analysis.get("power_on_review"),
+            "issues": diag.get("issues") or [],
+            "key_components": key_comps,
+        }
         system_msg = (
-            "你是资深硬件调试工程师。请严格依据提供的真实原理图拓扑、供电引脚、极性摘要与 BOM 信息，"
-            "输出中文 Markdown 格式《上电前安全核查清单》。\n"
+            "你是资深硬件调试工程师。请严格依据提供的真实原理图拓扑、供电引脚、极性摘要与关键器件，"
+            "输出精准且直给精炼的中文 Markdown《上电前安全核查清单》（紧凑条目与表格为主，去掉空洞寒暄，但**准确性第一，绝不遗漏真实电源轨与风险项**）。\n"
             "硬性约束：\n"
             "1. 仅引用输入 JSON 中真实存在的网络名、电源轨与器件位号，严禁编造不存在的器件或引脚。\n"
-            "2. 按顺序给出：① 断电万用表对地阻抗/短路测量顺序（逐一列出真实电源网络）；"
+            "2. 按顺序给出要点：① 断电万用表对地阻抗/短路测量顺序（逐一列出真实电源网络）；"
             "② 按键/LED/I2C/BOOT 等关键引脚上下拉与初始电平核查；"
             "③ SWD/UART/USB 等调试与供电接口接线极性核对；④ 首次限流上电推荐参数与观察点。\n"
             "3. 在开头明确附注：> 结果仅供参考，通电与打样前请人工复核。"
         )
-        user_msg = "请根据以下当前工程真实网表摘要生成《上电前安全核查清单》：\n" + json.dumps(
+        user_msg = "请根据以下当前工程真实供电与关键拓扑摘要生成《上电前安全核查清单》：\n" + json.dumps(
             context, ensure_ascii=False, indent=2
         )
     elif feature_id == "peripheral_driver":
+        role_groups: dict[str, list[dict[str, Any]]] = {}
+        total_grouped = 0
+        for p in signal_pins:
+            rkey = str(p.get("role") or "GPIO")
+            bucket = role_groups.setdefault(rkey, [])
+            if len(bucket) < 6 and total_grouped < 24:
+                bucket.append(
+                    {
+                        "pin_num": p.get("pin_num"),
+                        "net": p.get("net"),
+                        "polarity": p.get("polarity_summary"),
+                        "peers": p.get("peers")[:2] if p.get("peers") else [],
+                    }
+                )
+                total_grouped += 1
+
+        macro_lines = [
+            ln.strip()
+            for ln in (board_pins_h or "").splitlines()
+            if ln.strip().startswith("#define PIN_") and "_NUM " in ln
+        ][:48]
+
+        context = {
+            "project_name": analysis.get("project_name"),
+            "mcu": mcu_brief,
+            "peripherals_summary": role_groups,
+        }
         system_msg = (
-            "你是资深嵌入式固件工程师。请严格依据提供的真实 `board_pins.h` 与主控引脚拓扑 JSON，"
-            "输出严格 ANSI C 兼容的《外设驱动模板》（`.c` 文件内容）。\n"
+            "你是资深嵌入式固件工程师。请严格依据提供的真实 `board_pins.h` 宏名与外设分组摘要，"
+            "输出精准且直给精炼、严格 ANSI C 兼容的《外设驱动模板》（`.c` 文件内容）。\n"
             "硬性约束：\n"
-            "1. 开头必须 `#include \"board_pins.h\"`，且严禁重定义、修改或编造 `board_pins.h` 中不存在的引脚号、网络名或宏名。\n"
-            "2. 根据实际识别出的外设（如 I2C 传感器、SPI Flash、OLED、LED、按键、UART 等），生成可直接补全业务逻辑的模块化初始化与读写驱动模板，并在注释中说明极性与上下拉要求。\n"
+            "1. **准确性第一**：开头必须 `#include \"board_pins.h\"`，必须覆盖识别到的每组真实外设接口，严禁重定义、修改或编造不存在的引脚号、网络名或宏名。\n"
+            "2. **精炼结构**：同类外设（如多路 LED/按键/I2C 总线）务必参数化复用同一函数，去掉冗余示例和无关长注释。\n"
             "3. 使用 `#ifndef PINBRIDGE_HAL_PROVIDED` 保留可移植底层 HAL 桩函数；所有局部变量放在代码块最开头，确保单文件可通过 ANSI C / SDCC 语法检查。\n"
-            "4. 在文件头部注释标明：`/* 结果仅供参考，通电与打样前请人工复核 */`。\n"
-            "5. 将完整 C 代码放在单个 ```c 代码块内输出。"
+            "4. 不要手写来源署名注释（系统会自动在文件首部注入含模型名的标准来源声明），直接从 #include \"board_pins.h\" 或文件说明注释开始。\n"
+            "5. 只输出单个 ```c 代码块，不要附加额外长篇解释。"
         )
         user_msg = (
-            "当前工程真实 `board_pins.h` 内容如下（必须严格对齐其中宏名与引脚）：\n```c\n"
-            + board_pins_h
-            + "\n```\n\n当前工程真实外设拓扑与极性摘要：\n"
+            "当前工程 `board_pins.h` 已核验信号脚宏定义（须严格对齐）：\n```c\n"
+            + "\n".join(macro_lines)
+            + "\n```\n\n外设角色分组摘要（`peripherals_summary`）：\n"
             + json.dumps(context, ensure_ascii=False, indent=2)
         )
     else:  # bom_optimize
+        grouped_map: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+        for c in comps_raw:
+            cname = str(c.get("name") or "")
+            cfp = str(c.get("footprint") or "")
+            clcsc = str(c.get("lcsc_id") or "")
+            ccls = str(c.get("part_class") or "")
+            gkey = (cname, cfp, clcsc, ccls)
+            entry = grouped_map.get(gkey)
+            if entry is None:
+                entry = {
+                    "name": cname,
+                    "footprint": cfp,
+                    "lcsc_id": clcsc,
+                    "part_class": ccls,
+                    "qty": 0,
+                    "designators": [],
+                }
+                grouped_map[gkey] = entry
+            entry["qty"] += 1
+            des = str(c.get("designator") or "").strip()
+            if des and len(entry["designators"]) < 12:
+                entry["designators"].append(des)
+        bom_groups = sorted(
+            grouped_map.values(),
+            key=lambda x: (-int(x.get("qty") or 0), str(x.get("part_class") or ""), str(x.get("name") or "")),
+        )[:80]
+        context = {
+            "project_name": analysis.get("project_name"),
+            "component_count": analysis.get("component_count", 0),
+            "mcu": mcu_brief,
+            "part_class_summary": diag.get("part_class_summary") or {},
+            "issues": [
+                it for it in (diag.get("issues") or [])
+                if it.get("code") in {"MISSING_FOOTPRINT", "MISSING_LCSC_ID", "DUPLICATE_DESIGNATOR"}
+            ],
+            "bom_groups": bom_groups,
+        }
         system_msg = (
-            "你是嘉立创 SMT 物料与成本优化顾问。请严格依据提供的真实 BOM 器件清单与立创库分类统计，"
-            "输出中文 Markdown 格式《BOM 优化与替代建议》。\n"
+            "你是嘉立创 SMT 物料与成本优化顾问。请严格依据提供的聚合 BOM 分组清单（`bom_groups`）与立创库分类统计，"
+            "输出精准且直给精炼的中文 Markdown《BOM 优化与替代建议》（以简洁表格和核查要点为主，去掉冗余套话，但**准确性第一，严禁遗漏关键缺失或误判核心 IC**）。\n"
             "硬性约束：\n"
             "1. 仅分析输入 JSON 中真实存在的器件位号、型号、封装、立创 C 码与 Basic/Extended 分类，严禁虚构不存在的物料或编造具体实时库存价格。\n"
             "2. 重点排查：① `Extended Part` 扩展库器件中可替换为 `Basic Part` 基础库的阻容/二极管/常用三极管；"
@@ -462,7 +1051,7 @@ def build_advanced_feature_prompt(
             "③ 缺封装或缺 C 码器件的补全提醒与常用通用替代方向（注明需人工在立创商城核对封装与耐压）。\n"
             "3. 在开头明确附注：> 结果仅供参考，通电与打样前请人工复核。"
         )
-        user_msg = "请根据以下当前工程真实 BOM 与立创库分类统计生成《BOM 优化与替代建议》：\n" + json.dumps(
+        user_msg = "请根据以下当前工程聚合 BOM 分组与立创库分类统计生成《BOM 优化与替代建议》：\n" + json.dumps(
             context, ensure_ascii=False, indent=2
         )
 
@@ -477,7 +1066,7 @@ def enhance_with_verification_loop(
     client_fn: Callable[[list[dict[str, str]]], dict[str, Any]],
     max_retries: int = 1,
 ) -> dict[str, Any]:
-    """调用大模型生成头文件并执行零幻觉校验，未通过时回传报错自动重试自修复并产出完整轨迹。"""
+    """调用大模型生成头文件并执行引脚网表一致性校验，未通过时回传报错自动重试自修复并产出完整轨迹。"""
     mcu = analysis.get("mcu") or {}
     messages = build_compact_topology_prompt(analysis)
     initial_messages = [dict(m) for m in messages]
@@ -507,7 +1096,7 @@ def enhance_with_verification_loop(
         if not verify_res["ok"] and attempt_idx <= max_retries:
             err_summary = "\n".join(f"- {e}" for e in verify_res["errors"])
             feedback_sent = (
-                "零幻觉网表一致性校验未通过，请严格修正以下错误并重新输出完整 ```c 代码块：\n"
+                "引脚与网表一致性校验未通过，请严格修正以下错误并重新输出完整 ```c 代码块：\n"
                 f"{err_summary}"
             )
 
@@ -579,6 +1168,11 @@ def make_openai_client(
     base_url: str | None = None,
     proxy_url: str | None = None,
     protocol: str | None = None,
+    retry_policy: str = "default",
+    timeout_sec: int = 120,
+    stream: bool = True,
+    max_total_sec: float | None = None,
+    max_tokens: int | None = None,
 ) -> Callable[[list[dict[str, str]]], dict[str, Any]]:
     """根据预设厂商或自定义端点构建 client_fn，默认从环境变量读取 API Key。"""
     preset = PROVIDER_PRESETS.get(provider_id, {})
@@ -607,6 +1201,11 @@ def make_openai_client(
         api_key=resolved_key,
         model=resolved_model,
         messages=msgs,
+        timeout_sec=timeout_sec,
         proxy_url=proxy_url,
         protocol=protocol,
+        stream=stream,
+        retry_policy=retry_policy,
+        max_total_sec=max_total_sec,
+        max_tokens=max_tokens,
     )

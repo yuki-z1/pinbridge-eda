@@ -8,12 +8,12 @@ description: >-
 
 # PinBridge-EDA Agent Skill（严厉执行规范）
 
-> **Agent 读写范围白名单 / 严禁扫描黑名单（最先看这里）**
+> **Agent 读写范围白名单 / 严禁翻读黑名单（最先看这里）**
 > - **只需看（白名单）**：仓库根目录 `AGENTS.md`（入口速查）与本文件 `skills/pinbridge-eda/SKILL.md`（唯一核心说明书）；只读 CLI 输出结果与用户指定的目标 `.eprj3` 工程（或 `examples/` 下指定样例）。
-> - **严禁主动扫描、通读或执行（黑名单）**：`setup_tools/`（仅供人类双击安装可选件）、`src/pinbridge_eda/web/` 及前端静态文件、`src/pinbridge_eda/` 内部 Python 源码（常规硬件任务禁止翻读源码）、`tests/`（常规硬件任务不要读也不要跑）、`benchmarks/`（严禁读取或擅自运行压测消耗用户额度）、`docs/`（立项与验收历史文档）。
+> - **严禁主动扫描、翻读、搜索或修改（黑名单）**：`setup_tools/`（仅供人类双击安装可选件）、`src/pinbridge_eda/web/` 及前端静态文件、`src/pinbridge_eda/` 内部 Python 源码正文（常规硬件任务禁止打开、阅读或搜索内部源码）、`tests/`、`benchmarks/`、`docs/`。**黑名单仅限制人工/Agent 阅读或检索源码正文，不影响按下方命令通过 `PYTHONPATH` 正常加载运行 CLI。**
 >
-> **跨目录免安装黑盒调用（支持“GitHub URL + 外部本地板子目录”）**
-> 无论用户板子在电脑哪个目录，**无需把板子拷贝进本仓库**，也**严禁盲目 `pip install`**：
+> **跨目录免安装黑盒调用（支持 Git 克隆、ZIP 解压兜底 + 外部本地板子目录）**
+> 无论用户板子在电脑哪个目录，**无需把板子拷贝进本仓库**，也**严禁盲目 `pip install`**：若网络或 Git 受限，允许通过仓库 ZIP 解压到本地目录后直接以 `PYTHONPATH="<解压目录>/src"` 加载运行 CLI：
 > - **Windows PowerShell**：
 >   ```powershell
 >   $env:PYTHONPATH = "<pinbridge仓库路径>\src"; python -m pinbridge_eda analyze "<用户板子路径>" --compact --json
@@ -22,7 +22,10 @@ description: >-
 >   ```bash
 >   PYTHONPATH="<pinbridge仓库路径>/src" python3 -m pinbridge_eda analyze "<用户板子路径>" --compact --json
 >   ```
-> - **Windows PowerShell 退出码提示**：在 Windows PowerShell 下执行 Python 命令时，若因 stderr 警告导致终端出现 `[exit code: 1]`，请以 stdout 实际输出的 JSON 内容（如 `"ok": true`）或末行 `OK` 为准，避免误判执行失败。
+> - **可恢复退出码提示（勿误判失败）**：
+>   - `probe --json` 返回退出码 `1` 但包含 `"offline_ready": true` 时，仅代表本机未装可选的嘉立创桌面客户端，**离线核心链路完全可用，应继续执行离线分析/校验**；
+>   - `analyze` 对多工程父目录返回退出码 `2`（`"code": "MULTI_PROJECT_PARENT_DIR"`）属**正常多工程发现分流**，已携带 `discovered_projects` 与 `suggested_diff_pairs`，可直接按规则展开分析或提示选择；
+>   - 在 Windows PowerShell 下执行 Python 命令时，若因 stderr 警告导致终端出现 `[exit code: 1]`，请以 stdout 实际输出的 JSON 内容（如 `"ok": true`）或末行 `OK` 为准。
 
 ---
 
@@ -58,7 +61,7 @@ description: >-
 
 ### 铁律 1 · 严禁拿固定模板偷懒交差 & 隔离 HAL 桩状态
 - **MUST NOT** 只运行不带 `--provider` 的 `pinbridge generate` 后，直接把生成的原始模板 `board_pins.h` / `bringup_test.c` 当成最终成品交付给用户。
-- **MUST** 先执行 `analyze <project_dir> --compact --json`（写代码用；若需深度审查全板器件、稳压器、保险丝、接插件与供电轨，可额外执行不带 `--compact` 的完整 `analyze <project_dir> --json`，直接读取顶层非空 `components`、`key_components`、`power_summary`），拿全真实硬件真相（引脚物理号、有效电平、外部上下拉、I2C 上拉电源轨电压、外设型号与通信总线）。
+- **MUST** 先执行 `analyze <project_dir> --compact --json`（写代码用，~7 KB）；若需深度审查全板供电轨、稳压器、保险丝、接插件与关键器件，首选 **`analyze <project_dir> --review --json`**（中档供电审查模式 ~10–25 KB，额外保留 `power_summary` 与 `key_components` 而剔除庞大坐标与导线），仅在确需全部图元坐标时才调用不带参数的完整 `analyze <project_dir> --json`，拿全真实硬件真相（引脚物理号、有效电平、外部上下拉、I2C 上拉电源轨电压、外设型号、通信总线及独立 `power_on_review` 通电边界）。
 - **MUST** 由你（AI 宿主）基于上述真实信息**亲手编写或实质性升级** `board_pins.h` 与 `bringup_test.c`：
   - `board_pins.h`：**严格分离封装物理脚号（`*_NUM` / `*_PACKAGE_PIN`）与 MCU GPIO 端口/位掩码（`*_GPIO_PORT` / `*_GPIO_BIT` / `*_GPIO_MASK`）**，严禁把 LQFP 封装物理脚号直接传给 HAL GPIO 位掩码参数；包含网络名、外设有效电平/上下拉/开漏配置注释，以及具体外设参数/寄存器/I2C 地址等板级常量；
   - `bringup_test.c`：包含分阶段通电自检逻辑（如按键防粘连、安全驱动 LED/点阵、传感器 ID 读取、Flash JEDEC ID 核验等）与可移植 HAL 宏隔离；**对 LED 目视和按键读取等无法闭环自证的阶段使用 `PINBRIDGE_STATUS_MANUAL_CHECK` 语义，严禁伪报自动 `PASS`**；
@@ -66,11 +69,11 @@ description: >-
   - **外部传感器回包校验与 HAL 桩隔离**：外部传感器读取测试（如 I2C 状态字 / WHO_AM_I / SPI Flash JEDEC ID）应主动判别全 `0x00` 或全 `0xFF` 等异常回包并判错；**默认未对接真实驱动的 HAL 桩函数必须返回明确未实现码（`PINBRIDGE_ERR_NOT_IMPLEMENTED`），严禁默认返回伪造的“通过/有效器件 ID”**；如需纯软件模拟演示，必须通过 `#ifdef PINBRIDGE_SIMULATION_ONLY` 显式隔离并在运行输出中标注 `SIMULATION`。
 
 ### 铁律 2 · 严禁跳过双安检
-- 只要你产出、修改或覆盖了任何 `.h` / `.c` 文件，**MUST** 调用 `verify --json` 执行双安检（零幻觉网表核验 + 本机 C 编译器 `gcc`/`clang`/`sdcc` 语法编译检查）：
+- 只要你产出、修改或覆盖了任何 `.h` / `.c` 文件，**MUST** 调用 `verify --json` 执行双安检（引脚网表一致性核验 + 本机 C 编译器 `gcc`/`clang`/`sdcc` 语法编译检查）：
   ```powershell
   $env:PYTHONPATH = "src"; python -m pinbridge_eda verify "<project_dir>" --header "<out_dir>/board_pins.h" --source "<out_dir>/bringup_test.c" --json
   ```
-- **MUST NOT** 在未运行 `verify` 或 `ok` 不为 `true` 时向用户交付代码；只有看到 `"ok": true`、`"signal_coverage": 1.0` 且 `errors` 为空数组，才允许交付草稿。
+- **MUST NOT** 在未运行 `verify` 或 `ok` 不为 `true` 时向用户交付代码；只有看到 `"ok": true`、`"signal_coverage": 1.0` 且 `errors` 为空数组，才允许交付草稿。交付时必须依据 `verification_level`（`"compiled"` | `"static_only"` | `"failed"`）如实告知编译校验级别：`"compiled"` 代表宿主 C 编译器通过（仍需目标 SDK 编译），`"static_only"` 代表仅静态括号/语法通过（未执行 C 编译器）。
 - 若 `verify` 报错，**MUST** 依据返回的 `errors` 逐条自行修复并重跑 `verify`（最多自修复 2 轮；2 轮仍失败须如实汇报报错）。
 
 ### 铁律 3 · 严禁擅自发散与翻读黑名单目录
@@ -149,8 +152,8 @@ description: >-
 
 ## 标准 4 步作业闭环
 
-1. **第 1 步 · 精简取数与工程怀疑**：
-   执行 `analyze "<project_dir>" --compact --json`（需审查全板电源/保险丝/接插件时补充运行不带 `--compact` 的 `analyze "<project_dir>" --json`）。检查 `project_health`、`parse_warnings`、`diagnostics.issues`（含 `PIN_COUNT_MISMATCH`）；若缺工程文件、遇到多工程父目录或发现 `error` 级故障，按「铁律 4」处理并立即停止写代码。若仅含 `warning` 或 `0 error`，继续交付工程草稿并记录所有隐患。
+1. **第 1 步 · 按需取数与工程怀疑**：
+   写代码执行 `analyze "<project_dir>" --compact --json`；审查电源与关键器件执行 `analyze "<project_dir>" --review --json`（仅在需要全量坐标图元时跑完整 `analyze "<project_dir>" --json`）。检查 `project_health`、`parse_warnings`、`diagnostics.issues`（含 `PIN_COUNT_MISMATCH`、`PCB_NET_MISMATCH`）及独立 **`power_on_review`**（永远把“草稿可生成”与“硬件可安全通电”严格解耦）；若缺工程文件、遇到多工程父目录（退出码 2 属正常发现分流）或发现 `error` 级故障，按「铁律 4」处理并立即停止写代码。若仅含 `warning` 或 `0 error`，继续交付工程草稿并记录所有隐患。
 2. **第 2 步 · 读懂外设极性并核查手册**：
    直接读取输出中的 `mcu.pins[]`：结合 `role`、`peers`、`polarity_summary` 与 `drive_hints`，确定所有 LED 有效电平、按键上下拉需求、I2C 上拉电源轨、USB/SWD/晶振/复位等 `software_gpio: false` 专用脚及器件供电轨；条件允许时联网核查原厂数据手册，离线时显式声明「未联网核验原厂数据手册，待人工确认」。
 3. **第 3 步 · 编写/升级固件草稿**：
@@ -164,11 +167,12 @@ description: >-
 
 | 场景 | 标准命令 | 说明 |
 | :--- | :--- | :--- |
-| 精简查板（AI 写代码首选） | `analyze "<dir>" --compact --json` | 省略全量清单与 `layout_preview`，附带极性摘要与专用脚标记 |
-| 完整查板（深度电路审查） | `analyze "<dir>" --json` | 输出非空 `components`、`key_components`、`power_summary`、`wires`、`bounds` |
+| 精简查板（AI 写代码首选） | `analyze "<dir>" --compact --json` | ~7 KB，省略全量清单与 `layout_preview`，保留极性摘要、`power_on_review` 与专用脚标记 |
+| 供电审查（中档防爆上下文） | `analyze "<dir>" --review --json` | ~10–25 KB，保留 `--compact` 全部内容及 `power_summary` / `key_components`，剔除 `wires` 与坐标 |
+| 完整查板（全量坐标/图元） | `analyze "<dir>" --json` | 输出全量 `components`、`key_components`、`power_summary`、`wires`、`bounds` |
 | 联动编辑器在线提取 | `analyze "<dir>" --live --json` | 读取运行中的嘉立创EDA专业版在线网表与 DRC |
 | 指定主控芯片 | `analyze "<dir>" --mcu U1 --compact --json` | 多颗芯片时手动锁定主控位号 |
-| 双安检（必跑） | `verify "<dir>" --header "<h>" --source "<c>" --json` | 零幻觉 `@pinbridge` 核验 + 本地 C 编译器检查 |
+| 双安检（必跑） | `verify "<dir>" --header "<h>" --source "<c>" --json` | 引脚 `@pinbridge` 网表核验 + 本地 C 编译器检查 |
 | 输出体检报告 / 基线 | `generate "<dir>" --out "<out>" --json` | 故障板返回 exit 1 仅产 `report.md`；禁直接交模板 |
 | 硬件改版 Diff（含补丁） | `diff "<v1>" "<v2>" --out "<out>" --json` | 过滤坐标噪音，输出语义 Diff 与 `board_pins.patch` |
 | 硬件改版 Diff（仅报告） | `diff "<v1>" "<v2>" --out "<out>" --report-only --json` | 仅输出中文改版报告与差异 JSON，不生成 `.patch` 代码补丁 |
@@ -185,7 +189,7 @@ description: >-
 
 ---
 
-## 可选能力：AI 增强生成与高级功能（非默认、按需触发）
+## 可选能力：调用模型生成与高级功能（非默认、按需触发）
 
 - 常规电路体检、`board_pins.h` 与 `bringup_test.c` 任务中，**MUST NOT 主动调用** `generate --provider` 或额外运行 3 项高级功能（上电前安全核查 / 外设驱动模板 / BOM 优化与替代建议），防止拉长思考时间与浪费额度。
 - 仅当用户**主动点名需要**上述某一项高级产出时才按需执行：

@@ -4,7 +4,7 @@
 
 > 官方公开仓库：<https://github.com/yuki-z1/pinbridge-eda>
 
-面向 **嘉立创EDA专业版（`.eprj3` 工程格式 + `lceda-pro` CLI / 扩展 API）** 的嵌入式软硬件协同 AI Agent —— 与“AI 从零画板工具”深度互补的**「硬件验收体检 + 软硬件零幻觉引脚桥梁」**，专治画完原理图后“不敢直接用、手抄引脚易错、改版后固件脱节”三大痛点：从真实原理图网表自动提取主控 MCU 与外设拓扑，生成防抄错引脚头文件（`board_pins.h`）、板级硬件自检代码（`bringup_test.c`）、嘉立创 SMT 基础/扩展库 BOM 友好度体检与改版语义 Diff 补丁，并在嘉立创EDA 编辑器画布中实时联动高亮定位对应器件。
+面向 **嘉立创EDA专业版（`.eprj3` 工程格式 + `lceda-pro` CLI / 扩展 API）** 的嵌入式软硬件协同 AI Agent —— 与“AI 从零画板工具”深度互补的**「硬件验收体检 + 软硬件引脚网表桥梁」**，专治画完原理图后“不敢直接用、手抄引脚易错、改版后固件脱节”三大痛点：从真实原理图网表自动提取主控 MCU 与外设拓扑，生成防抄错引脚头文件（`board_pins.h`）、板级硬件自检代码（`bringup_test.c`）、嘉立创 SMT 基础/扩展库 BOM 友好度体检与改版语义 Diff 补丁，并在嘉立创EDA 编辑器画布中实时联动高亮定位对应器件。
 
 ---
 
@@ -57,7 +57,7 @@
    - 正常板在独立输出目录编写或升级带 `@pinbridge` 注解的 `board_pins.h` 与 ANSI C `bringup_test.c` 后，**必须**运行 `verify "<工程路径>" --header ... --source ... --json` 直到 `"ok": true` 且覆盖率 `100%`；
    - 故障板 / 孤立 `.eprj3`（缺 `sch/`）/ 无主控板严格按 `analyze` 结果如实告知，严禁编造固件；
    - 探测到本机缺少 C 编译器（`sdcc`/`gcc`/`clang`）或嘉立创客户端时，**严禁擅自安装或中断离线主流程**，先用简洁人话询问用户；
-   - 「AI 增强生成（`generate --provider`）」及「上电前安全核查 / 外设驱动模板 / BOM 优化与替代建议」仅在用户点名需要时触发，并固定附注「结果仅供参考，通电与打样前请人工复核」。
+   - 「调用模型生成（`generate --provider`）」及「上电前安全核查 / 外设驱动模板 / BOM 优化与替代建议」仅在用户点名需要时触发，并固定附注「结果仅供参考，通电与打样前请人工复核」。
 
 </details>
 
@@ -69,7 +69,7 @@
 | :--- | :--- | :--- |
 | **工程格式** | 嘉立创EDA专业版 `.eprj3` 文件夹工程（V3/V4 日志容器）及 `lceda-pro` 客户端在线会话 | 仅给孤立 `.eprj3` 索引文件（缺同目录 `sch/`）时明确中文拦截并展示真实缺失清单，不误报主控缺失 |
 | **芯片与板型** | 含主控 MCU 的单板/多页原理图（已验证 **ARM Cortex-M** `STM32F103` 与 **RISC-V** `CH32V203` 4 层板） | 纯电源板/模拟板/接口转接板（无 MCU）保留网表与 BOM 体检并优雅跳过固件生成；冷门主控支持 `--mcu <位号>` 指定 |
-| **核心产出** | 电气假连接体检、零幻觉 `board_pins.h`、ANSI C `bringup_test.c`、中文 `report.md`、语义 Diff 补丁 | **不替代上游工具或人工从零画原理图/PCB 走线**；缺 `.epcb2` 时仅跳过 PCB 检查，不影响原理图主流程 |
+| **核心产出** | 电气假连接体检、网表核验版 `board_pins.h`、ANSI C `bringup_test.c`、中文 `report.md`、语义 Diff 补丁 | **不替代上游工具或人工从零画原理图/PCB 走线**；缺 `.epcb2` 时仅跳过 PCB 检查，不影响原理图主流程 |
 | **运行环境** | Windows / macOS / Linux（Python 3.10+ 标准库，零第三方依赖） | 无 `sdcc`/`gcc`/`clang` 时自动降级内置静态语法核对；无嘉立创客户端时自动进入离线 `.eprj3` 模式 |
 
 ---
@@ -81,29 +81,36 @@
 | **1. 输入（Input）** | 嘉立创EDA专业版 `.eprj3` 工程目录（单页或多页原理图 `sch/*/*.esch2` + 可选 `pcb/*.epcb2`），或 V1/V2 两版工程对照目录 |
 | **2. EDA 操作（EDA Operation）** | **双模式联动**：① 离线直读 `.eprj3` 日志容器，执行 `DOCHEAD` 隔离、`ticket` 合并、`UnionFind` 网表拓扑恢复与假连接体检；② 检测到本机 `lceda-pro` CLI 时，通过 `open / invoke --ext-uuid eda` 拉取在线网表、`SCH_Drc.check` 并调用 `SCH_SelectControl.doCrossProbeSelect` / `doSelectPrimitives` 画布高亮定位 |
 | **3. 输出（Output）** | 4 项确定性本地产物：`board_pins.h`（带 `@pinbridge` 真值锚点）、`bringup_test.c`（ANSI C 自检代码）、`report.md`（中文诊断与立创基础/扩展库 BOM 报告）、`verify_trace.log` / `llm_trace.json`（纠错与门禁日志）；改版场景输出 `board_pins.patch` 与 `diff_report.md`；按需大模型产出的 3 项高级功能（上电前安全核查 / 外设驱动模板 / BOM 优化建议） |
-| **4. 验收方法（Verification）** | ① `verify` 逐行零幻觉校验（校验 `PIN_*_NUM` 宏值与 `net=` 区分大小写 `100%` 覆盖全部非电源信号脚）；② 调用本机 C 编译器（`sdcc`/`gcc`/`clang`）联合编译或静态语法检查；③ 自动化单元测试全绿与真机 `cli_verification.json` 存证 |
+| **4. 验收方法（Verification）** | ① `verify` 逐行网表一致性校验（校验 `PIN_*_NUM` 宏值与 `net=` 区分大小写 `100%` 覆盖全部非电源信号脚）；② 调用本机 C 编译器（`sdcc`/`gcc`/`clang`）联合编译或静态语法检查；③ 自动化单元测试全绿与真机 `cli_verification.json` 存证 |
 
 ---
 
-## 确定性零幻觉底座 vs. 大模型不可替代层
+## 确定性网表底座 vs. 大模型不可替代层
 
 PinBridge-EDA 在 **AI Agent 赛道**采用「**确定性引擎作底座与裁判 + 大模型承担语义推断与自修复**」的双层架构，而非无 LLM 的纯脚本工具，也不让模型脱离网表裸猜引脚：
 
-1. **确定性零幻觉底座（让平价模型也能稳定跑通的前提）**：
-   - `.eprj3` 原生容器通常包含数十个内嵌库和数百 KB 坐标图元（例如 `examples/01_normal_stm32_board` 压缩率达 **91.6%**），直接喂给大模型不仅昂贵，还极易因上下文噪声产生幻觉。
-   - 本地 `eprj3_parser.py` + `topology_engine.py` 负责 90%+ 网表剪枝、外设极性（上下拉/开漏/供电轨）预计算，以及 `verifier.py` 充当冷酷裁判逐行拦错。
+1. **确定性网表底座（让平价模型也能稳定跑通的前提）**：
+   - `.eprj3` 原生容器通常包含数十个内嵌库和数百 KB 坐标图元（例如 `examples/01_normal_stm32_board` 压缩率达 **91.6%**），直接喂给大模型不仅昂贵，还极易因上下文噪声导致引脚幻觉。
+   - 本地 `eprj3_parser.py` + `topology_engine.py` 负责 90%+ 网表剪枝、外设极性（上下拉/开漏/供电轨）预计算，以及 `verifier.py` 充当确定性裁判逐行拦错。
 2. **大模型不可替代层（为什么必须接入 LLM）**：
-   - **语义驱动推断与带错自修复**：`generate --provider` 与工作台「AI 增强生成」调用大模型根据外设名称、极性摘要与总线拓扑推断合理驱动配置与注释；若模型首轮幻觉编造引脚，`llm_client.py` 的裁判闭环会将逐行报错精准回传模型触发自修复（全过程落盘为 `llm_trace.json`）。
+   - **语义驱动推断与带错自修复**：`generate --provider` 与工作台「调用模型生成」调用大模型根据外设名称、极性摘要与总线拓扑推断合理驱动配置与注释；若模型首轮编造或写错引脚，`llm_client.py` 的校验闭环会将逐行报错精准回传模型触发自修复（全过程落盘为 `llm_trace.json`）。
    - **按需触发的 3 项高级功能**：在网页工作台「代码与报告」页默认折叠的「高级功能」及 Agent 按需能力中，大模型承担真实工程的**上电前安全核查清单**、**严格对齐 `board_pins.h` 的外设驱动初始化模板**以及**立创扩展库阻容合并与替代选型建议**（结果标注“仅供参考，通电与打样前请人工复核”）。
 
-### 多厂商模型实测成绩表（持续补充真机实跑存证）
+### 真实四层板多模型实测成绩表（`rev3-4layer` · 旗舰档 vs 平价档）
 
-> 运行 `python benchmarks/run_benchmark.py --dry-run` 可离线复现 3 套样例基线与 Prompt 压缩率；以下真机跨厂商跑分将在后续补充阿里云百炼 / DeepSeek 官方 / Google Gemini 干净闭卷 `traces/*_trace.json` 后据实填表，**绝不编造任何跑分数据**。
+> 以下成绩来自嘉立创官方开源四层板 **`rev3-4layer`**（`prompt-badge-4layer` / `CH32V203C8T6` LQFP-48，294 器件 / 74 网络 / 20 信号脚，独立本地参照未入仓）通过工作台网页端实际调用 5 款模型的完整 7 件套导出，并经 `python -m pinbridge_eda verify` 与本机 `SDCC 4.5.0` 逐套真机复核（**严禁编造任何跑分数据**；结果仅供参考，通电与打样前请人工复核）：
 
-| 模型厂商与档位 | 接入方式 | 样例一（正常板）首轮 / 自修复通过率 | 样例二（故障板）安全阻断 | 实测轨迹存证 |
+| 模型与档位 | 接入方式 | 信号脚覆盖与自检编译（`verify` + `SDCC 4.5.0`） | 7 件套导出体积与完整度 | 关键实测亮点与客观短板 |
 | :--- | :--- | :--- | :--- | :--- |
-| `Baseline`（离线确定性底座） | 本地零依赖 | `100.0%`（14/14 引脚，`sdcc` 通过） | 正确阻断（退出码 `1`） | `benchmarks/run_benchmark.py --dry-run` |
-| 阿里云百炼 / DeepSeek / Google 等多厂商对照 | 按量官方 API + Agent 宿主直调 | *待补充实跑 `traces/*_trace.json`* | *待补充* | *待归档* |
+| `Baseline`（离线确定性底座） | 本地零依赖 | `100.0%`（`14/14` 样例一 / `20/20` 四层板，`compiled`） | 4 项确定性产物全齐 | 确定性网表底座与门禁裁判，不替代语义分析与高级排查 |
+| `qwen4-max`（旗舰档） | 工作台按量 API | `20/20 (100%)` · `compiled (sdcc)` 0 报错 | 7/7 完整（ZIP `31.0 KB`） | `report.md`（24.5 KB）与 3 项高级功能最详尽，精准抓出 5V I²C 对 3.3V FT 耐压、CC 5.1kΩ 与 294 器件对账；短板：驱动模板对 `BOOT0` 调用了 GPIO 输入配置 |
+| `kimi-k3.1-pro`（旗舰档） | 工作台按量 API | `20/20 (100%)` · `compiled (sdcc)` 0 报错 | 7/7 完整（ZIP `20.4 KB`） | 工程判据凝练克制，首页直指 5V I²C 上拉为首要复核项，并指出 `F1` 不能替代直流电源限流；短板：驱动模板对 `BOOT0` 调用了 GPIO 输入配置 |
+| `glm-5.4`（旗舰档） | 工作台按量 API | `20/20 (100%)` · `compiled (sdcc)` 0 报错 | 7/7 完整（ZIP `18.4 KB`） | 586 行自检代码显式打印全部专用脚人工核查提示；短板：报告文档偏精简，`report.md` 未展开目标 SDK 编译差异，驱动模板同样对 `BOOT0` 做了 GPIO 配置 |
+| `qwen3.8-flash`（平价档） | 工作台按量 API | `20/20 (100%)` · `compiled (sdcc)` 0 报错 | 7/7 完整（ZIP `19.7 KB`） | **平价档表现接近旗舰**：3 份文档详尽覆盖 5V I²C 电平域、LDO 隔离与缺 C 码清单，驱动模板 `sdcc` 0 报错；短板：`board_pins.h` 仅保留紧凑 20 行宏无对端注释 |
+| `deepseek-v4.1-flash-1017`（平价档） | 工作台按量 API | `20/20 (100%)` · `compiled (sdcc)` 0 报错 | 7/7 完整（ZIP `23.6 KB`） | 541 行驱动模板寄存器级最扎实（`HT16K33A`/`LSM6DS3` `0x6A`/20ms 消抖），且唯一彻底禁止对 `BOOT0` 等 8 根专用脚做 GPIO 操作；短板：该次导出早于驱动 Prompt 宏裁剪，引用了本机宏 `PIN_KEY_GPIO_PORT` 导致模板跨文件联编报错（现已修复 Prompt 对齐 `_NUM` 宏） |
+
+- **实测共性结论**：5 套 `board_pins.h` 均首轮实现 `20/20`（`100%`）信号脚覆盖；5 套 `bringup_test.c` 均严守 `PA11/PA12`（USB）与 `NRST/BOOT0/OSC/SWD` 专用脚保护、`NOT_IMPLEMENTED (-100)` 桩隔离与 `MANUAL_CHECK` 防伪报规则，验证了在「确定性网表底座 + 门禁自修复」下**平价模型同样稳定产出可用固件**。
+- 运行 `python benchmarks/run_benchmark.py --dry-run` 可离线复现 3 套公开样例基线与 Prompt 压缩率；完整对比表见 [benchmarks/README.md](benchmarks/README.md)。
 
 ---
 
@@ -242,7 +249,7 @@ pinbridge-eda/
 │       ├── firmware_gen.py        # board_pins.h / 自检代码生成、分级门禁与人话 DRC
 │       ├── llm_client.py          # 零依赖多厂商模型客户端（OpenAI/Anthropic、sk-sp- 错配拦截与高级功能 Prompt）
 │       ├── topology_engine.py     # 确定性网表拓扑恢复、坐标提取与假连接体检引擎
-│       ├── verifier.py            # 零幻觉校验门禁与 C 编译器语法检查
+│       ├── verifier.py            # 引脚网表一致性门禁与 C 编译器语法检查
 │       └── web/                   # 零第三方依赖本地网页工作台（http.server 纯 JSON + 静态前端解耦）
 ├── tests/                         # 8 个测试文件，自动化单元测试全覆盖
 ├── .gitignore
@@ -274,7 +281,7 @@ python -m pinbridge_eda analyze --project <project_dir> --mcu U1 --live
 python -m pinbridge_eda generate examples/01_normal_stm32_board --out outputs/ex01_normal
 python -m pinbridge_eda generate examples/01_normal_stm32_board --out outputs/ex01_llm --provider deepseek
 
-# 5) 外部编程宿主编写固件后，一键过零幻觉与 C 编译校验
+# 5) 外部编程宿主编写固件后，一键过引脚网表与 C 编译校验
 python -m pinbridge_eda verify <project_dir> --header outputs/ex01_normal/board_pins.h --source outputs/ex01_normal/bringup_test.c
 
 # 6) 对比 V1/V2 工程改版语义差异，输出补丁（或 --report-only 仅出报告）并在编辑器中联动高亮

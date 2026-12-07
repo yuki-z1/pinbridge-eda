@@ -3,7 +3,7 @@
 重点验证：
 1. 本地拓扑剪枝使原始 .esch2 体积压缩 80%+，极大降低推理 Token 消耗；
 2. 「旗舰模型 vs 平价/轻量国产模型」在同一套真实 .eprj3 工程上的首轮通过率、
-   零幻觉门禁自修复后通过率与本机 C 编译器（sdcc/gcc/clang）编译通过率；
+   网表一致性门禁自修复后通过率与本机 C 编译器（sdcc/gcc/clang）编译通过率；
 3. 自动落盘脱敏的 traces/<id>_trace.json，证明大模型推理 + 确定性裁判闭环的可追溯价值。
 """
 
@@ -369,7 +369,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tiers", help="逗号分隔的层级过滤（flagship,economy）")
     parser.add_argument("--base-url-override", help="可选统一兼容网关 Base URL（如聚合 API 网关）")
     parser.add_argument("--api-key-env-override", help="可选统一环境变量名（配合 --base-url-override 使用）")
-    parser.add_argument("--max-retries", type=int, default=1, help="零幻觉门禁自修复最大重试次数")
+    parser.add_argument("--max-retries", type=int, default=1, help="网表一致性门禁自修复最大重试次数")
     parser.add_argument("--proxy", help="可选 HTTP/HTTPS 代理，如 http://127.0.0.1:8080")
     parser.add_argument("--dry-run", action="store_true", help="离线基线验证 + 拓扑压缩率测算（不发起外部网络请求）")
     parser.add_argument("--json", action="store_true", help="输出结构化 JSON")

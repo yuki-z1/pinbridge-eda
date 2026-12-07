@@ -46,6 +46,38 @@ def _write_json(path: Path, payload: Any) -> None:
 MAX_RECENT_PROJECTS = 2
 
 
+def _dedupe_models(models: Any) -> list[str]:
+    """去除空白项并保序去重模型 ID 列表。"""
+    if not isinstance(models, (list, tuple)):
+        return []
+    seen: set[str] = set()
+    cleaned: list[str] = []
+    for item in models:
+        val = str(item or "").strip()
+        if not val or val in seen:
+            continue
+        seen.add(val)
+        cleaned.append(val)
+    return cleaned
+
+
+def _normalize_model_record(item: dict[str, Any]) -> dict[str, Any]:
+    """规范化单条模型配置，确保 models 去重且 default_model 有效。"""
+    rec = dict(item)
+    models = _dedupe_models(rec.get("models") or [])
+    default_model = str(rec.get("default_model") or "").strip()
+    if default_model and models and default_model not in models:
+        models.append(default_model)
+    elif not default_model and models:
+        default_model = models[0]
+    rec["models"] = models
+    if default_model:
+        rec["default_model"] = default_model
+    else:
+        rec.pop("default_model", None)
+    return rec
+
+
 def load_recent_projects() -> list[dict[str, Any]]:
     """读取最近打开工程列表（最多 2 条，按最近时间倒序）。"""
     path = get_data_dir() / "recent_projects.json"
@@ -88,18 +120,28 @@ def load_models_store() -> dict[str, Any]:
     raw = _read_json(path, {"active": None, "configured": []})
     if not isinstance(raw, dict):
         return {"active": None, "configured": []}
-    configured = raw.get("configured")
-    if not isinstance(configured, list):
-        configured = []
+    raw_configured = raw.get("configured")
+    if not isinstance(raw_configured, list):
+        raw_configured = []
+    configured = [
+        _normalize_model_record(item)
+        for item in raw_configured
+        if isinstance(item, dict)
+    ]
     active = raw.get("active") if isinstance(raw.get("active"), dict) else None
     return {"active": active, "configured": configured}
 
 
 def save_models_store(store: dict[str, Any]) -> dict[str, Any]:
     """保存本机模型配置到用户目录。"""
+    normalized_cfg = [
+        _normalize_model_record(item)
+        for item in (store.get("configured") or [])
+        if isinstance(item, dict)
+    ]
     clean = {
         "active": store.get("active"),
-        "configured": list(store.get("configured") or []),
+        "configured": normalized_cfg,
     }
     _write_json(get_data_dir() / "web_models.json", clean)
     return clean
@@ -108,10 +150,13 @@ def save_models_store(store: dict[str, Any]) -> dict[str, Any]:
 def to_public_models_view(store: dict[str, Any]) -> dict[str, Any]:
     """剥离真实 api_key，仅向前端返回脱敏信息与状态标志。"""
     public_list: list[dict[str, Any]] = []
-    for item in store.get("configured") or []:
-        if not isinstance(item, dict):
+    for raw_item in store.get("configured") or []:
+        if not isinstance(raw_item, dict):
             continue
+        item = _normalize_model_record(raw_item)
         raw_key = str(item.get("api_key") or "")
+        models = list(item.get("models") or [])
+        default_model = str(item.get("default_model") or (models[0] if models else ""))
         public_list.append(
             {
                 "id": item.get("id"),
@@ -121,7 +166,8 @@ def to_public_models_view(store: dict[str, Any]) -> dict[str, Any]:
                 "base_url": item.get("base_url", ""),
                 "protocol": item.get("protocol", "openai"),
                 "retry": item.get("retry", "default"),
-                "models": list(item.get("models") or []),
+                "models": models,
+                "default_model": default_model,
                 "has_key": bool(raw_key),
                 "key_masked": mask_api_key(raw_key),
                 "is_subscription": bool(raw_key.startswith("sk-sp-")),

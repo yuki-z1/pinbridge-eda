@@ -9,7 +9,7 @@
 - **参赛赛道**：AI Agent 赛道
 - **项目名称**：`PinBridge-EDA`
 - **开源仓库地址**：<https://github.com/yuki-z1/pinbridge-eda>
-- **一句话简介**：面向嘉立创EDA `.eprj3` 工程的「硬件验收体检 + 软硬件零幻觉引脚桥梁」AI Agent——与 AI 画板工具互补，专治“画完不敢用、手抄易出错、改版脱节”，打通真实网表提取、固件生成验证与编辑器实时高亮定位闭环。
+- **一句话简介**：面向嘉立创EDA `.eprj3` 工程的「硬件验收体检 + 软硬件引脚网表桥梁」AI Agent——与 AI 画板工具互补，专治“画完不敢用、手抄易出错、改版脱节”，打通真实网表提取、固件生成验证与编辑器实时高亮定位闭环。
 - **当前实测与工程进展**：已完成核心架构与统一 CLI（`pinbridge probe / analyze / generate / diff / highlight / bench`）开发，在最新稳定版 `JLCEDA Pro 4.1.123` 跑通 `lceda-pro doctor`、`invoke --ext-uuid eda`、四层板在线 Protel2 网表导出（`407,558` chars / `336` 在线图元）、`SCH_Drc.check` 与 `SCH_SelectControl` 原理图画布高亮选中（脱敏日志见 [cli_verification.json](cli_verification.json)）；并在官方四层板 `rev3-4layer` 上实测还原 `CH32V203C8T6` 294 器件全引脚拓扑、100% 信号覆盖校验及本机 `sdcc` 编译通过（25 项单元测试全部通过）。
 
 ---
@@ -51,7 +51,7 @@
 | :--- | :--- | :--- |
 | **G1** | **`.eprj3` V3/V4 日志规范解析与容错** | 支持真实 `.eprj3` 目录结构、高 `ticket` 覆盖、`\|\|""` 与 `DELETE_DOC` 删除语义；遇到损坏 JSON 行不崩溃并输出结构化诊断告警。 |
 | **G2** | **CLI 真实网表提取、假连接体检与人话 DRC** | 通过 `lceda-pro` 成功拉取 `SCH_Netlist` 与 `SCH_Drc` 结果，构建 `MCU引脚 ↔ 网络 ↔ 外设器件` 拓扑图，自动检出重复引脚、悬空网络、网络标签大小写/近似拼写假连接（如 `VCC_3V3` vs `Vcc_3V3`）与缺失位号/封装异常，并将 DRC 报错翻译为可定位的修复建议。 |
-| **G3** | **零幻觉引脚定义与 Bring-up 代码生成** | 基于真实网表拓扑生成 `board_pins.h` 引脚宏定义与板级最小自检代码（LED/按键/UART/I2C），并通过确定性一致性校验器断言：生成代码中的每个引脚名、外设极性 100% 源自网表。 |
+| **G3** | **确定性引脚定义与 Bring-up 代码生成** | 基于真实网表拓扑生成 `board_pins.h` 引脚宏定义与板级最小自检代码（LED/按键/UART/I2C），并通过确定性一致性校验器断言：生成代码中的每个引脚名、外设极性 100% 源自网表。 |
 | **G4** | **改版语义 Diff 与编辑器高亮联动** | 对比两版 `.eprj3` 工程过滤坐标/ticket 噪音，输出引脚与外设变更清单及固件 Diff 补丁，并调用 `SCH_SelectControl` / `PCB_SelectControl` 在编辑器中实时高亮变更或异常器件。 |
 | **G5** | **多厂商全球大模型实测与 Skill 交付** | 在同一套测试用例上横向实测 **11 家全球主流大模型厂商（重点对比旗舰模型与平价国产模型在门禁自修复后的 100% 通过率，确保 ≥ 6 家全量通过）**，提供统一 `pinbridge` CLI 与标准 `Agent Skill` 双形态交付，附完整可复现运行日志、`trace.json` 轨迹、对比报告与演示视频。 |
 
@@ -73,7 +73,7 @@
 
 ## 6. 多厂商全球大模型接入与实测矩阵
 
-- **接入方式**：通过零第三方依赖的多厂商大模型推理客户端（`src/pinbridge_eda/llm_client.py`）统一接入 OpenAI 兼容协议及原生 Anthropic 协议，依托本地拓扑剪枝与零幻觉门禁自修复闭环，不仅适配主流旗舰大模型，也确保高性价比/轻量国产模型稳定产出 0 幻觉可用代码；同步封装为标准 `Agent Skill`（`skills/pinbridge-eda/SKILL.md`）。
+- **接入方式**：通过零第三方依赖的多厂商大模型推理客户端（`src/pinbridge_eda/llm_client.py`）统一接入 OpenAI 兼容协议及原生 Anthropic 协议，依托本地拓扑剪枝与网表一致性门禁自修复闭环，不仅适配主流旗舰大模型，也确保高性价比/轻量国产模型稳定产出严格对齐网表的可用代码；同步封装为标准 `Agent Skill`（`skills/pinbridge-eda/SKILL.md`）。
 - **实测厂商矩阵（覆盖旗舰与平价分层对照，共 11 家厂商模板，确保 ≥ 6 家全量通过）**：使用完全相同的 `examples/` 测试工程与统一分层跑分脚本 `benchmarks/run_benchmark.py`，保留首轮通过率（Pass@1）、自修复后通过率、耗时、Token 消耗与完整 `trace.json` 审计轨迹：
   1. **Google**（Gemini 系列）
   2. **Anthropic**（Claude 系列）

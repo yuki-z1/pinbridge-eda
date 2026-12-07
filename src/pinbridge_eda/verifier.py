@@ -1,4 +1,4 @@
-"""零幻觉网表一致性校验门禁与 C 语法静态/编译器检查器。"""
+"""引脚网表一致性校验门禁与 C 语法静态/编译器检查器。"""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ _COMMENT_STR_RE = re.compile(
 
 
 def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None) -> dict[str, Any]:
-    """反向核验生成的 board_pins.h：守护宏、重复宏名与每条引脚/网络映射零幻觉。"""
+    """反向核验生成的 board_pins.h：校验守护宏、重复宏名以及每条引脚/网络映射与网表真值的一致性。"""
     errors: list[str] = []
 
     if not mcu_pinmap or not mcu_pinmap.get("pins"):
@@ -166,6 +166,15 @@ def detect_c_compiler_info() -> dict[str, Any]:
     }
 
 
+def resolve_verification_level(verify_res: dict[str, Any], syntax_res: dict[str, Any]) -> str:
+    """结合头文件网表一致性核验与 C 语法/编译检查，返回明确的校验级别枚举。"""
+    if not (verify_res.get("ok") and syntax_res.get("ok")):
+        return "failed"
+    if syntax_res.get("compiler_checked"):
+        return "compiled"
+    return "static_only"
+
+
 def check_c_syntax(header_path: str | Path, source_path: str | Path | None = None) -> dict[str, Any]:
     """执行静态括号平衡检查，并在本机存在 C 编译器（gcc/clang/sdcc）时执行真实语法编译核验。"""
     hdr = Path(header_path)
@@ -214,8 +223,10 @@ def check_c_syntax(header_path: str | Path, source_path: str | Path | None = Non
             else:
                 errors.append(f"{compiler_name} 编译语法校验失败 (code={completed.returncode}): {compiler_output}")
 
+    verification_level = "failed" if errors else ("compiled" if compiler_checked else "static_only")
     return {
         "ok": len(errors) == 0,
+        "verification_level": verification_level,
         "compiler": compiler_name,
         "compiler_checked": compiler_checked,
         "compiler_output": compiler_output,

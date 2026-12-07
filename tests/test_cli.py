@@ -139,6 +139,8 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertEqual(code, 0, out)
             gen_data = json.loads(out)
             self.assertTrue(gen_data["ok"])
+            self.assertIn(gen_data["verification_level"], {"compiled", "static_only"})
+            self.assertEqual(gen_data["power_on_review"]["status"], "manual_review_required")
 
             # verify 子命令通过
             code, out, _ = _run_cli(
@@ -158,6 +160,25 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertEqual(code, 0, out)
             vdata = json.loads(out)
             self.assertTrue(vdata["ok"])
+            self.assertIn(vdata["verification_level"], {"compiled", "static_only"})
+            self.assertEqual(vdata["verification_level"], vdata["syntax_check"]["verification_level"])
+
+            # 无编译器时 verify 文本输出明确标识 static_only
+            with patch("pinbridge_eda.verifier._detect_c_compiler", return_value=None):
+                code_st, out_st, _ = _run_cli(
+                    [
+                        "verify",
+                        "--project",
+                        str(ex01),
+                        "--header",
+                        str(out_dir / "board_pins.h"),
+                        "--source",
+                        str(out_dir / "bringup_test.c"),
+                    ]
+                )
+            self.assertEqual(code_st, 0)
+            self.assertIn("static_only", out_st)
+            self.assertIn("仅静态语法通过", out_st)
 
             # 篡改头文件后 verify 应拦住
             bad_h = tmp_path / "bad_pins.h"
@@ -167,7 +188,9 @@ class TestUnifiedCli(unittest.TestCase):
             )
             code, out, _ = _run_cli(["verify", str(ex01), "--header", str(bad_h), "--json"])
             self.assertEqual(code, 1)
-            self.assertFalse(json.loads(out)["ok"])
+            bad_v = json.loads(out)
+            self.assertFalse(bad_v["ok"])
+            self.assertEqual(bad_v["verification_level"], "failed")
 
             # 解析告警 >= 3 条时主动给出 --live 兜底提示
             noisy = tmp_path / "noisy"
@@ -354,6 +377,7 @@ class TestUnifiedCli(unittest.TestCase):
             code, out, _ = _run_cli(["probe", "--json"])
             self.assertEqual(code, 1)
             data = json.loads(out)
+            self.assertTrue(data["offline_ready"])
             self.assertEqual(data["c_compiler"], {"available": False, "compiler": None, "path": None})
 
         with patch("pinbridge_eda.cli_probe.find_lceda_cli", return_value=Path("C:/mock/lceda-pro.exe")), patch(
@@ -371,6 +395,7 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertEqual(code, 0)
             data = json.loads(out)
             self.assertTrue(data["ok"])
+            self.assertTrue(data["offline_ready"])
             self.assertEqual(
                 data["c_compiler"],
                 {"available": True, "compiler": "sdcc", "path": "C:/Program Files/SDCC/bin/sdcc.exe"},
@@ -393,6 +418,19 @@ class TestUnifiedCli(unittest.TestCase):
             cmp_data = json.loads(out_cmp)
             for k in ("components", "key_components", "power_summary", "wires", "bounds", "layout_preview"):
                 self.assertNotIn(k, cmp_data)
+            self.assertEqual(cmp_data["power_on_review"]["status"], "manual_review_required")
+
+            # --review 中档供电审查模式：保留 power_summary、key_components 与 power_on_review，剔除庞大坐标与导线
+            code_rev, out_rev, _ = _run_cli(["analyze", str(proj), "--review", "--json"])
+            self.assertEqual(code_rev, 0)
+            rev_data = json.loads(out_rev)
+            self.assertTrue(rev_data["review_mode"])
+            self.assertIsNotNone(rev_data.get("power_summary"))
+            self.assertIsNotNone(rev_data.get("key_components"))
+            self.assertEqual(rev_data["power_on_review"]["status"], "manual_review_required")
+            for k in ("components", "wires", "bounds", "layout_preview"):
+                self.assertNotIn(k, rev_data)
+            self.assertLess(len(out_rev), len(out_full))
 
             # diff --report-only CLI 参数不写出 board_pins.patch
             v1 = _write_eprj3_variant(root / "v1", name="CliRo", led_pin="PA0")

@@ -31,7 +31,7 @@ from pinbridge_eda.llm_client import (
     make_openai_client,
 )
 from pinbridge_eda.topology_engine import analyze_project
-from pinbridge_eda.verifier import check_c_syntax, verify_generated_header
+from pinbridge_eda.verifier import check_c_syntax, resolve_verification_level, verify_generated_header
 
 
 def _split_csv(raw: str | None) -> list[str]:
@@ -75,6 +75,8 @@ def _cmd_probe(args: argparse.Namespace) -> int:
             print(f"C 编译器: {cc.get('compiler')} ({cc.get('path')})")
         else:
             print("C 编译器: 未检测到（支持离线静态语法校验）")
+        if report.get("offline_ready"):
+            print("离线核心能力: 就绪（offline_ready=True，缺可选组件仍可运行离线 analyze/generate/verify/diff）")
     return 0 if report.get("ok") else 1
 
 
@@ -90,10 +92,15 @@ def _format_compact_peer(peer: dict[str, Any]) -> str:
     return f"{comp_tag}.{pnum}"
 
 
-def _compact_analyze_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    """深度压缩 analyze --compact 输出体积，同时完整保留信号连接、极性与专用脚标记。"""
+def _compact_analyze_payload(payload: dict[str, Any], keep_review: bool = False) -> dict[str, Any]:
+    """深度压缩 analyze --compact / --review 输出体积，同时保留信号连接、极性与通电审查状态。"""
     payload["compact"] = True
-    for full_key in ("layout_preview", "components", "key_components", "power_summary", "wires", "bounds"):
+    if keep_review:
+        payload["review_mode"] = True
+        drop_keys = ("layout_preview", "components", "wires", "bounds")
+    else:
+        drop_keys = ("layout_preview", "components", "key_components", "power_summary", "wires", "bounds")
+    for full_key in drop_keys:
         payload.pop(full_key, None)
 
     health = payload.get("project_health") or {}
@@ -178,10 +185,13 @@ def _compact_analyze_payload(payload: dict[str, Any]) -> dict[str, Any]:
 def _cmd_analyze(args: argparse.Namespace) -> int:
     proj_path = _resolve_project_arg(args)
     compact = bool(getattr(args, "compact", False))
+    review_mode = bool(getattr(args, "review", False))
+    slim_mode = compact or review_mode
     analysis = analyze_project(
         proj_path,
         mcu_designator=getattr(args, "mcu", None),
-        include_layout_preview=not compact,
+        include_layout_preview=not slim_mode,
+        include_review_summary=review_mode,
     )
     live_data: dict[str, Any] | None = None
     drc_items: list[Any] | None = None
@@ -209,8 +219,8 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
         **analysis,
         "drc_zh": drc_zh,
     }
-    if compact:
-        payload = _compact_analyze_payload(payload)
+    if slim_mode:
+        payload = _compact_analyze_payload(payload, keep_review=review_mode)
 
     if live_hint:
         payload["live_fallback_hint"] = live_hint
@@ -218,7 +228,7 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
         payload["live"] = live_data
 
     if args.json:
-        if compact:
+        if slim_mode:
             print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
         else:
             print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -344,8 +354,10 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     syntax_res = check_c_syntax(header_path, source_path)
 
     overall_ok = bool(verify_res.get("ok") and syntax_res.get("ok"))
+    verification_level = resolve_verification_level(verify_res, syntax_res)
     payload = {
         "ok": overall_ok,
+        "verification_level": verification_level,
         "project_name": analysis.get("project_name"),
         "project_root": analysis.get("project_root"),
         "mcu": (analysis.get("mcu") or {}).get("designator"),
@@ -357,12 +369,16 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
+        if verification_level == "compiled":
+            level_desc = f"宿主 C 编译器通过（compiler={syntax_res.get('compiler')}，仍需目标 SDK 编译）"
+        elif verification_level == "static_only":
+            level_desc = "仅静态语法通过（未执行 C 编译器）"
+        else:
+            level_desc = "校验失败"
         print(
-            f"零幻觉与编译校验: {'PASS' if overall_ok else 'FAIL'} | "
+            f"引脚网表与编译校验: {'PASS' if overall_ok else 'FAIL'} [{verification_level}: {level_desc}] | "
             f"引脚覆盖={verify_res.get('signal_coverage', 0.0) * 100:.1f}% "
-            f"({verify_res.get('checked_pins', 0)}/{verify_res.get('expected_signal_pins', 0)}) | "
-            f"C 语法={'PASS' if syntax_res.get('ok') else 'FAIL'} "
-            f"(compiler={syntax_res.get('compiler') or 'static'}, compiled={syntax_res.get('compiler_checked')})"
+            f"({verify_res.get('checked_pins', 0)}/{verify_res.get('expected_signal_pins', 0)})"
         )
         for err in (verify_res.get("errors") or []) + (syntax_res.get("errors") or []):
             print(f"  - {err}")
@@ -562,8 +578,9 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "解析 .eprj3 工程网表、识别主控引脚并执行假连接体检。\n"
             "输出模式区别（--json）：\n"
-            "  - 默认完整模式：输出 mcu、diagnostics，以及非空全量审查字段 components、key_components、power_summary、wires、bounds、layout_preview；\n"
-            "  - --compact 模式：省略上述全量清单与坐标图元，仅保留精简 mcu.pins、unconnected_pins 与 diagnostics 供 AI 快速取数。"
+            "  - 默认完整模式：输出 mcu、diagnostics、power_on_review，以及全量 components、key_components、power_summary、wires、bounds、layout_preview；\n"
+            "  - --review 模式：中档供电审查模式（~10-25 KB），保留 --compact 全部内容及 power_summary / key_components / power_on_review，剔除庞大 wires 与 layout_preview；\n"
+            "  - --compact 模式：精简写代码模式（~7 KB），省略上述全量清单与坐标图元，仅保留精简 mcu.pins、unconnected_pins、diagnostics 与 power_on_review。"
         ),
     )
     p_analyze.add_argument("project_dir", nargs="?", help=".eprj3 工程目录或索引文件路径")
@@ -574,18 +591,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_analyze.add_argument(
         "--compact",
         action="store_true",
-        help="精简 AI 输出模式：跳过 layout_preview、汇总未连脚并省略电源脚冗余 peers，显著压缩 JSON 体积",
+        help="精简 AI 写代码输出模式：跳过全量器件与 layout_preview，显著压缩 JSON 体积",
+    )
+    p_analyze.add_argument(
+        "--review",
+        action="store_true",
+        help="中档供电审查输出模式：在精简拓扑外额外保留 power_summary 与 key_components，跳过庞大 wires 与 layout_preview",
     )
     p_analyze.add_argument("--json", action="store_true", help="输出结构化 JSON")
     p_analyze.set_defaults(func=_cmd_analyze)
 
-    p_gen = sub.add_parser("generate", help="生成 board_pins.h、bringup_test.c、report.md 并执行零幻觉校验")
+    p_gen = sub.add_parser("generate", help="生成 board_pins.h、bringup_test.c、report.md 并执行引脚网表校验")
     p_gen.add_argument("project_dir", nargs="?", help=".eprj3 工程目录或索引文件路径")
     p_gen.add_argument("--project", dest="project_opt", help="工程目录或索引文件路径（位置参数别名）")
     p_gen.add_argument("--mcu", help="手动指定主控芯片位号（如 U1）")
     p_gen.add_argument("--out", required=True, help="输出目录")
     p_gen.add_argument("--allow-warnings", action="store_true", help="忽略安全门禁阻断强制生成")
-    p_gen.add_argument("--provider", help="可选预置模型厂商 ID（启用 LLM 生成 + 零幻觉门禁自修复闭环）")
+    p_gen.add_argument("--provider", help="可选预置模型厂商 ID（启用 LLM 生成 + 网表一致性门禁自修复闭环）")
     p_gen.add_argument("--model", help="覆盖默认模型名")
     p_gen.add_argument("--base-url", help="覆盖 API Base URL")
     p_gen.add_argument("--proxy", help="可选 HTTP/HTTPS 代理，如 http://127.0.0.1:8080")
@@ -593,7 +615,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("--json", action="store_true", help="输出结构化 JSON")
     p_gen.set_defaults(func=_cmd_generate)
 
-    p_verify = sub.add_parser("verify", help="对外部编程宿主编写的 board_pins.h / C 代码执行零幻觉与编译校验")
+    p_verify = sub.add_parser("verify", help="对外部编程宿主编写的 board_pins.h / C 代码执行网表一致性与编译校验")
     p_verify.add_argument("project_dir", nargs="?", help=".eprj3 工程目录或索引文件路径")
     p_verify.add_argument("--project", dest="project_opt", help="工程目录或索引文件路径（位置参数别名）")
     p_verify.add_argument("--header", required=True, help="待校验的 board_pins.h 文件路径")
@@ -626,7 +648,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_bench = sub.add_parser(
         "bench",
-        help="多厂商模型单工程调用与零幻觉门禁自修复验证（仅限按量 API，严禁使用订阅套餐压测）",
+        help="多厂商模型单工程调用与网表一致性门禁自修复验证（仅限按量 API，严禁使用订阅套餐压测）",
         description="多厂商按量 API 单工程调用与门禁自修复验证。合规红线：严禁将 Token Plan / Coding Plan 订阅套餐（含 sk-sp-）用于自动化压测。",
     )
     p_bench.add_argument("project_dir", nargs="?", help=".eprj3 工程目录或索引文件路径")

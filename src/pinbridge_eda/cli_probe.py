@@ -142,6 +142,7 @@ def probe_environment() -> dict[str, Any]:
     if cli_path is None:
         return {
             "ok": False,
+            "offline_ready": True,
             "error": "未找到 lceda-pro 或 easyeda-pro 可执行文件，请检查嘉立创EDA专业版安装或设置 LCEDA_PRO_CLI。",
             "cli_path": None,
             "c_compiler": c_compiler,
@@ -156,6 +157,7 @@ def probe_environment() -> dict[str, Any]:
     overall_ok = help_res["ok"] and doctor_res["ok"] and netlist_doc_res["ok"]
     return {
         "ok": overall_ok,
+        "offline_ready": True,
         "cli_path": str(cli_path),
         "version_header": version_line,
         "doctor": doctor_res["json"] or doctor_res,

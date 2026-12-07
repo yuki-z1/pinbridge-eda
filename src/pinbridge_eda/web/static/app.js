@@ -5,7 +5,7 @@
    * 1. API 请求层（纯标准 fetch，零 Mock 假数据）
    * ========================================================= */
   var Api = {
-    request: function (url, method, body) {
+    request: function (url, method, body, signal) {
       var opts = {
         method: method || "GET",
         headers: { "Accept": "application/json" }
@@ -13,6 +13,9 @@
       if (body !== undefined) {
         opts.headers["Content-Type"] = "application/json";
         opts.body = JSON.stringify(body);
+      }
+      if (signal) {
+        opts.signal = signal;
       }
       return fetch(url, opts).then(function (resp) {
         return resp.text().then(function (txt) {
@@ -39,13 +42,17 @@
         session_id: sessionId || null
       });
     },
-    generate: function (projectPath, mcu, allowWarnings, useLlm) {
-      return Api.request("/api/generate", "POST", {
+    generate: function (projectPath, mcu, allowWarnings, useLlm, llmTargets, signal) {
+      var body = {
         project_path: projectPath,
         mcu_designator: mcu || null,
         allow_warnings: !!allowWarnings,
         use_llm: !!useLlm
-      });
+      };
+      if (Array.isArray(llmTargets) && llmTargets.length) {
+        body.llm_targets = llmTargets;
+      }
+      return Api.request("/api/generate", "POST", body, signal);
     },
     diff: function (v1Path, v2Path, highlight, sessionId) {
       return Api.request("/api/diff", "POST", {
@@ -70,15 +77,34 @@
         kind: kind || "sch"
       });
     },
-    advancedFeature: function (projectPath, featureId, mcu) {
+    advancedFeature: function (projectPath, featureId, mcu, signal) {
       return Api.request("/api/advanced-feature", "POST", {
         project_path: projectPath,
         feature_id: featureId,
         mcu_designator: mcu || null
-      });
+      }, signal);
     },
     mutateModels: function (payload) {
       return Api.request("/api/models", "POST", payload);
+    },
+    discoverModels: function (payload) {
+      return Api.request("/api/models/discover", "POST", payload);
+    },
+    exportZip: function (payload) {
+      return fetch("/api/export-zip", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload || {})
+      }).then(function (resp) {
+        if (!resp.ok) {
+          return resp.text().then(function (txt) {
+            var data = {};
+            try { data = txt ? JSON.parse(txt) : {}; } catch (e) {}
+            throw new Error(data.error || ("打包下载失败 (HTTP " + resp.status + ")"));
+          });
+        }
+        return resp.blob();
+      });
     },
     openAppDir: function () {
       return Api.request("/api/open-app-dir", "POST", {});
@@ -99,17 +125,28 @@
     mcuEdit: false,
     analyzeData: null,
     generateData: null,
+    llmGenerateData: null,
+    fileViewMode: { pins: "local", bringup: "local", report: "local", trace: "local" },
     locatePart: null,
     locateId: null,
     lastCheck: "--:--:--",
+    projectLoading: false,
+    checkDone: false,
     running: false,
     ranOnce: false,
     syncing: false,
     file: "pins",
     traceMode: "timeline",
     advPanelOpen: false,
-    advRunning: false,
+    advTasks: {},
+    advTickTimerId: null,
     advCache: {},
+    singleMenuOpen: false,
+    packMenuOpen: false,
+    packSelectedMap: {},
+    llmMenuOpen: false,
+    llmSelectedMap: { pins: true, bringup: true, report: true },
+    llmGeneratedKeys: {},
     compilerHintDismissed: false,
     v1Path: "",
     v2Path: "",
@@ -123,6 +160,12 @@
     layData: null,
     layOpen: {},
     llmRunning: false,
+    llmAbortCtrl: null,
+    llmStartAt: 0,
+    llmTimerId: null,
+    llmLastDuration: null,
+    llmStatusText: "",
+    llmStatusKind: "",
     picking: false,
     pickTarget: "main",
     customDiffProjects: [],
@@ -131,7 +174,15 @@
     form: "preset",
     editing: null,
     advOpen: false,
-    formModels: []
+    formModels: [],
+    formSelectedModel: "",
+    discoverModels: [],
+    discoverOpen: false,
+    discoverLoading: false,
+    discoverQuery: "",
+    discoverSource: "",
+    discoverMessage: "",
+    customModelOpen: false
   };
 
   var DEFAULT_VB = [0, 0, 560, 220];
@@ -184,13 +235,16 @@
     }
   }
 
-  function downloadText(name, text) {
-    var blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+  function downloadBlob(name, blob) {
     var url = URL.createObjectURL(blob);
     var a = document.createElement("a");
     a.href = url; a.download = name;
     document.body.appendChild(a); a.click();
     setTimeout(function () { URL.revokeObjectURL(url); if (a.parentNode) a.parentNode.removeChild(a); }, 300);
+  }
+
+  function downloadText(name, text) {
+    downloadBlob(name, new Blob([text], { type: "text/plain;charset=utf-8" }));
     toast("已开始下载 " + name);
   }
 
@@ -681,8 +735,45 @@
     { id: "pins", title: "引脚定义头文件", name: "board_pins.h", key: "board_pins_h", desc: "经原理图网表逐行核对的芯片引脚宏定义" },
     { id: "bringup", title: "上电自检代码", name: "bringup_test.c", key: "bringup_test_c", desc: "焊接完成后验证引脚、I2C 与 SPI 连通性的最小测试程序" },
     { id: "report", title: "工程诊断报告", name: "report.md", key: "report_md", desc: "器件总览、主控引脚映射与立创贴片库分布" },
-    { id: "trace", title: "核验与编译日志", name: "verify_trace.log", key: "verify_trace_raw", desc: "安全门禁、零幻觉核对与本机 C 编译记录" }
+    { id: "trace", title: "核验与编译日志", name: "verify_trace.log", key: "verify_trace_raw", desc: "安全门禁、引脚网表核对与本机 C 编译记录" }
   ];
+
+  var LLM_CORE_TARGETS = [
+    { id: "pins", title: "引脚定义头文件", name: "board_pins.h", key: "board_pins_h", label: "引脚定义头文件 (board_pins.h)" },
+    { id: "bringup", title: "上电自检代码", name: "bringup_test.c", key: "bringup_test_c", label: "上电自检代码 (bringup_test.c)" },
+    { id: "report", title: "工程诊断报告", name: "report.md", key: "report_md", label: "工程诊断报告 (report.md)" }
+  ];
+
+  function isCheckReadyForLlm() {
+    return !!(S.checkDone && !S.running && !S.projectLoading && S.projectPath && S.analyzeData && S.generateData && !isIncompleteProject());
+  }
+
+  function llmBlockReasonText() {
+    if (S.running || S.projectLoading) return "正在执行一键体检，完成后可用";
+    if (isIncompleteProject()) return "当前工程缺少原理图文件，无法调用模型生成";
+    return "请先完成右上角「一键体检」，再调用模型生成";
+  }
+
+  function hasLlmResultForFile(fileId) {
+    if (!S.llmGenerateData || !S.llmGeneratedKeys) return false;
+    if (fileId === "trace") {
+      return LLM_CORE_TARGETS.some(function (t) { return !!S.llmGeneratedKeys[t.id]; });
+    }
+    return !!S.llmGeneratedKeys[fileId];
+  }
+
+  function isFileInLlmMode(fileId) {
+    var modeMap = S.fileViewMode || {};
+    return !!(S.llmGenerateData && hasLlmResultForFile(fileId) && modeMap[fileId] === "llm");
+  }
+
+  function getSelectedLlmTargets() {
+    return LLM_CORE_TARGETS.filter(function (t) {
+      return S.llmSelectedMap[t.id] !== false;
+    }).map(function (t) {
+      return t.id;
+    });
+  }
 
   var ADV_FEATURES = [
     {
@@ -691,6 +782,7 @@
       title: "上电前安全核查",
       name: "power_safety_checklist.md",
       lang: "report",
+      eta: "约 2–4 分钟",
       desc: "通电前电源对地短路测量顺序、上下拉状态与调试口接线核对"
     },
     {
@@ -699,6 +791,7 @@
       title: "外设驱动模板",
       name: "peripheral_drivers_template.c",
       lang: "pins",
+      eta: "约 4–8 分钟",
       desc: "基于识别出的传感器与总线，生成可直接补全业务的初始化驱动模板"
     },
     {
@@ -707,6 +800,7 @@
       title: "BOM 优化与替代建议",
       name: "bom_optimization.md",
       lang: "report",
+      eta: "约 2–4 分钟",
       desc: "排查立创扩展库阻容合并方案与常用器件替代型号"
     }
   ];
@@ -809,20 +903,424 @@
     $("traceView").innerHTML = kpis + '<div class="tl">' + tlHtml + "</div>";
   }
 
+  function getActiveCodeBundle(fileId) {
+    var targetFile = fileId || S.file;
+    if (isFileInLlmMode(targetFile)) {
+      return S.llmGenerateData;
+    }
+    return S.generateData;
+  }
+
+  function getBoardSlugName() {
+    var ana = S.analyzeData && S.analyzeData.analysis;
+    if (ana && ana.project_name) return String(ana.project_name);
+    if (S.projectPath) return S.projectPath.split(/[\\/]/).pop() || "PinBridgeBoard";
+    return "PinBridgeBoard";
+  }
+
+  function getBundleModelName(bundle) {
+    var used = bundle && ((bundle.active_model && bundle.active_model.model) || (bundle.llm && bundle.llm.model));
+    if (used) return String(used);
+    var act = S.modelsState && S.modelsState.active;
+    return (act && act.model) ? String(act.model) : "";
+  }
+
+  function shortModelLabel(name) {
+    var s = String(name || "").trim();
+    return s.length > 18 ? (s.slice(0, 17) + "…") : s;
+  }
+
+  function getActiveViewLabel(fileId) {
+    var targetFile = fileId || S.file;
+    if (isFileInLlmMode(targetFile)) {
+      return getBundleModelName(S.llmGenerateData) || "模型生成";
+    }
+    return "本机提取";
+  }
+
+  function formatSourceComposition(list, prefix) {
+    if (!list || !list.length) return prefix + "：暂无文件";
+    var localCnt = 0;
+    var llmCnt = 0;
+    list.forEach(function (it) {
+      if (it.isLlm) llmCnt++;
+      else localCnt++;
+    });
+    if (llmCnt === 0) return prefix + "：共 " + localCnt + " 项（全部为本机提取数据）";
+    if (localCnt === 0) return prefix + "：共 " + llmCnt + " 项（全部为大模型生成数据）";
+    return prefix + "：共 " + list.length + " 项（" + localCnt + " 本机数据 + " + llmCnt + " 模型数据）";
+  }
+
+  function collectExportableFiles() {
+    var list = [];
+    FILES.forEach(function (f) {
+      var usingLlm = isFileInLlmMode(f.id);
+      var bundle = usingLlm ? S.llmGenerateData : S.generateData;
+      var art = (bundle && bundle.artifacts) || {};
+      var content = art[f.key];
+      if (content) {
+        var mod = usingLlm ? getBundleModelName(bundle) : "";
+        list.push({
+          id: f.id,
+          title: f.title,
+          label: f.title + " (" + f.name + ")",
+          filename: f.name,
+          content: content,
+          isLlm: usingLlm,
+          sourceModel: mod,
+          badgeText: usingLlm ? ("模型" + (mod ? (" · " + shortModelLabel(mod)) : "")) : "本机数据"
+        });
+      }
+    });
+    ADV_FEATURES.forEach(function (a) {
+      var cached = S.advCache[advCacheKey(a.featureId)];
+      if (cached && cached.content) {
+        var amod = String(cached.model || "");
+        list.push({
+          id: a.id,
+          title: a.title,
+          label: a.title,
+          filename: a.name,
+          content: cached.content,
+          isLlm: true,
+          sourceModel: amod,
+          badgeText: "模型" + (amod ? (" · " + shortModelLabel(amod)) : "")
+        });
+      }
+    });
+    return list;
+  }
+
+  function renderSingleMenu(allItems) {
+    var items = allItems || collectExportableFiles();
+    var dlBtn = $("btnExportSingle");
+    var togBtn = $("btnExportSingleToggle");
+    var menuEl = $("exportSingleMenu");
+    var sumEl = $("exportSingleSummary");
+    var listEl = $("exportSingleList");
+    var target = items.find(function (it) { return it.id === S.file; }) || items[0] || null;
+
+    if (dlBtn) {
+      dlBtn.disabled = !items.length;
+      dlBtn.title = target ? ("下载当前文件：" + target.label + "（" + target.badgeText + "）") : "暂无已生成文件";
+    }
+    if (togBtn) {
+      togBtn.disabled = !items.length;
+      togBtn.setAttribute("aria-expanded", S.singleMenuOpen && items.length ? "true" : "false");
+    }
+    if (menuEl) {
+      menuEl.classList.toggle("hidden", !S.singleMenuOpen || !items.length);
+    }
+    if (sumEl) {
+      sumEl.textContent = formatSourceComposition(items, "列表来源");
+    }
+    if (listEl) {
+      listEl.innerHTML = items.map(function (it) {
+        var isCur = it.id === S.file;
+        var srcCls = it.isLlm ? "llm" : "local";
+        return '<button class="single-item' + (isCur ? " is-current" : "") + '" type="button" data-dl-id="' + esc(it.id) + '">' +
+          '<span class="single-item-main">' +
+            '<span class="single-item-title">' + esc(it.title || it.label) + "</span>" +
+            (isCur ? '<span class="single-item-cur">当前</span>' : "") +
+          "</span>" +
+          '<span class="single-item-right">' +
+            '<span class="src-badge ' + srcCls + '">' + esc(it.badgeText) + "</span>" +
+            '<span class="single-item-file">' + esc(it.filename) + "</span>" +
+          "</span>" +
+        "</button>";
+      }).join("");
+    }
+  }
+
+  function getSelectedPackItems(allItems) {
+    var items = allItems || collectExportableFiles();
+    return items.filter(function (it) {
+      return S.packSelectedMap[it.id] !== false;
+    });
+  }
+
+  function computePackZipLabel(selectedItems) {
+    if (!selectedItems || !selectedItems.length) return "本机提取";
+    var llmItems = selectedItems.filter(function (it) { return !!it.isLlm; });
+    if (!llmItems.length) return "本机提取";
+    if (llmItems.length === selectedItems.length) {
+      var seen = {};
+      var mods = [];
+      llmItems.forEach(function (it) {
+        var m = String(it.sourceModel || "").trim();
+        if (m && !seen[m]) { seen[m] = true; mods.push(m); }
+      });
+      return mods.length === 1 ? mods[0] : "模型生成";
+    }
+    return "混合导出_含模型";
+  }
+
+  function renderPackMenu(allItems) {
+    var items = allItems || collectExportableFiles();
+    items.forEach(function (it) {
+      if (S.packSelectedMap[it.id] === undefined) {
+        S.packSelectedMap[it.id] = true;
+      }
+    });
+
+    var selectedItems = getSelectedPackItems(items);
+    var hasAnyLlm = items.some(function (it) { return !!it.isLlm; });
+    var zipBtn = $("btnExportZip");
+    var togBtn = $("btnExportPackToggle");
+    var menuEl = $("exportPackMenu");
+    var sumEl = $("exportPackSummary");
+    var listEl = $("exportPackList");
+    var confirmBtn = $("btnPackConfirmZip");
+    var llmOnlyBtn = $("btnPackSelectLlm");
+
+    if (llmOnlyBtn) {
+      llmOnlyBtn.classList.toggle("hidden", !hasAnyLlm);
+    }
+    if (zipBtn) {
+      zipBtn.disabled = !items.length;
+      if (!items.length) {
+        zipBtn.textContent = "打包下载（共0个）";
+      } else if (selectedItems.length === items.length) {
+        zipBtn.textContent = "打包下载（共" + items.length + "个）";
+      } else {
+        zipBtn.textContent = "打包下载（已选 " + selectedItems.length + "/" + items.length + " 个）";
+      }
+    }
+    if (togBtn) {
+      togBtn.disabled = !items.length;
+      togBtn.setAttribute("aria-expanded", S.packMenuOpen ? "true" : "false");
+    }
+    if (menuEl) {
+      menuEl.classList.toggle("hidden", !S.packMenuOpen || !items.length);
+    }
+    if (sumEl) {
+      sumEl.textContent = formatSourceComposition(selectedItems, "当前已选");
+    }
+    if (listEl) {
+      listEl.innerHTML = items.map(function (it) {
+        var checked = S.packSelectedMap[it.id] !== false;
+        var srcCls = it.isLlm ? "llm" : "local";
+        return '<label class="pack-item">' +
+          '<input type="checkbox" data-pack-id="' + esc(it.id) + '"' + (checked ? " checked" : "") + ">" +
+          '<span class="pack-name">' + esc(it.label) + "</span>" +
+          '<span class="src-badge ' + srcCls + '">' + esc(it.badgeText) + "</span>" +
+        "</label>";
+      }).join("");
+    }
+    if (confirmBtn) {
+      confirmBtn.disabled = !selectedItems.length;
+      if (!selectedItems.length) {
+        confirmBtn.textContent = "请至少勾选 1 个文件";
+      } else {
+        var selLocal = selectedItems.filter(function (it) { return !it.isLlm; }).length;
+        var selLlm = selectedItems.length - selLocal;
+        var partsTxt = [];
+        if (selLocal > 0) partsTxt.push(selLocal + " 本机");
+        if (selLlm > 0) partsTxt.push(selLlm + " 模型");
+        confirmBtn.textContent = "确认打包（" + partsTxt.join(" + ") + "）";
+      }
+    }
+  }
+
+  function renderLlmGenMenu() {
+    var ready = isCheckReadyForLlm();
+    var act = S.modelsState && S.modelsState.active;
+    var hasModel = !!(act && act.id && act.model);
+    var selectedTargets = getSelectedLlmTargets();
+    var totalTargets = LLM_CORE_TARGETS.length;
+    var llmBtn = $("btnLlmGen");
+    var togBtn = $("btnLlmGenToggle");
+    var cancelLlmBtn = $("btnLlmCancel");
+    var menuEl = $("llmGenMenu");
+    var listEl = $("llmGenList");
+    var confirmBtn = $("btnLlmConfirmGen");
+    var cannotRun = S.llmRunning || !ready;
+
+    if (cancelLlmBtn) {
+      cancelLlmBtn.classList.toggle("hidden", !S.llmRunning);
+    }
+
+    if (llmBtn) {
+      llmBtn.disabled = cannotRun;
+      if (S.llmRunning) {
+        var elapsed = S.llmStartAt ? ((performance.now() - S.llmStartAt) / 1000).toFixed(1) : "0.0";
+        llmBtn.innerHTML = '<svg class="spin" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" stroke-dasharray="26 12"/></svg>' +
+          '<span id="llmGenTimerText">模型生成中… 已耗时 ' + elapsed + "s</span>";
+      } else {
+        var countTag = (selectedTargets.length > 0 && selectedTargets.length < totalTargets)
+          ? (" · " + selectedTargets.length + "项")
+          : "";
+        llmBtn.textContent = hasModel
+          ? ("调用模型生成 (" + act.model + countTag + ")")
+          : ("调用模型生成" + countTag);
+      }
+      if (!ready) {
+        llmBtn.title = llmBlockReasonText();
+      } else if (!hasModel) {
+        llmBtn.title = "尚未配置大模型密钥 · 点击前往「模型设置」";
+      } else {
+        llmBtn.title = "调用当前生效模型 " + act.model + " 生成已选基础文件并通过引脚网表核对";
+      }
+    }
+
+    if (togBtn) {
+      togBtn.disabled = cannotRun;
+      togBtn.setAttribute("aria-expanded", S.llmMenuOpen && !cannotRun ? "true" : "false");
+      togBtn.title = ready ? "自定义勾选要由模型生成的基础文件" : llmBlockReasonText();
+    }
+    if (menuEl) {
+      menuEl.classList.toggle("hidden", !S.llmMenuOpen || cannotRun);
+    }
+    if (listEl) {
+      listEl.innerHTML = LLM_CORE_TARGETS.map(function (t) {
+        var checked = S.llmSelectedMap[t.id] !== false;
+        return '<label class="pack-item">' +
+          '<input type="checkbox" data-llm-target="' + esc(t.id) + '"' + (checked ? " checked" : "") + ">" +
+          '<span class="pack-name">' + esc(t.label) + "</span>" +
+        "</label>";
+      }).join("");
+    }
+    if (confirmBtn) {
+      confirmBtn.disabled = !selectedTargets.length || cannotRun;
+      confirmBtn.textContent = selectedTargets.length
+        ? ("开始模型生成（" + selectedTargets.length + " 项）")
+        : "请至少勾选 1 个文件";
+    }
+  }
+
+  function renderExportToolbar() {
+    renderLlmGenMenu();
+
+    var items = collectExportableFiles();
+    renderSingleMenu(items);
+    renderPackMenu(items);
+
+    var statusBar = $("llmStatusBar");
+    var generatedCount = LLM_CORE_TARGETS.filter(function (t) { return !!S.llmGeneratedKeys[t.id]; }).length;
+    if (statusBar) {
+      if (S.llmStatusText) {
+        statusBar.className = "llm-status-bar" + (S.llmStatusKind ? (" " + S.llmStatusKind) : "");
+        statusBar.textContent = S.llmStatusText;
+      } else if (S.llmGenerateData && generatedCount > 0) {
+        statusBar.className = "llm-status-bar";
+        if (isFileInLlmMode(S.file)) {
+          statusBar.textContent = "当前正在查看大模型生成结果（" + getActiveViewLabel(S.file) + "）"
+            + (S.llmLastDuration ? ("，最近生成耗时 " + S.llmLastDuration + "s") : "");
+        } else if (hasLlmResultForFile(S.file)) {
+          statusBar.textContent = "当前文件已生成模型版，正在查看本机数据 · 可点左侧「本机 ⇄」或右侧「查看模型结果」切换";
+        } else {
+          statusBar.textContent = "当前文件未由大模型生成，正在展示按网表提取的本机数据（已有 " + generatedCount + " 项大模型结果可切换）";
+        }
+      } else {
+        statusBar.className = "llm-status-bar hidden";
+        statusBar.textContent = "";
+      }
+    }
+  }
+
+  function updateLlmButtonTimerOnly() {
+    var timerSpan = $("llmGenTimerText");
+    if (!timerSpan || !S.llmRunning || !S.llmStartAt) return;
+    var elapsed = ((performance.now() - S.llmStartAt) / 1000).toFixed(1);
+    timerSpan.textContent = "模型生成中… 已耗时 " + elapsed + "s";
+  }
+
+  function startLlmTimer() {
+    stopLlmTimer();
+    S.llmStartAt = performance.now();
+    S.llmTimerId = setInterval(updateLlmButtonTimerOnly, 100);
+  }
+
+  function stopLlmTimer() {
+    if (S.llmTimerId) {
+      clearInterval(S.llmTimerId);
+      S.llmTimerId = null;
+    }
+  }
+
+  function getAdvTask(reqKey) {
+    return (S.advTasks && S.advTasks[reqKey]) || null;
+  }
+
+  function hasAnyRunningAdvTask() {
+    return Object.keys(S.advTasks || {}).some(function (k) {
+      return !!(S.advTasks[k] && S.advTasks[k].running);
+    });
+  }
+
+  function updateAdvTimersOnly() {
+    if (!hasAnyRunningAdvTask()) {
+      stopAdvTimer();
+      return;
+    }
+    var activeAdv = ADV_FEATURES.find(function (a) { return a.id === S.file; });
+    if (activeAdv) {
+      var curTask = getAdvTask(advCacheKey(activeAdv.featureId));
+      if (curTask && curTask.running && curTask.startAt) {
+        var curElapsed = ((performance.now() - curTask.startAt) / 1000).toFixed(1);
+        var text = "模型生成中… 已耗时 " + curElapsed + "s";
+        var t1 = $("advGenTimerText");
+        if (t1) t1.textContent = text;
+        var t2 = $("advGuideTimerText");
+        if (t2) t2.textContent = text;
+      }
+    }
+    ADV_FEATURES.forEach(function (a) {
+      var tk = getAdvTask(advCacheKey(a.featureId));
+      var badge = document.querySelector('[data-adv-badge="' + a.featureId + '"]');
+      if (badge && tk && tk.running && tk.startAt) {
+        var el = ((performance.now() - tk.startAt) / 1000).toFixed(1);
+        badge.textContent = "生成中 " + el + "s";
+      }
+    });
+  }
+
+  function ensureAdvTimer() {
+    if (!S.advTickTimerId && hasAnyRunningAdvTask()) {
+      S.advTickTimerId = setInterval(updateAdvTimersOnly, 100);
+    }
+  }
+
+  function stopAdvTimer() {
+    if (S.advTickTimerId) {
+      clearInterval(S.advTickTimerId);
+      S.advTickTimerId = null;
+    }
+  }
+
   function renderCodePage() {
     renderCompilerHint();
+    renderExportToolbar();
     var coreHtml = FILES.map(function (f) {
-      return '<button class="file' + (S.file === f.id ? " active" : "") + '" data-file="' + f.id + '" type="button">' +
-        '<div class="file-head-row"><span class="f-title">' + esc(f.title) + '</span><span class="f-name">' + esc(f.name) + '</span></div>' +
-        '<div class="d">' + esc(f.desc) + "</div></button>";
+      var hasModelVer = hasLlmResultForFile(f.id);
+      var inLlm = isFileInLlmMode(f.id);
+      var toggleHtml = hasModelVer
+        ? ('<button class="file-src-toggle' + (inLlm ? " is-llm" : "") + '" type="button" data-toggle-file-src="' + esc(f.id) + '" title="' + (inLlm ? "当前：模型生成版 · 点击切回本机数据" : "当前：本机数据 · 点击切换为模型生成版") + '">' + (inLlm ? "模型 ⇄" : "本机 ⇄") + "</button>")
+        : ('<button class="file-src-toggle is-disabled" type="button" data-toggle-file-src="' + esc(f.id) + '" aria-disabled="true" title="使用模型生成后可切换（模型）版">本机 ⇄<span class="file-src-tip" role="tooltip">使用模型生成后可切换（模型）版</span></button>');
+      return '<div class="file' + (S.file === f.id ? " active" : "") + '" data-file="' + f.id + '" role="button" tabindex="0">' +
+        '<div class="file-head-row"><span class="f-title">' + esc(f.title) + "</span>" + toggleHtml + '<span class="f-name">' + esc(f.name) + '</span></div>' +
+        '<div class="d">' + esc(f.desc) + "</div></div>";
     }).join("");
 
     var advActive = ADV_FEATURES.some(function (a) { return a.id === S.file; });
     var advItemsHtml = S.advPanelOpen
       ? '<div class="adv-list" id="advFeatureList">' + ADV_FEATURES.map(function (a) {
-          return '<button class="file adv-item' + (S.file === a.id ? " active" : "") + '" data-file="' + esc(a.id) + '" type="button">' +
-            '<div class="file-head-row"><span class="f-title">' + esc(a.title) + '</span></div>' +
-            '<div class="d">' + esc(a.desc) + "</div></button>";
+          var key = advCacheKey(a.featureId);
+          var tk = getAdvTask(key);
+          var cachedItem = S.advCache[key];
+          var badgeHtml = "";
+          if (tk && tk.running) {
+            var el = tk.startAt ? ((performance.now() - tk.startAt) / 1000).toFixed(1) : "0.0";
+            badgeHtml = '<span class="adv-badge running" data-adv-badge="' + esc(a.featureId) + '">生成中 ' + el + "s</span>";
+          } else if (cachedItem && cachedItem.content) {
+            badgeHtml = '<span class="adv-badge done" data-adv-badge="' + esc(a.featureId) + '">已生成</span>';
+          } else if (tk && tk.error) {
+            badgeHtml = '<span class="adv-badge bad" data-adv-badge="' + esc(a.featureId) + '">失败</span>';
+          }
+          var etaHtml = a.eta ? ('<div><span class="adv-eta">预计耗时：' + esc(a.eta) + "</span></div>") : "";
+          return '<div class="file adv-item' + (S.file === a.id ? " active" : "") + '" data-file="' + esc(a.id) + '" role="button" tabindex="0">' +
+            '<div class="file-head-row"><span class="f-title">' + esc(a.title) + "</span>" + badgeHtml + "</div>" +
+            '<div class="d">' + esc(a.desc) + "</div>" + etaHtml + "</div>";
         }).join("") + "</div>"
       : "";
 
@@ -838,22 +1336,39 @@
     var advItem = ADV_FEATURES.find(function (a) { return a.id === S.file; });
     var act = S.modelsState && S.modelsState.active;
     var hasModel = !!(act && act.id && act.model);
+    var toggleViewBtn = $("btnToggleCodeView");
+    var llmDisclaimer = $("llmDisclaimerBar");
+    var checkReady = isCheckReadyForLlm();
+
+    var advCancelBtn = $("btnAdvCancel");
 
     if (advItem) {
       $("advBanner").classList.remove("hidden");
+      if (llmDisclaimer) llmDisclaimer.classList.add("hidden");
+      if (toggleViewBtn) toggleViewBtn.classList.add("hidden");
       $("traceSeg").classList.add("hidden");
       $("traceView").classList.add("hidden");
-      $("btnLlmGen").classList.add("hidden");
-      $("fName").innerHTML = '<span class="n-title">' + esc(advItem.title) + '</span><span class="n-file">' + esc(advItem.name) + "</span>";
+
+      var curReqKey = advCacheKey(advItem.featureId);
+      var curTask = getAdvTask(curReqKey);
+      var isThisRunning = !!(curTask && curTask.running);
+      var cached = S.advCache[curReqKey];
+      var advSrcBadge = (cached && cached.content)
+        ? ('<span class="src-badge llm">模型生成 · ' + esc(cached.model || (act && act.model) || "LLM") + "</span>")
+        : '<span class="src-badge llm">需模型生成</span>';
+      $("fName").innerHTML = '<span class="n-title">' + esc(advItem.title) + '</span><span class="n-file">' + esc(advItem.name) + "</span>" + advSrcBadge;
       $("fName").dataset.filename = advItem.name;
       $("fDesc").textContent = advItem.desc;
 
-      var cached = S.advCache[advCacheKey(advItem.featureId)];
       var advBtn = $("btnAdvGen");
       advBtn.classList.toggle("hidden", !hasModel);
-      advBtn.disabled = S.advRunning || isIncompleteProject() || !S.projectPath;
-      if (S.advRunning) {
-        advBtn.innerHTML = '<svg class="spin" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" stroke-dasharray="26 12"/></svg><span>生成中…</span>';
+      if (advCancelBtn) advCancelBtn.classList.toggle("hidden", !isThisRunning);
+      advBtn.disabled = isThisRunning || !checkReady;
+      advBtn.title = checkReady ? ("独立调用当前模型生成「" + advItem.title + "」（支持多任务并行）") : llmBlockReasonText();
+      if (isThisRunning) {
+        var advElapsed = curTask.startAt ? ((performance.now() - curTask.startAt) / 1000).toFixed(1) : "0.0";
+        advBtn.innerHTML = '<svg class="spin" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" stroke-dasharray="26 12"/></svg>' +
+          '<span id="advGenTimerText">模型生成中… 已耗时 ' + advElapsed + "s</span>";
       } else {
         advBtn.textContent = cached ? ("重新生成 (" + act.model + ")") : ("立即生成 (" + (act ? act.model : "") + ")");
       }
@@ -885,13 +1400,25 @@
         $("codeBox").classList.add("hidden");
         $("codeBox").dataset.raw = "";
         $("advGuideView").classList.remove("hidden");
+        var guideElapsed = (curTask && curTask.startAt) ? ((performance.now() - curTask.startAt) / 1000).toFixed(1) : "0.0";
+        var guideBtnHtml = isThisRunning
+          ? '<svg class="spin" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" stroke-dasharray="26 12"/></svg><span id="advGuideTimerText">模型生成中… 已耗时 ' + guideElapsed + "s</span>"
+          : (checkReady ? "开始生成" : "请先完成一键体检");
+        var cancelGuideHtml = isThisRunning
+          ? '<button class="btn ghost sm btn-cancel-gen" type="button" data-cancel-adv="' + esc(advItem.featureId) + '">取消生成</button>'
+          : "";
+        var errHtml = (curTask && !isThisRunning && curTask.error)
+          ? ('<div class="adv-err-bar">上次生成失败' + (curTask.lastElapsed ? ("（耗时 " + esc(curTask.lastElapsed) + "s）") : "") + "：" + esc(curTask.error) + "</div>")
+          : "";
         $("advGuideView").innerHTML =
           '<div class="adv-guide-box">' +
             "<h3>" + esc(advItem.title) + "</h3>" +
-            '<p class="adv-g-desc">' + esc(advItem.desc) + "。将基于当前工程真实解析的网表、引脚与 BOM 摘要生成，绝不脱离网表编造。</p>" +
-            '<div class="adv-g-warn">当前模型：' + esc(act.model) + " · 结果仅供参考，通电与打样前请人工复核</div>" +
+            '<p class="adv-g-desc">' + esc(advItem.desc) + "。将基于当前工程真实解析的网表、引脚与 BOM 摘要独立生成（支持同时并行触发多项）。</p>" +
+            '<div class="adv-g-warn">当前模型：' + esc(act.model) + (advItem.eta ? (" · 预计耗时：" + esc(advItem.eta)) : "") + "（视板卡规模与模型速度，思考模型可能更长；持续输出期间不会中断，可随时点取消）· 结果仅供参考</div>" +
+            errHtml +
             '<div class="adv-g-acts">' +
-              '<button class="btn sm" type="button" data-run-adv="' + esc(advItem.featureId) + '"' + (S.advRunning || isIncompleteProject() || !S.projectPath ? " disabled" : "") + ">" + (S.advRunning ? "生成中…" : "开始生成") + "</button>" +
+              '<button class="btn sm" type="button" data-run-adv="' + esc(advItem.featureId) + '"' + (isThisRunning || !checkReady ? " disabled" : "") + ">" + guideBtnHtml + "</button>" +
+              cancelGuideHtml +
             "</div>" +
           "</div>";
       }
@@ -901,28 +1428,27 @@
     $("advBanner").classList.add("hidden");
     $("advGuideView").classList.add("hidden");
     $("btnAdvGen").classList.add("hidden");
-    $("btnLlmGen").classList.remove("hidden");
+    if (advCancelBtn) advCancelBtn.classList.add("hidden");
 
-    var llmBtn = $("btnLlmGen");
-    if (llmBtn) {
-      var cannotRun = S.llmRunning || isIncompleteProject() || !S.projectPath;
-      llmBtn.disabled = cannotRun;
-      if (S.llmRunning) {
-        llmBtn.innerHTML = '<svg class="spin" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" stroke-dasharray="26 12"/></svg><span>AI 生成中…</span>';
-      } else {
-        llmBtn.textContent = (act && act.model) ? ("AI 增强生成 (" + act.model + ")") : "AI 增强生成";
-      }
-      llmBtn.title = (act && act.model)
-        ? ("调用已配置模型 " + act.model + " 增强重写并通过零幻觉逐行校验")
-        : "尚未配置大模型密钥 · 点击前往「模型设置」";
+    var fileHasLlm = hasLlmResultForFile(S.file);
+    var showingLlm = isFileInLlmMode(S.file);
+    if (toggleViewBtn) {
+      toggleViewBtn.classList.toggle("hidden", !fileHasLlm);
+      toggleViewBtn.classList.toggle("view-switch-active", showingLlm);
+      toggleViewBtn.textContent = showingLlm ? "切回本机数据" : "查看模型结果";
+    }
+    if (llmDisclaimer) {
+      llmDisclaimer.classList.toggle("hidden", !showingLlm);
     }
 
     var cur = FILES.find(function (f) { return f.id === S.file; }) || FILES[0];
-    $("fName").innerHTML = '<span class="n-title">' + esc(cur.title) + '</span><span class="n-file">' + esc(cur.name) + "</span>";
+    var gen = getActiveCodeBundle(S.file);
+    var curBadge = showingLlm
+      ? ('<span class="src-badge llm">模型生成 · ' + esc(getBundleModelName(gen) || "LLM") + "</span>")
+      : '<span class="src-badge local">本机数据</span>';
+    $("fName").innerHTML = '<span class="n-title">' + esc(cur.title) + '</span><span class="n-file">' + esc(cur.name) + "</span>" + curBadge;
     $("fName").dataset.filename = cur.name;
     $("fDesc").textContent = cur.desc;
-
-    var gen = S.generateData;
     var art = (gen && gen.artifacts) || {};
     var raw = art[cur.key] || "";
     var isTrace = S.file === "trace" && !!(art.verify_trace && art.verify_trace.length);
@@ -1194,6 +1720,18 @@
   /* =========================================================
    * 10. 页面渲染：5. 模型设置（真实配置 + sk-sp- 错配拦截）
    * ========================================================= */
+  function dedupeModels(list) {
+    var seen = {};
+    var out = [];
+    (list || []).forEach(function (item) {
+      var v = String(item === undefined || item === null ? "" : item).trim();
+      if (!v || seen[v]) return;
+      seen[v] = true;
+      out.push(v);
+    });
+    return out;
+  }
+
   function presetMeta(pid) {
     return (S.modelsState.presets || []).find(function (p) { return p.id === pid; }) || (S.modelsState.presets || [])[0];
   }
@@ -1210,9 +1748,14 @@
       $("cfgList").innerHTML = cfg.map(function (m) {
         var isAct = actId === m.id;
         var isEd = S.editing === m.id;
-        var mList = m.models || [];
-        var curModel = (isAct && st.active && st.active.model) ? st.active.model : (mList[0] || "");
-        var modelPickHtml = mList.length > 1
+        var mList = dedupeModels(m.models || []);
+        var curModel = (isAct && st.active && st.active.model)
+          ? st.active.model
+          : (m.default_model || mList[0] || "");
+        if (curModel && mList.indexOf(curModel) === -1) {
+          mList = dedupeModels([curModel].concat(mList));
+        }
+        var modelPickHtml = mList.length
           ? '<select class="select model-pick" data-model-pick="' + esc(m.id) + '" title="切换当前选用的模型 ID">' +
             mList.map(function (mn) {
               return '<option value="' + esc(mn) + '"' + (mn === curModel ? " selected" : "") + ">" + esc(mn) + "</option>";
@@ -1289,16 +1832,115 @@
     }).catch(function () {});
   }
 
-  function renderModelCatalog() {
-    var box = $("modelList");
-    if (!S.formModels.length) {
-      box.innerHTML = '<div class="dashed">目录为空时将使用预设默认模型 ID，也可点击下方手动添加。</div>';
+  function renderDiscoverPanel() {
+    var panel = $("discoverPanel");
+    if (!panel) return;
+    panel.classList.toggle("hidden", !S.discoverOpen);
+
+    var rawQuery = String(S.discoverQuery || "");
+    var clearBtn = $("btnClearDiscoverSearch");
+    if (clearBtn) clearBtn.classList.toggle("hidden", !rawQuery);
+
+    if (!S.discoverOpen) return;
+
+    var pickedSet = {};
+    S.formModels = dedupeModels(S.formModels);
+    S.formModels.forEach(function (id) { pickedSet[id] = true; });
+
+    var allCandidates = dedupeModels(S.discoverModels.concat(S.formModels));
+    var kw = rawQuery.trim().toLowerCase();
+    var terms = kw ? kw.split(/\s+/).filter(Boolean) : [];
+    var filtered = terms.length
+      ? allCandidates.filter(function (id) {
+          var low = id.toLowerCase();
+          return terms.every(function (t) { return low.indexOf(t) !== -1; });
+        })
+      : allCandidates.slice();
+
+    filtered.sort(function (a, b) {
+      var pa = pickedSet[a] ? 0 : 1;
+      var pb = pickedSet[b] ? 0 : 1;
+      if (pa !== pb) return pa - pb;
+      if (kw) {
+        var la = a.toLowerCase();
+        var lb = b.toLowerCase();
+        var preA = la.indexOf(kw) === 0 ? 0 : 1;
+        var preB = lb.indexOf(kw) === 0 ? 0 : 1;
+        if (preA !== preB) return preA - preB;
+      }
+      return a.toLowerCase().localeCompare(b.toLowerCase());
+    });
+
+    $("discoverMeta").textContent = terms.length
+      ? ("匹配 " + filtered.length + " / 共 " + allCandidates.length + " 个")
+      : ("共 " + allCandidates.length + " 个");
+
+    if (!filtered.length) {
+      $("discoverList").innerHTML = '<div class="discover-empty">' +
+        (allCandidates.length ? "没有匹配关键词的模型，请换个关键词或使用下方手动添加模型 ID。" : "暂无可选模型，请点击检测或使用下方手动添加模型 ID。") +
+        "</div>";
       return;
     }
-    box.innerHTML = S.formModels.map(function (m, i) {
-      return '<div class="model-row"><input class="input" data-minput="' + i + '" value="' + esc(m) + '" spellcheck="false">' +
-        '<button class="btn danger sm" data-mdel="' + i + '" type="button">删除</button></div>';
+
+    $("discoverList").innerHTML = filtered.map(function (id) {
+      var picked = !!pickedSet[id];
+      var isCurrent = picked && S.formSelectedModel === id;
+      return '<div class="discover-row' + (picked ? " picked" : "") + '">' +
+        '<div class="discover-info">' +
+          '<span class="discover-id">' + esc(id) + "</span>" +
+          (isCurrent ? '<span class="discover-tags"><span class="chip ok">当前使用</span></span>' : "") +
+        "</div>" +
+        '<button class="btn ' + (picked ? "quiet" : "ghost") + ' sm" data-pick-toggle="' + esc(id) + '" type="button">' +
+          (picked ? "取消选用" : "选用") +
+        "</button></div>";
     }).join("");
+  }
+
+  function renderModelPicker() {
+    S.formModels = dedupeModels(S.formModels);
+    if (S.formSelectedModel && S.formModels.indexOf(S.formSelectedModel) === -1) {
+      S.formSelectedModel = S.formModels[0] || "";
+    } else if (!S.formSelectedModel && S.formModels.length) {
+      S.formSelectedModel = S.formModels[0];
+    }
+
+    var sel = $("formActiveModel");
+    if (S.formModels.length) {
+      sel.disabled = false;
+      sel.innerHTML = S.formModels.map(function (mn) {
+        return '<option value="' + esc(mn) + '"' + (mn === S.formSelectedModel ? " selected" : "") + ">" + esc(mn) + "</option>";
+      }).join("");
+      sel.value = S.formSelectedModel;
+    } else {
+      sel.disabled = true;
+      sel.innerHTML = '<option value="">暂未选用模型（请先检测或手动添加）</option>';
+    }
+    $("selectedModelCount").textContent = S.formModels.length ? ("已选用 " + S.formModels.length + " 个") : "未选用";
+
+    var btnDisc = $("btnDiscoverModels");
+    btnDisc.disabled = !!S.discoverLoading;
+    btnDisc.innerHTML = S.discoverLoading
+      ? '<svg class="spin" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" stroke-dasharray="26 12"/></svg><span>检测中…</span>'
+      : "检测可用模型";
+
+    var hasList = S.discoverModels.length > 0 || S.formModels.length > 0;
+    var btnTog = $("btnToggleDiscoverPanel");
+    btnTog.classList.toggle("hidden", !hasList);
+    btnTog.textContent = S.discoverOpen ? "收起模型列表" : "展开模型列表";
+
+    var stEl = $("discoverStatus");
+    if (S.discoverMessage) {
+      stEl.className = "help" + (S.discoverSource === "remote" ? " ok" : (S.discoverSource === "fallback" ? " warn" : (S.discoverSource === "blocked" ? " err" : "")));
+      stEl.textContent = S.discoverMessage;
+    } else {
+      stEl.className = "help";
+      stEl.textContent = "可直接切换已选用模型；点击「检测可用模型」可在线拉取并勾选更多模型加入此下拉栏。";
+    }
+
+    $("customModelBox").classList.toggle("hidden", !S.customModelOpen);
+    $("btnToggleCustomModel").textContent = S.customModelOpen ? "- 收起自定义模型输入框" : "+ 手动添加自定义模型 ID";
+
+    renderDiscoverPanel();
   }
 
   function syncAdv() {
@@ -1330,10 +1972,20 @@
     $("advBase").value = "";
     $("advBase").placeholder = p ? p.base_url : "";
     $("advRetry").value = "default";
-    S.formModels = [];
+    S.formModels = (p && p.default_model) ? [p.default_model] : [];
+    S.formSelectedModel = S.formModels[0] || "";
+    S.discoverModels = [];
+    S.discoverOpen = false;
+    S.discoverLoading = false;
+    S.discoverQuery = "";
+    S.discoverSource = "";
+    S.discoverMessage = "";
+    S.customModelOpen = false;
+    if ($("discoverSearch")) $("discoverSearch").value = "";
+    if ($("customModelInput")) $("customModelInput").value = "";
     S.advOpen = false;
     setFormMode("preset");
-    renderModelCatalog();
+    renderModelPicker();
   }
 
   /* =========================================================
@@ -1342,6 +1994,35 @@
   function loadProject(path, mcu) {
     if (!path) return Promise.resolve();
     S.projectPath = path;
+    S.projectLoading = true;
+    S.checkDone = false;
+    if (S.llmAbortCtrl) {
+      try { S.llmAbortCtrl.abort(); } catch (e) {}
+      S.llmAbortCtrl = null;
+    }
+    Object.keys(S.advTasks || {}).forEach(function (k) {
+      var tk = S.advTasks[k];
+      if (tk && tk.abortCtrl) {
+        try { tk.abortCtrl.abort(); } catch (e) {}
+      }
+    });
+    stopLlmTimer();
+    stopAdvTimer();
+    S.llmRunning = false;
+    S.advTasks = {};
+    S.analyzeData = null;
+    S.generateData = null;
+    S.llmGenerateData = null;
+    S.llmGeneratedKeys = {};
+    S.fileViewMode = { pins: "local", bringup: "local", report: "local", trace: "local" };
+    S.llmLastDuration = null;
+    S.llmStatusText = "";
+    S.llmStatusKind = "";
+    S.llmMenuOpen = false;
+    S.singleMenuOpen = false;
+    S.packMenuOpen = false;
+    S.packSelectedMap = {};
+    renderCodePage();
     return Api.analyze(path, mcu, false, null).then(function (anaRes) {
       S.analyzeData = anaRes;
       S.recentProjects = anaRes.recent_projects || S.recentProjects;
@@ -1358,6 +2039,8 @@
       var incomplete = isIncompleteProject();
       if (incomplete) {
         S.generateData = null;
+        S.projectLoading = false;
+        S.checkDone = false;
         renderTop(); renderCheckPage(); renderCodePage();
         if (S.page === "layout" && S.layOn) refreshLayoutCheck();
         return null;
@@ -1365,10 +2048,15 @@
       return Api.generate(path, mcu, false, false).then(function (genRes) {
         S.generateData = genRes;
         S.ranOnce = true;
+        S.projectLoading = false;
+        S.checkDone = true;
         renderTop(); renderCheckPage(); renderCodePage();
         if (S.page === "layout" && S.layOn) refreshLayoutCheck();
       });
     }).catch(function (err) {
+      S.projectLoading = false;
+      S.checkDone = false;
+      renderTop(); renderCodePage();
       toast(err.message || "读取工程失败", "bad");
     });
   }
@@ -1377,6 +2065,8 @@
   function runCheckAnimated() {
     if (S.running || !S.projectPath || isIncompleteProject()) return;
     S.running = true;
+    S.checkDone = false;
+    renderCodePage();
     var btn = $("btnRun"), bar = $("runBar");
     var segs = bar.querySelectorAll("i");
     btn.disabled = true;
@@ -1408,6 +2098,7 @@
         Array.prototype.forEach.call(segs, function (s) { s.classList.add("done"); });
         setTimeout(function () {
           S.running = false;
+          S.checkDone = !isIncompleteProject();
           bar.classList.remove("on");
           renderTop(); renderCheckPage(); renderCodePage();
           var ana = S.analyzeData.analysis;
@@ -1416,8 +2107,10 @@
       }, 650);
     }).catch(function (err) {
       S.running = false;
+      S.checkDone = false;
       bar.classList.remove("on");
       renderTop();
+      renderCodePage();
       toast(err.message || "体检执行失败", "bad");
     });
   }
@@ -1717,28 +2410,108 @@
       syncToEda({ components: [S.locatePart] }, S.projectPath, { button: $("btnSync") });
     });
 
+    function cancelAdvancedFeature(featureId) {
+      var reqKey = advCacheKey(featureId);
+      var tk = getAdvTask(reqKey);
+      if (!tk || !tk.running) return;
+      if (tk.abortCtrl) {
+        try { tk.abortCtrl.abort(); } catch (e) {}
+      }
+      tk.running = false;
+      tk.abortCtrl = null;
+      tk.error = "";
+      if (!hasAnyRunningAdvTask()) stopAdvTimer();
+      renderCodePage();
+      toast("已取消「" + tk.title + "」生成");
+    }
+
     // 代码与报告
     function triggerAdvancedFeature(featureId) {
-      if (S.advRunning || !S.projectPath || isIncompleteProject()) return;
+      if (!isCheckReadyForLlm()) {
+        toast(llmBlockReasonText(), "warn");
+        return;
+      }
       var act = S.modelsState && S.modelsState.active;
       if (!act || !act.id) {
         toast("尚未配置大模型密钥，请前往「模型设置」或直接向 Agent 索要", "warn");
         return;
       }
-      S.advRunning = true;
+      var reqProjectPath = S.projectPath;
+      var reqMcu = S.mcuOverride || null;
+      var reqKey = advCacheKey(featureId);
+      var existingTask = getAdvTask(reqKey);
+      if (existingTask && existingTask.running) {
+        toast("「" + existingTask.title + "」正在生成中，无需重复触发", "warn");
+        return;
+      }
+      var featMeta = ADV_FEATURES.find(function (a) { return a.featureId === featureId; });
+      var featTitle = featMeta ? featMeta.title : "高级功能";
+      var startAt = performance.now();
+      var abortCtrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+      S.advTasks[reqKey] = {
+        running: true,
+        startAt: startAt,
+        featureId: featureId,
+        title: featTitle,
+        model: act.model || act.name || "",
+        error: "",
+        lastElapsed: "",
+        abortCtrl: abortCtrl
+      };
+      ensureAdvTimer();
       renderCodePage();
-      toast("正在基于当前工程网表生成，请稍候…");
-      Api.advancedFeature(S.projectPath, featureId, S.mcuOverride).then(function (res) {
+      toast("正在独立调用 " + (act.model || act.name) + " 生成「" + featTitle + "」…");
+      Api.advancedFeature(reqProjectPath, featureId, reqMcu, abortCtrl ? abortCtrl.signal : undefined).then(function (res) {
+        var isSameProject = reqProjectPath === S.projectPath && (reqMcu || "") === (S.mcuOverride || "");
+        var elapsed = ((performance.now() - startAt) / 1000).toFixed(1);
+        var taskObj = S.advTasks[reqKey];
+        if (taskObj) {
+          taskObj.running = false;
+          taskObj.abortCtrl = null;
+          taskObj.lastElapsed = elapsed;
+        }
+        if (!isSameProject) return;
         if (res.model_required) {
-          renderCodePage();
           return;
         }
-        S.advCache[advCacheKey(featureId)] = res;
-        toast("生成完成（结果仅供参考，请人工复核）");
+        var content = String(res && res.content || "").trim();
+        if (!content) {
+          if (taskObj) taskObj.error = "模型返回内容为空，请重试或切换模型";
+          S.llmStatusKind = "bad";
+          S.llmStatusText = featTitle + " 未返回有效内容（耗时 " + elapsed + "s），请重试或切换模型";
+          toast(featTitle + "：模型返回内容为空，请重试或切换其他模型", "bad");
+          return;
+        }
+        if (taskObj) taskObj.error = "";
+        res.elapsed_sec = elapsed;
+        S.advCache[reqKey] = res;
+        S.advPanelOpen = true;
+        S.llmStatusKind = "ok";
+        S.llmStatusText = featTitle + " 已生成，耗时 " + elapsed + "s（结果仅供参考，请人工复核）";
+        toast(featTitle + " 生成完成，耗时 " + elapsed + "s");
       }).catch(function (err) {
-        toast(err.message || "高级功能生成失败", "bad");
+        var isSameProject = reqProjectPath === S.projectPath && (reqMcu || "") === (S.mcuOverride || "");
+        var elapsed = ((performance.now() - startAt) / 1000).toFixed(1);
+        var taskObj = S.advTasks[reqKey];
+        if (taskObj) {
+          taskObj.running = false;
+          taskObj.abortCtrl = null;
+          taskObj.lastElapsed = elapsed;
+        }
+        if (!isSameProject) return;
+        if (err && err.name === "AbortError") {
+          if (taskObj) taskObj.error = "";
+          S.llmStatusKind = "warn";
+          S.llmStatusText = "已取消「" + featTitle + "」生成（已耗时 " + elapsed + "s）";
+          return;
+        }
+        var errMsg = (err && err.message) ? err.message : "请求异常";
+        if (taskObj) taskObj.error = errMsg;
+        S.llmStatusKind = "bad";
+        S.llmStatusText = featTitle + " 生成失败（耗时 " + elapsed + "s）：" + errMsg;
+        toast(featTitle + " 失败：" + errMsg, "bad");
       }).finally(function () {
-        S.advRunning = false;
+        if (!hasAnyRunningAdvTask()) stopAdvTimer();
         renderCodePage();
       });
     }
@@ -1748,9 +2521,36 @@
         S.compilerHintDismissed = true;
         renderCompilerHint();
       }
+      if (S.llmMenuOpen && !e.target.closest("#llmGenWrap")) {
+        S.llmMenuOpen = false;
+        renderLlmGenMenu();
+      }
+      if (S.singleMenuOpen && !e.target.closest("#exportSingleWrap")) {
+        S.singleMenuOpen = false;
+        renderSingleMenu();
+      }
+      if (S.packMenuOpen && !e.target.closest("#exportPackWrap")) {
+        S.packMenuOpen = false;
+        renderPackMenu();
+      }
     });
 
     $("fileList").addEventListener("click", function (e) {
+      var srcToggle = e.target.closest("[data-toggle-file-src]");
+      if (srcToggle) {
+        e.stopPropagation();
+        var fid = srcToggle.getAttribute("data-toggle-file-src");
+        if (!hasLlmResultForFile(fid)) {
+          toast("使用模型生成后可切换（模型）版", "warn");
+          return;
+        }
+        var nextMode = isFileInLlmMode(fid) ? "local" : "llm";
+        S.fileViewMode[fid] = nextMode;
+        S.file = fid;
+        renderCodePage();
+        toast(nextMode === "llm" ? ("已切换至模型生成结果（" + getActiveViewLabel(fid) + "）") : "已切回按网表提取的本机数据");
+        return;
+      }
       var tog = e.target.closest("#advGroupToggle");
       if (tog) {
         S.advPanelOpen = !S.advPanelOpen;
@@ -1762,6 +2562,17 @@
       S.file = b.getAttribute("data-file");
       renderCodePage();
     });
+    $("fileList").addEventListener("keydown", function (e) {
+      if (e.target.closest("[data-toggle-file-src]")) return;
+      if (e.key === "Enter" || e.key === " ") {
+        var b = e.target.closest(".file");
+        if (b) {
+          e.preventDefault();
+          S.file = b.getAttribute("data-file");
+          renderCodePage();
+        }
+      }
+    });
     $("advGuideView").addEventListener("click", function (e) {
       if (e.target.closest("[data-go-model]")) {
         goPage("model");
@@ -1770,6 +2581,11 @@
       if (e.target.closest("[data-back-core]")) {
         S.file = "pins";
         renderCodePage();
+        return;
+      }
+      var cancelBtn = e.target.closest("[data-cancel-adv]");
+      if (cancelBtn) {
+        cancelAdvancedFeature(cancelBtn.getAttribute("data-cancel-adv"));
         return;
       }
       var runBtn = e.target.closest("[data-run-adv]");
@@ -1781,6 +2597,10 @@
       var advItem = ADV_FEATURES.find(function (a) { return a.id === S.file; });
       if (advItem) triggerAdvancedFeature(advItem.featureId);
     });
+    $("btnAdvCancel").addEventListener("click", function () {
+      var advItem = ADV_FEATURES.find(function (a) { return a.id === S.file; });
+      if (advItem) cancelAdvancedFeature(advItem.featureId);
+    });
     $("traceSeg").addEventListener("click", function (e) {
       var b = e.target.closest("button");
       if (!b) return;
@@ -1791,33 +2611,268 @@
       var b = e.target.closest("[data-jump]");
       if (b) goPage(b.getAttribute("data-jump"));
     });
-    $("btnLlmGen").addEventListener("click", function () {
-      if (S.llmRunning || !S.projectPath || isIncompleteProject()) return;
+    function mergeLlmGenerateResult(genRes, requestedTargets) {
+      if (!S.llmGenerateData) {
+        S.llmGenerateData = genRes;
+      } else {
+        var prevArt = (S.llmGenerateData.artifacts || {});
+        var nextArt = (genRes.artifacts || {});
+        var mergedArt = {
+          board_pins_h: prevArt.board_pins_h || nextArt.board_pins_h || "",
+          bringup_test_c: prevArt.bringup_test_c || nextArt.bringup_test_c || "",
+          report_md: prevArt.report_md || nextArt.report_md || "",
+          verify_trace: nextArt.verify_trace || prevArt.verify_trace || [],
+          verify_trace_raw: nextArt.verify_trace_raw || prevArt.verify_trace_raw || ""
+        };
+        LLM_CORE_TARGETS.forEach(function (t) {
+          var isGenNow = requestedTargets.indexOf(t.id) !== -1;
+          if (isGenNow && nextArt[t.key]) {
+            mergedArt[t.key] = nextArt[t.key];
+          }
+        });
+        S.llmGenerateData = Object.assign({}, S.llmGenerateData, genRes, { artifacts: mergedArt });
+      }
+      requestedTargets.forEach(function (tid) {
+        S.llmGeneratedKeys[tid] = true;
+      });
+    }
+
+    function runBaseLlmGenerate() {
+      if (S.llmRunning) return;
+      if (!isCheckReadyForLlm()) {
+        toast(llmBlockReasonText(), "warn");
+        return;
+      }
+      var targets = getSelectedLlmTargets();
+      if (!targets.length) {
+        S.llmMenuOpen = true;
+        renderLlmGenMenu();
+        toast("请至少勾选 1 个要由模型生成的基础文件", "warn");
+        return;
+      }
       var act = S.modelsState && S.modelsState.active;
       if (!act || !act.id) {
-        toast("请先配置并激活一个大模型密钥，再使用 AI 增强生成", "warn");
+        toast("请先配置并激活一个大模型密钥，再调用模型生成", "warn");
         goPage("model");
         return;
       }
+      var modelLabel = String(act.model || act.name || "已配置模型");
+      var abortCtrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+      S.llmAbortCtrl = abortCtrl;
+      S.llmMenuOpen = false;
       S.llmRunning = true;
+      S.llmStatusText = "";
+      S.llmStatusKind = "";
+      startLlmTimer();
       renderCodePage();
-      toast("正在调用 " + (act.model || act.name) + " 进行 AI 增强生成与零幻觉自修复…");
-      Api.generate(S.projectPath, S.mcuOverride, false, true).then(function (genRes) {
-        S.generateData = genRes;
+      toast("正在调用 " + modelLabel + " 生成所选 " + targets.length + " 项文件并与网表核对…");
+      Api.generate(S.projectPath, S.mcuOverride, false, true, targets, abortCtrl ? abortCtrl.signal : undefined).then(function (genRes) {
+        stopLlmTimer();
+        S.llmAbortCtrl = null;
+        var elapsed = ((performance.now() - S.llmStartAt) / 1000).toFixed(1);
+        S.llmLastDuration = elapsed;
         S.ranOnce = true;
-        renderTop();
         if (genRes.blocked) {
+          S.llmGenerateData = genRes;
+          S.llmGeneratedKeys = { report: true };
+          S.fileViewMode.report = "llm";
+          S.file = "report";
+          S.llmStatusKind = "bad";
+          S.llmStatusText = "模型生成未继续（耗时 " + elapsed + "s）：当前工程存在安全阻断，请查看诊断报告";
           toast("当前工程存在安全阻断，请先看「电路体检」修复问题", "bad");
         } else {
-          toast("AI 增强生成完成，已通过零幻觉与语法校验");
+          var actualGen = (genRes.llm && Array.isArray(genRes.llm.generated_files) && genRes.llm.generated_files.length)
+            ? genRes.llm.generated_files
+            : targets;
+          mergeLlmGenerateResult(genRes, actualGen);
+          actualGen.forEach(function (tid) {
+            S.fileViewMode[tid] = "llm";
+          });
+          S.fileViewMode.trace = "llm";
+          if (actualGen.indexOf(S.file) === -1) {
+            S.file = actualGen[0];
+          }
+          if (genRes.ok) {
+            S.llmStatusKind = "ok";
+            S.llmStatusText = actualGen.length + " 项模型结果已生成，耗时 " + elapsed + "s · 未选文件保持本机默认";
+            toast(actualGen.length + " 项模型结果生成完成，耗时 " + elapsed + "s");
+          } else {
+            S.llmStatusKind = "warn";
+            S.llmStatusText = "模型已返回（耗时 " + elapsed + "s），部分核对或语法校验未通过，可查看日志";
+            toast("模型已返回（耗时 " + elapsed + "s），部分校验未通过", "warn");
+          }
         }
+        renderTop();
       }).catch(function (err) {
-        toast(err.message || "AI 增强生成失败", "bad");
+        stopLlmTimer();
+        S.llmAbortCtrl = null;
+        var elapsed = ((performance.now() - S.llmStartAt) / 1000).toFixed(1);
+        if (err && err.name === "AbortError") {
+          S.llmStatusKind = "warn";
+          S.llmStatusText = "已取消本次模型生成（已耗时 " + elapsed + "s）";
+          toast("已取消本次模型生成");
+          return;
+        }
+        S.llmStatusKind = "bad";
+        S.llmStatusText = "调用模型失败（耗时 " + elapsed + "s）：" + (err.message || "请求异常");
+        toast(err.message || "调用模型生成失败", "bad");
       }).finally(function () {
+        stopLlmTimer();
+        S.llmAbortCtrl = null;
         S.llmRunning = false;
         renderCodePage();
       });
+    }
+
+    $("btnLlmGen").addEventListener("click", runBaseLlmGenerate);
+    $("btnLlmConfirmGen").addEventListener("click", runBaseLlmGenerate);
+    $("btnLlmCancel").addEventListener("click", function () {
+      if (!S.llmRunning) return;
+      if (S.llmAbortCtrl) {
+        try { S.llmAbortCtrl.abort(); } catch (e) {}
+      }
+      stopLlmTimer();
+      S.llmAbortCtrl = null;
+      S.llmRunning = false;
+      renderCodePage();
     });
+    $("btnLlmGenToggle").addEventListener("click", function (e) {
+      e.stopPropagation();
+      if (S.llmRunning || !isCheckReadyForLlm()) return;
+      S.llmMenuOpen = !S.llmMenuOpen;
+      if (S.llmMenuOpen) {
+        if (S.singleMenuOpen) { S.singleMenuOpen = false; renderSingleMenu(); }
+        if (S.packMenuOpen) { S.packMenuOpen = false; renderPackMenu(); }
+      }
+      renderLlmGenMenu();
+    });
+    $("llmGenList").addEventListener("change", function (e) {
+      var cb = e.target.closest('input[type="checkbox"][data-llm-target]');
+      if (!cb) return;
+      S.llmSelectedMap[cb.getAttribute("data-llm-target")] = !!cb.checked;
+      renderLlmGenMenu();
+    });
+    $("btnLlmSelectAll").addEventListener("click", function () {
+      LLM_CORE_TARGETS.forEach(function (t) { S.llmSelectedMap[t.id] = true; });
+      renderLlmGenMenu();
+    });
+    $("btnLlmSelectNone").addEventListener("click", function () {
+      LLM_CORE_TARGETS.forEach(function (t) { S.llmSelectedMap[t.id] = false; });
+      renderLlmGenMenu();
+    });
+
+    $("btnToggleCodeView").addEventListener("click", function () {
+      if (!hasLlmResultForFile(S.file)) return;
+      var nextMode = isFileInLlmMode(S.file) ? "local" : "llm";
+      S.fileViewMode[S.file] = nextMode;
+      renderCodePage();
+      toast(nextMode === "llm" ? ("已切换至模型生成结果（" + getActiveViewLabel(S.file) + "）") : "已切回按网表提取的本机数据");
+    });
+
+    $("btnExportSingle").addEventListener("click", function () {
+      var items = collectExportableFiles();
+      if (!items.length) { toast("当前没有可下载的文件", "warn"); return; }
+      var target = items.find(function (it) { return it.id === S.file; }) || items[0];
+      S.singleMenuOpen = false;
+      renderSingleMenu(items);
+      downloadText(target.filename, target.content);
+    });
+
+    $("btnExportSingleToggle").addEventListener("click", function (e) {
+      e.stopPropagation();
+      var items = collectExportableFiles();
+      if (!items.length) return;
+      S.singleMenuOpen = !S.singleMenuOpen;
+      if (S.singleMenuOpen) {
+        if (S.llmMenuOpen) { S.llmMenuOpen = false; renderLlmGenMenu(); }
+        if (S.packMenuOpen) { S.packMenuOpen = false; renderPackMenu(items); }
+      }
+      renderSingleMenu(items);
+    });
+
+    $("exportSingleList").addEventListener("click", function (e) {
+      var itemBtn = e.target.closest("[data-dl-id]");
+      if (!itemBtn) return;
+      var items = collectExportableFiles();
+      var dlId = itemBtn.getAttribute("data-dl-id");
+      var target = items.find(function (it) { return it.id === dlId; });
+      S.singleMenuOpen = false;
+      renderSingleMenu(items);
+      if (target) {
+        downloadText(target.filename, target.content);
+      }
+    });
+
+    function runExportSelectedZip() {
+      var allItems = collectExportableFiles();
+      if (!allItems.length) { toast("当前没有可打包的已生成文件", "warn"); return; }
+      var selectedItems = getSelectedPackItems(allItems);
+      if (!selectedItems.length) {
+        S.packMenuOpen = true;
+        renderPackMenu(allItems);
+        toast("请至少勾选 1 个要打包的文件", "warn");
+        return;
+      }
+      var boardName = getBoardSlugName();
+      var viewLabel = computePackZipLabel(selectedItems);
+      var zipName = boardName + "_" + viewLabel + ".zip";
+      var btn = $("btnExportZip");
+      var confirmBtn = $("btnPackConfirmZip");
+      if (btn) btn.disabled = true;
+      if (confirmBtn) confirmBtn.disabled = true;
+      S.packMenuOpen = false;
+      renderPackMenu(allItems);
+      Api.exportZip({
+        board_name: boardName,
+        view_label: viewLabel,
+        files: selectedItems.map(function (it) {
+          return { filename: it.filename, content: it.content };
+        })
+      }).then(function (blob) {
+        downloadBlob(zipName, blob);
+        toast("已开始打包下载 " + zipName + "（共 " + selectedItems.length + " 个文件）");
+      }).catch(function (err) {
+        toast(err.message || "打包下载失败", "bad");
+      }).finally(function () {
+        renderExportToolbar();
+      });
+    }
+
+    $("btnExportZip").addEventListener("click", runExportSelectedZip);
+    $("btnPackConfirmZip").addEventListener("click", runExportSelectedZip);
+    $("btnExportPackToggle").addEventListener("click", function (e) {
+      e.stopPropagation();
+      var items = collectExportableFiles();
+      if (!items.length) return;
+      S.packMenuOpen = !S.packMenuOpen;
+      if (S.packMenuOpen) {
+        if (S.llmMenuOpen) { S.llmMenuOpen = false; renderLlmGenMenu(); }
+        if (S.singleMenuOpen) { S.singleMenuOpen = false; renderSingleMenu(items); }
+      }
+      renderPackMenu(items);
+    });
+    $("exportPackList").addEventListener("change", function (e) {
+      var cb = e.target.closest('input[type="checkbox"][data-pack-id]');
+      if (!cb) return;
+      S.packSelectedMap[cb.getAttribute("data-pack-id")] = !!cb.checked;
+      renderPackMenu();
+    });
+    $("btnPackSelectAll").addEventListener("click", function () {
+      var items = collectExportableFiles();
+      items.forEach(function (it) { S.packSelectedMap[it.id] = true; });
+      renderPackMenu(items);
+    });
+    $("btnPackSelectLlm").addEventListener("click", function () {
+      var items = collectExportableFiles();
+      items.forEach(function (it) { S.packSelectedMap[it.id] = !!it.isLlm; });
+      renderPackMenu(items);
+    });
+    $("btnPackSelectNone").addEventListener("click", function () {
+      var items = collectExportableFiles();
+      items.forEach(function (it) { S.packSelectedMap[it.id] = false; });
+      renderPackMenu(items);
+    });
+
     $("btnCopy").addEventListener("click", function () {
       var raw = $("codeBox").dataset.raw;
       if (!raw) { toast("当前没有可复制的内容", "warn"); return; }
@@ -1827,12 +2882,6 @@
         pre.classList.remove("flash"); void pre.offsetWidth; pre.classList.add("flash");
         setTimeout(function () { pre.classList.remove("flash"); }, 600);
       });
-    });
-    $("btnDl").addEventListener("click", function () {
-      var raw = $("codeBox").dataset.raw;
-      if (!raw) { toast("当前没有可下载的内容", "warn"); return; }
-      var fname = $("fName").dataset.filename || $("fName").textContent;
-      downloadText(fname, raw);
     });
 
     // 改版对比
@@ -1975,7 +3024,23 @@
         S.editing = m.id;
         $("formTitle").textContent = "编辑 " + m.name;
         $("cancelEdit").classList.remove("hidden");
-        S.formModels = (m.models || []).slice();
+        S.formModels = dedupeModels(m.models || []);
+        if (!S.formModels.length && m.default_model) S.formModels = [m.default_model];
+        var act = S.modelsState && S.modelsState.active;
+        var actChosen = (act && act.id === m.id && act.model) ? act.model : (m.default_model || S.formModels[0] || "");
+        S.formSelectedModel = actChosen;
+        if (actChosen && S.formModels.indexOf(actChosen) === -1) {
+          S.formModels = dedupeModels([actChosen].concat(S.formModels));
+        }
+        S.discoverModels = [];
+        S.discoverOpen = false;
+        S.discoverLoading = false;
+        S.discoverQuery = "";
+        S.discoverSource = "";
+        S.discoverMessage = "";
+        S.customModelOpen = false;
+        if ($("discoverSearch")) $("discoverSearch").value = "";
+        if ($("customModelInput")) $("customModelInput").value = "";
         $("advRetry").value = m.retry || "default";
         if (m.kind === "custom") {
           $("cId").value = m.preset || "";
@@ -1992,7 +3057,7 @@
           setFormMode("preset");
         }
         updateSubQuickButtons();
-        renderModelCatalog();
+        renderModelPicker();
         renderModelsPage();
         $("formCard").scrollIntoView({ behavior: "smooth", block: "start" });
         return;
@@ -2041,13 +3106,40 @@
     $("cancelEdit").addEventListener("click", function () { resetModelForm(); renderModelsPage(); });
     $("formSeg").addEventListener("click", function (e) {
       var b = e.target.closest("button");
-      if (b) { setFormMode(b.getAttribute("data-form")); checkFormMismatch(); }
+      if (!b) return;
+      var nextMode = b.getAttribute("data-form");
+      if (nextMode === S.form) return;
+      setFormMode(nextMode);
+      S.discoverModels = [];
+      S.discoverSource = "";
+      S.discoverMessage = "";
+      S.discoverQuery = "";
+      if ($("discoverSearch")) $("discoverSearch").value = "";
+      if (nextMode === "preset") {
+        var p = presetMeta($("pProvider").value);
+        if (!S.formModels.length && p && p.default_model) {
+          S.formModels = [p.default_model];
+          S.formSelectedModel = p.default_model;
+        }
+      }
+      renderModelPicker();
+      checkFormMismatch();
     });
     $("pProvider").addEventListener("change", function () {
       var p = presetMeta(this.value);
       $("advBase").value = "";
       $("advBase").placeholder = p ? p.base_url : "";
+      if (!S.editing) {
+        S.formModels = (p && p.default_model) ? [p.default_model] : [];
+        S.formSelectedModel = S.formModels[0] || "";
+      }
+      S.discoverModels = [];
+      S.discoverSource = "";
+      S.discoverMessage = "";
+      S.discoverQuery = "";
+      if ($("discoverSearch")) $("discoverSearch").value = "";
       updateSubQuickButtons();
+      renderModelPicker();
       checkFormMismatch();
     });
     $("pTipBtn").addEventListener("click", function () { $("pTip").classList.toggle("hidden"); });
@@ -2077,28 +3169,154 @@
       checkFormMismatch();
     });
 
-    $("btnAddModel").addEventListener("click", function () {
-      var p = presetMeta($("pProvider").value);
-      S.formModels.push((S.form === "preset" && p ? p.default_model : "custom-model"));
-      renderModelCatalog();
+    $("formActiveModel").addEventListener("change", function () {
+      S.formSelectedModel = this.value;
+      renderDiscoverPanel();
     });
-    $("modelList").addEventListener("input", function (e) {
-      var inp = e.target.closest("[data-minput]");
-      if (inp) S.formModels[parseInt(inp.getAttribute("data-minput"), 10)] = inp.value;
+
+    $("btnDiscoverModels").addEventListener("click", function () {
+      if (S.discoverLoading) return;
+      var payload = {
+        id: S.editing || "",
+        kind: S.form
+      };
+      if (S.form === "preset") {
+        payload.preset = $("pProvider").value;
+        payload.api_key = $("pKey").value.trim();
+        payload.base_url = $("advBase").value.trim();
+      } else {
+        payload.custom_id = $("cId").value.trim();
+        payload.base_url = $("cBase").value.trim();
+        payload.protocol = $("cProto").value;
+        payload.api_key = $("cKey").value.trim();
+      }
+      S.discoverLoading = true;
+      renderModelPicker();
+      Api.discoverModels(payload).then(function (res) {
+        if (res.blocked_by_mismatch) {
+          S.discoverSource = "blocked";
+          S.discoverMessage = res.message || "订阅密钥与按量地址错配，已阻止在线检测";
+          S.discoverOpen = false;
+          checkFormMismatch();
+          toast(S.discoverMessage, "bad");
+          return;
+        }
+        S.discoverModels = dedupeModels(res.models || []);
+        S.discoverSource = res.source || "remote";
+        S.discoverMessage = res.message || "";
+        S.discoverQuery = "";
+        if ($("discoverSearch")) $("discoverSearch").value = "";
+        if (S.discoverModels.length > 0) {
+          S.discoverOpen = true;
+          if (!S.formModels.length) {
+            S.formModels = [S.discoverModels[0]];
+            S.formSelectedModel = S.discoverModels[0];
+          }
+          toast("检测到 " + S.discoverModels.length + " 个可用模型");
+        } else {
+          S.discoverOpen = false;
+          S.customModelOpen = true;
+          toast(S.discoverMessage || "当前接口不支持自动拉取模型列表，请使用下方手动添加模型 ID", "warn");
+        }
+      }).catch(function (err) {
+        S.discoverSource = "fallback";
+        S.discoverMessage = err.message || "当前接口不支持自动拉取模型列表，请使用下方手动添加模型 ID。";
+        S.discoverOpen = false;
+        S.customModelOpen = true;
+        toast(S.discoverMessage, "warn");
+      }).finally(function () {
+        S.discoverLoading = false;
+        renderModelPicker();
+        if (S.discoverOpen && $("discoverSearch")) {
+          setTimeout(function () { $("discoverSearch").focus(); }, 20);
+        }
+      });
     });
-    $("modelList").addEventListener("click", function (e) {
-      var d = e.target.closest("[data-mdel]");
-      if (d) { S.formModels.splice(parseInt(d.getAttribute("data-mdel"), 10), 1); renderModelCatalog(); }
+
+    $("btnToggleDiscoverPanel").addEventListener("click", function () {
+      S.discoverOpen = !S.discoverOpen;
+      renderModelPicker();
+      if (S.discoverOpen && $("discoverSearch")) {
+        setTimeout(function () { $("discoverSearch").focus(); }, 20);
+      }
+    });
+
+    $("btnCloseDiscover").addEventListener("click", function () {
+      S.discoverOpen = false;
+      renderModelPicker();
+    });
+
+    $("discoverSearch").addEventListener("input", function () {
+      S.discoverQuery = this.value;
+      renderDiscoverPanel();
+    });
+
+    $("btnClearDiscoverSearch").addEventListener("click", function () {
+      if ($("discoverSearch")) $("discoverSearch").value = "";
+      S.discoverQuery = "";
+      renderDiscoverPanel();
+      if ($("discoverSearch")) $("discoverSearch").focus();
+    });
+
+    $("discoverList").addEventListener("click", function (e) {
+      var btn = e.target.closest("[data-pick-toggle]");
+      if (!btn) return;
+      var mid = btn.getAttribute("data-pick-toggle");
+      if (!mid) return;
+      var idx = S.formModels.indexOf(mid);
+      if (idx === -1) {
+        S.formModels = dedupeModels(S.formModels.concat([mid]));
+        if (!S.formSelectedModel) S.formSelectedModel = mid;
+      } else {
+        S.formModels.splice(idx, 1);
+        if (S.formSelectedModel === mid) {
+          S.formSelectedModel = S.formModels[0] || "";
+        }
+      }
+      renderModelPicker();
+    });
+
+    $("btnToggleCustomModel").addEventListener("click", function () {
+      S.customModelOpen = !S.customModelOpen;
+      renderModelPicker();
+      if (S.customModelOpen && $("customModelInput")) {
+        setTimeout(function () { $("customModelInput").focus(); }, 20);
+      }
+    });
+
+    function addCustomModelFromInput() {
+      var inp = $("customModelInput");
+      var val = String(inp.value || "").trim();
+      if (!val) {
+        toast("请先输入模型 ID", "warn");
+        inp.focus();
+        return;
+      }
+      var exists = S.formModels.indexOf(val) !== -1;
+      S.formModels = dedupeModels(S.formModels.concat([val]));
+      S.formSelectedModel = val;
+      inp.value = "";
+      renderModelPicker();
+      toast(exists ? ("模型 " + val + " 已在选用列表中，已设为当前使用模型") : ("已添加并选用 " + val));
+    }
+    $("btnAddCustomModel").addEventListener("click", addCustomModelFromInput);
+    $("customModelInput").addEventListener("keydown", function (e) {
+      if (e.key === "Enter") { e.preventDefault(); addCustomModelFromInput(); }
     });
 
     $("btnCancel").addEventListener("click", function () { resetModelForm(); renderModelsPage(); });
     $("btnSave").addEventListener("click", function () {
+      var cleanModels = dedupeModels(S.formModels);
+      if (S.formSelectedModel && cleanModels.indexOf(S.formSelectedModel) === -1) {
+        cleanModels = dedupeModels(cleanModels.concat([S.formSelectedModel]));
+      }
       var payload = {
         action: "save",
         id: S.editing || "",
         kind: S.form,
         retry: $("advRetry").value,
-        models: S.formModels.slice()
+        models: cleanModels,
+        selected_model: S.formSelectedModel || (cleanModels[0] || "")
       };
       if (S.form === "preset") {
         payload.preset = $("pProvider").value;
@@ -2132,6 +3350,18 @@
     document.addEventListener("keydown", function (e) {
       if (e.key === "Escape") {
         $("projMenu").classList.remove("open");
+        if (S.llmMenuOpen) {
+          S.llmMenuOpen = false;
+          renderLlmGenMenu();
+        }
+        if (S.singleMenuOpen) {
+          S.singleMenuOpen = false;
+          renderSingleMenu();
+        }
+        if (S.packMenuOpen) {
+          S.packMenuOpen = false;
+          renderPackMenu();
+        }
         closePathModal();
       }
     });

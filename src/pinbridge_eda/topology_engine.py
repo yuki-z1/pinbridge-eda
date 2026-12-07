@@ -2032,10 +2032,90 @@ def _build_review_summaries(
     }
 
 
+def _build_power_on_review(
+    parsed: dict[str, Any],
+    topology: dict[str, Any],
+    diagnostics: dict[str, Any],
+    pcb_consistency: dict[str, Any] | None,
+    review_summary: dict[str, Any],
+) -> dict[str, Any]:
+    """将“草稿可生成”与“硬件可安全通电”解耦，汇总未核验的警告、供电器件与离线边界。"""
+    reasons: list[str] = [
+        "离线提取仅核验当前图纸网表，不替代原生 ERC/DRC、原厂数据手册核验与电源/热设计签核"
+    ]
+
+    parse_warnings = parsed.get("warnings") or []
+    if parse_warnings:
+        reasons.append(f"存在 {len(parse_warnings)} 条工程解析告警，须先修复源文件后再评估通电")
+
+    issues = diagnostics.get("issues") or []
+    error_codes: list[str] = []
+    warn_codes: list[str] = []
+    diag_targets: set[str] = set()
+    for it in issues:
+        code = str(it.get("code") or "").strip()
+        sev = str(it.get("severity") or "").lower()
+        if sev == "error" and code and code not in error_codes:
+            error_codes.append(code)
+        elif sev == "warning" and code and code not in warn_codes:
+            warn_codes.append(code)
+        for tgt in it.get("targets") or []:
+            tstr = str(tgt).strip()
+            if tstr:
+                diag_targets.add(tstr)
+
+    if error_codes:
+        reasons.append(f"存在 error 级电气冲突（{', '.join(error_codes)}），严禁通电")
+    if warn_codes:
+        reasons.append(f"存在 warning 级隐患（{', '.join(warn_codes)}），上电前须逐项人工复核")
+
+    health = parsed.get("project_health") or {}
+    if health.get("pcb_skipped"):
+        reasons.append("缺少 .epcb2 板图，未核验 PCB 焊盘与走线")
+    elif isinstance(pcb_consistency, dict) and pcb_consistency.get("checked"):
+        if pcb_consistency.get("ok"):
+            reasons.append("已核对 PCB 焊盘网络分配，仍须原生 DRC 核验走线与铜皮")
+        else:
+            reasons.append("原理图与 PCB 焊盘网络存在差异，须先执行设计同步与原生 DRC")
+
+    power_summary = review_summary.get("power_summary") or {}
+    power_comps = power_summary.get("power_components") or []
+    power_rails = power_summary.get("power_rails") or []
+    has_regulator = any(c.get("role") == "regulator_or_converter" for c in power_comps)
+    if power_comps:
+        reasons.append("首次上电须人工核对供电器件限流、上电时序与防反灌")
+    elif power_rails:
+        reasons.append("未检测到板载稳压器，请核对外部供电注入点、共地与限流")
+
+    all_des = {
+        str(c.get("designator") or "").strip()
+        for c in (topology.get("components") or {}).values()
+        if str(c.get("designator") or "").strip()
+    }
+    related: list[str] = []
+    seen_rel: set[str] = set()
+    for pcomp in power_comps:
+        des = str(pcomp.get("designator") or "").strip()
+        if des and des not in seen_rel:
+            seen_rel.add(des)
+            related.append(des)
+    for des in sorted(diag_targets & all_des):
+        if des not in seen_rel:
+            seen_rel.add(des)
+            related.append(des)
+
+    return {
+        "status": "manual_review_required",
+        "reasons": reasons,
+        "related_components": related[:12],
+    }
+
+
 def analyze_project(
     project_path: str | Path,
     mcu_designator: str | None = None,
     include_layout_preview: bool = True,
+    include_review_summary: bool = False,
 ) -> dict[str, Any]:
     """对 .eprj3 工程执行端到端解析、网表拓扑提取、MCU 引脚映射与体检。"""
     parsed = parse_eprj3_project(project_path)
@@ -2043,6 +2123,8 @@ def analyze_project(
     mcu = extract_mcu_pinmap(topology, mcu_designator=mcu_designator)
     pcb_consistency = _check_pcb_net_consistency(parsed, topology)
     diagnostics = run_schematic_diagnostics(parsed, topology, mcu=mcu, pcb_consistency=pcb_consistency)
+    review = _build_review_summaries(topology, mcu)
+    power_on_review = _build_power_on_review(parsed, topology, diagnostics, pcb_consistency, review)
     health = parsed.get("project_health") or {}
     result = {
         "project_name": topology["project_name"] or Path(parsed["project_root"]).name,
@@ -2064,16 +2146,19 @@ def analyze_project(
         "mcu": mcu,
         "mcu_candidates": list_mcu_candidates(topology),
         "diagnostics": diagnostics,
+        "power_on_review": power_on_review,
     }
     if include_layout_preview:
         layout_preview = _build_layout_preview(parsed, topology, mcu)
-        review = _build_review_summaries(topology, mcu)
         result["components"] = review["components"]
         result["key_components"] = review["key_components"]
         result["power_summary"] = review["power_summary"]
         result["wires"] = layout_preview["wires"]
         result["bounds"] = layout_preview["bounds"]
         result["layout_preview"] = layout_preview
+    elif include_review_summary:
+        result["key_components"] = review["key_components"]
+        result["power_summary"] = review["power_summary"]
     return result
 
 

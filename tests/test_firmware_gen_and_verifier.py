@@ -1,4 +1,4 @@
-"""针对固件生成、人话 DRC、零幻觉校验门禁与大模型自修复闭环的单元测试。"""
+"""针对固件生成、人话 DRC、网表一致性门禁与大模型自修复闭环的单元测试。"""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from pinbridge_eda.llm_client import (
     enhance_with_verification_loop,
 )
 from pinbridge_eda.topology_engine import analyze_project
-from pinbridge_eda.verifier import verify_generated_header
+from pinbridge_eda.verifier import check_c_syntax, resolve_verification_level, verify_generated_header
 
 
 def _make_sample_board(root: Path, with_case_fault: bool = False) -> Path:
@@ -115,6 +115,10 @@ class TestFirmwareGenAndVerifier(unittest.TestCase):
             self.assertFalse(res["blocked"])
             self.assertEqual(res["verification"]["signal_coverage"], 1.0)
             self.assertTrue(res["syntax_check"]["ok"])
+            self.assertIn(res["verification_level"], {"compiled", "static_only"})
+            self.assertEqual(res["syntax_check"]["verification_level"], res["verification_level"])
+            self.assertEqual(res["power_on_review"]["status"], "manual_review_required")
+            self.assertTrue(res["power_on_review"]["reasons"])
 
             hdr = Path(res["files"]["header"]).read_text(encoding="utf-8")
             self.assertIn("PIN_LED_STAT_NUM 1", hdr)
@@ -197,6 +201,8 @@ class TestFirmwareGenAndVerifier(unittest.TestCase):
             res = generate_firmware_bundle(proj, out_dir)
             self.assertFalse(res["ok"])
             self.assertTrue(res["blocked"])
+            self.assertEqual(res["power_on_review"]["status"], "manual_review_required")
+            self.assertTrue(any("NET_CASE_MISMATCH" in r for r in res["power_on_review"]["reasons"]))
             self.assertFalse((out_dir / "board_pins.h").exists())
             self.assertTrue((out_dir / "report.md").is_file())
             report_text = (out_dir / "report.md").read_text(encoding="utf-8")
@@ -652,6 +658,38 @@ class TestFirmwareGenAndVerifier(unittest.TestCase):
             self.assertIn("return PINBRIDGE_ERR_NOT_IMPLEMENTED;", default_branch)
             self.assertNotIn("return PINBRIDGE_OK;", default_branch)
             self.assertNotIn("return 1;", default_branch)
+
+    def test_verification_level_enum_distinguishes_compiled_static_and_failed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            hdr = tmp_path / "board_pins.h"
+            src = tmp_path / "bringup_test.c"
+            hdr.write_text("#ifndef T_H\n#define T_H\n#define PIN_A_NUM 1 /* @pinbridge pin=1 net=A */\n#endif\n", encoding="utf-8")
+            src.write_text('#include "board_pins.h"\nint main(void) { return 0; }\n', encoding="utf-8")
+
+            with patch("pinbridge_eda.verifier._detect_c_compiler", return_value=None):
+                static_syn = check_c_syntax(hdr, src)
+            self.assertTrue(static_syn["ok"])
+            self.assertFalse(static_syn["compiler_checked"])
+            self.assertEqual(static_syn["verification_level"], "static_only")
+            self.assertEqual(resolve_verification_level({"ok": True}, static_syn), "static_only")
+
+            fake_proc = MagicMock(returncode=0, stdout="", stderr="")
+            with patch("pinbridge_eda.verifier._detect_c_compiler", return_value=("sdcc", "C:/sdcc.exe")), patch(
+                "pinbridge_eda.verifier.subprocess.run", return_value=fake_proc
+            ):
+                comp_syn = check_c_syntax(hdr, src)
+            self.assertTrue(comp_syn["ok"])
+            self.assertTrue(comp_syn["compiler_checked"])
+            self.assertEqual(comp_syn["verification_level"], "compiled")
+            self.assertEqual(resolve_verification_level({"ok": True}, comp_syn), "compiled")
+            self.assertEqual(resolve_verification_level({"ok": False}, comp_syn), "failed")
+
+            bad_src = tmp_path / "broken.c"
+            bad_src.write_text("int main(void) {\n", encoding="utf-8")
+            fail_syn = check_c_syntax(hdr, bad_src)
+            self.assertFalse(fail_syn["ok"])
+            self.assertEqual(fail_syn["verification_level"], "failed")
 
 
 if __name__ == "__main__":

@@ -9,9 +9,16 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
-from pinbridge_eda.llm_client import enhance_with_verification_loop
+from pinbridge_eda.llm_client import (
+    LlmClientError,
+    _extract_code_block,
+    _unwrap_markdown_fence,
+    build_bringup_source_prompt,
+    build_engineering_report_prompt,
+    enhance_with_verification_loop,
+)
 from pinbridge_eda.topology_engine import analyze_project
-from pinbridge_eda.verifier import check_c_syntax, verify_generated_header
+from pinbridge_eda.verifier import check_c_syntax, resolve_verification_level, verify_generated_header
 
 _NON_IDENT_RE = re.compile(r"[^A-Za-z0-9_]+")
 
@@ -24,6 +31,34 @@ def _sanitize_c_ident(name: str) -> str:
     if cleaned[0].isdigit():
         cleaned = f"NET_{cleaned}"
     return cleaned
+
+
+def prepend_llm_source_banner(content: str, model_name: str, is_markdown: bool = False) -> str:
+    """为大模型生成的产物首部补充明确来源署名与复核提示，避免与本机产物混淆。"""
+    body = str(content or "")
+    if not body.strip():
+        return body
+    model_label = str(model_name or "已配置大模型").strip() or "已配置大模型"
+    head_preview = body[:320]
+    if "生成来源" in head_preview and model_label in head_preview:
+        return body
+    if is_markdown:
+        body = re.sub(
+            r"^\s*>\s*\*\*?生成来源\*\*?[：:][^\r\n]*(?:\r?\n)+",
+            "",
+            body,
+            count=1,
+        )
+        banner = f"> **生成来源**：大模型辅助生成（模型：`{model_label}`） · 仅供参考，通电与打样前请人工复核。\n\n"
+    else:
+        body = re.sub(
+            r"^\s*/\*\s*生成来源[：:][^\r\n]*?\*/\s*(?:\r?\n)?",
+            "",
+            body,
+            count=1,
+        )
+        banner = f"/* 生成来源：大模型辅助生成（模型：{model_label}） · 仅供参考，通电与打样前请人工核对 */\n"
+    return banner + body
 
 
 def _c_string_literal(text: str) -> str:
@@ -386,10 +421,11 @@ def render_board_pins_h(analysis: dict[str, Any]) -> str:
         "",
         "/*",
         f" * PinBridge-EDA 自动生成硬件引脚映射头文件",
+        f" * 生成来源: 本机按原理图网表提取（非大模型生成）",
         f" * 目标工程: {proj_name}",
         f" * 主控芯片: {mcu['designator']} ({mcu['name']}, {mcu.get('footprint', '')})",
         " * 规范: 封装物理脚号 (*_NUM / *_PACKAGE_PIN) 与 MCU GPIO 端口位号 (*_GPIO_PORT / *_GPIO_BIT / *_GPIO_MASK) 严格分离，严禁将封装脚号直接传给 HAL GPIO 位掩码参数",
-        " * 警告: 本文件由真实原理图网表自动提取并经零幻觉校验门禁核对，请勿手工伪造 @pinbridge 标记",
+        " * 警告: 本文件由真实原理图网表自动提取并经引脚网表一致性门禁核对，请勿手工伪造 @pinbridge 标记",
         " */",
         "",
         f"#define BOARD_MCU_DESIGNATOR {_c_string_literal(mcu['designator'])}",
@@ -446,6 +482,7 @@ def render_bringup_test_c(analysis: dict[str, Any]) -> str:
         by_role.setdefault(p["role"], []).append(p)
 
     lines = [
+        "/* 生成来源: 本机按原理图网表提取（非大模型生成） */",
         '#include "board_pins.h"',
         "",
         f"/* 自检范围摘要: {summary['summary_line_zh']} */",
@@ -615,6 +652,7 @@ def render_markdown_report(
     syntax_res: dict[str, Any] | None = None,
     blocking_reasons: list[str] | None = None,
     block_category: str | None = None,
+    llm_meta: dict[str, Any] | None = None,
 ) -> str:
     """生成可读中文工程诊断与固件桥接报告（章节编号动态连续）。"""
     mcu = analysis.get("mcu")
@@ -630,7 +668,7 @@ def render_markdown_report(
     lines = [
         f"# PinBridge-EDA 工程分析与固件桥接报告：{analysis.get('project_name') or '未命名工程'}",
         "",
-        "> **能力边界声明**：本报告中的零幻觉覆盖率与离线 0 报错仅证明产物与当前解析的原理图网表一致，"
+        "> **能力边界声明**：本报告中的网表覆盖率与离线 0 报错仅证明产物与当前解析的原理图网表一致，"
         "不替代原生原理图/PCB ERC/DRC、原厂数据手册物理脚号核验、PCB 走线连通性、电源载流及热设计人工签核；"
         "打样与首次上电前请务必人工复核。",
         "",
@@ -641,8 +679,16 @@ def render_markdown_report(
         f"- **`.eprj3` 解析告警**：{len(analysis.get('parse_warnings') or [])}",
         f"- **PCB 图面状态**：{pcb_note}",
         f"- **立创库分布**：{_format_part_class_summary_zh(diag.get('part_class_summary') or {})}",
-        "",
     ]
+    if llm_meta and llm_meta.get("used"):
+        model_label = str(llm_meta.get("model") or "已配置大模型")
+        attempts_used = int(llm_meta.get("attempts_used") or 1)
+        lines.append(
+            f"- **生成来源**：大模型辅助生成（模型：`{model_label}`，核验 `{attempts_used}` 轮，仅供参考）"
+        )
+    else:
+        lines.append("- **生成来源**：本机按原理图网表提取（非大模型生成）")
+    lines.append("")
     section_no += 1
 
     if blocking_reasons:
@@ -690,14 +736,19 @@ def render_markdown_report(
     section_no += 1
 
     if verify_res is not None or syntax_res is not None:
-        lines.extend([f"## {section_no}. 零幻觉校验与 C 语法检查", ""])
+        lines.extend([f"## {section_no}. 引脚网表一致性与 C 语法检查", ""])
         if verify_res is not None:
             lines.append(
                 f"- **网表一致性校验**：`{'PASS' if verify_res['ok'] else 'FAIL'}` "
                 f"（核验 {verify_res['checked_pins']} 脚，信号引脚覆盖率 {verify_res['signal_coverage'] * 100:.1f}%）"
             )
         if syntax_res is not None:
-            comp_tag = f"编译器 `{syntax_res['compiler']}` 实测通过" if syntax_res.get("compiler_checked") else "静态语法检查通过"
+            if not syntax_res.get("ok"):
+                comp_tag = "校验失败"
+            elif syntax_res.get("compiler_checked"):
+                comp_tag = f"宿主编译器 `{syntax_res['compiler']}` 实测通过（仍需目标 SDK 编译）"
+            else:
+                comp_tag = "仅静态语法通过（未执行 C 编译器）"
             lines.append(f"- **C 语言语法检查**：`{'PASS' if syntax_res['ok'] else 'FAIL'}`（{comp_tag}）")
         lines.append("")
         section_no += 1
@@ -735,6 +786,85 @@ def render_markdown_report(
     return "\n".join(lines)
 
 
+def _generate_bringup_with_llm(
+    analysis: dict[str, Any],
+    header_file: Path,
+    source_file: Path,
+    header_text: str,
+    llm_client_fn: Callable[[list[dict[str, str]]], dict[str, Any]],
+    max_retries: int = 1,
+) -> tuple[str, list[dict[str, Any]], bool]:
+    """调用大模型生成 ANSI C 自检代码并执行真实 C 语法/编译检查与自修复，异常时回退确定性模板。"""
+    rounds: list[dict[str, Any]] = []
+    messages = build_bringup_source_prompt(analysis, header_text)
+    fallback_text = render_bringup_test_c(analysis)
+    last_code = ""
+
+    for attempt_idx in range(1, max_retries + 2):
+        try:
+            resp = llm_client_fn(messages)
+        except Exception as exc:  # noqa: BLE001
+            rounds.append({"attempt": attempt_idx, "ok": False, "error": str(exc), "fallback": True})
+            source_file.write_text(fallback_text, encoding="utf-8")
+            return fallback_text, rounds, True
+
+        raw_content = str(resp.get("content") or "")
+        code = _extract_code_block(raw_content)
+        if not code.strip():
+            rounds.append(
+                {
+                    "attempt": attempt_idx,
+                    "model": resp.get("model"),
+                    "latency_ms": resp.get("latency_ms"),
+                    "ok": False,
+                    "error": "模型未输出有效的 bringup_test.c 代码块",
+                    "fallback": attempt_idx > max_retries,
+                }
+            )
+            if attempt_idx <= max_retries:
+                messages = [
+                    *messages,
+                    {"role": "assistant", "content": raw_content},
+                    {"role": "user", "content": "未检测到有效 C 代码块，请输出完整的 ```c 代码块（包含 #include \"board_pins.h\" 与 int main(void)）。"},
+                ]
+                continue
+            source_file.write_text(fallback_text, encoding="utf-8")
+            return fallback_text, rounds, True
+
+        last_code = code
+        source_file.write_text(code, encoding="utf-8")
+        syn_res = check_c_syntax(header_file, source_file)
+        rounds.append(
+            {
+                "attempt": attempt_idx,
+                "model": resp.get("model"),
+                "latency_ms": resp.get("latency_ms"),
+                "ok": bool(syn_res.get("ok")),
+                "errors": list(syn_res.get("errors") or []),
+                "compiler": syn_res.get("compiler"),
+            }
+        )
+        if syn_res.get("ok"):
+            return code, rounds, False
+
+        if attempt_idx <= max_retries:
+            err_lines = "\n".join(f"- {e}" for e in (syn_res.get("errors") or [])[:6])
+            messages = [
+                *messages,
+                {"role": "assistant", "content": raw_content},
+                {
+                    "role": "user",
+                    "content": f"C 语法与编译检查未通过，请严格遵循 ANSI C/SDCC 规范修正以下报错并重新输出完整 ```c 代码块：\n{err_lines}",
+                },
+            ]
+
+    # 若重试后仍存在错误，保留模型最后一次输出供排查（若为空则退回模板）
+    if last_code.strip():
+        return last_code, rounds, False
+    source_file.write_text(fallback_text, encoding="utf-8")
+    return fallback_text, rounds, True
+
+
 def generate_firmware_bundle(
     project_path: str | Path,
     out_dir: str | Path,
@@ -743,6 +873,9 @@ def generate_firmware_bundle(
     llm_client_fn: Callable[[list[dict[str, str]]], dict[str, Any]] | None = None,
     max_llm_retries: int = 1,
     mcu_designator: str | None = None,
+    llm_model_name: str | None = None,
+    llm_full_suite: bool = False,
+    llm_targets: list[str] | None = None,
 ) -> dict[str, Any]:
     """端到端分析 .eprj3 工程，执行分级安全门禁并写出 board_pins.h、bringup_test.c 与 report.md。"""
     analysis = analyze_project(project_path, mcu_designator=mcu_designator)
@@ -771,41 +904,174 @@ def generate_firmware_bundle(
             "blocking_reasons": blocking,
             "guidance_zh": guidance_zh,
             "pcb_skipped": bool(analysis.get("pcb_skipped")),
+            "power_on_review": analysis.get("power_on_review"),
             "analysis": analysis,
             "files": {"report": str(report_file)},
         }
 
-    llm_summary: dict[str, Any] | None = None
-    extra_files: dict[str, str] = {}
-    if llm_client_fn is not None:
-        llm_res = enhance_with_verification_loop(analysis, llm_client_fn, max_retries=max_llm_retries)
-        header_text = llm_res["header_code"]
-        trace_file = out_path / "llm_trace.json"
-        trace_file.write_text(json.dumps(llm_res.get("trace") or {}, ensure_ascii=False, indent=2), encoding="utf-8")
-        extra_files["llm_trace"] = str(trace_file)
-        llm_summary = {
-            "used": True,
-            "ok": bool(llm_res.get("ok")),
-            "attempts_used": llm_res.get("attempts_used", 0),
-            "repaired_on_retry": bool((llm_res.get("trace") or {}).get("repaired_on_retry")),
-        }
-    else:
-        header_text = render_board_pins_h(analysis)
-
-    bringup_summary = summarize_bringup_topology(analysis)
-    source_text = render_bringup_test_c(analysis)
-
     header_file = out_path / "board_pins.h"
     source_file = out_path / "bringup_test.c"
     report_file = out_path / "report.md"
+    bringup_summary = summarize_bringup_topology(analysis)
+
+    ordered_targets: list[str] = []
+    if llm_client_fn is not None:
+        valid_order = ("pins", "bringup", "report")
+        if llm_targets is not None:
+            raw_set = {str(x).strip() for x in llm_targets if str(x).strip()}
+            ordered_targets = [t for t in valid_order if t in raw_set]
+            if not ordered_targets:
+                raise ValueError("请至少选择 1 个要由模型生成的基础文件")
+        else:
+            ordered_targets = ["pins", "bringup", "report"] if llm_full_suite else ["pins"]
+    target_set = set(ordered_targets)
+
+    llm_summary: dict[str, Any] | None = None
+    extra_files: dict[str, str] = {}
+    trace_payload: dict[str, Any] | None = None
+    generated_files: list[str] = []
+
+    if llm_client_fn is not None:
+        trace_payload = {
+            "project_name": analysis.get("project_name"),
+            "mcu_designator": (analysis.get("mcu") or {}).get("designator"),
+            "targets": ordered_targets,
+        }
+        llm_summary = {
+            "used": True,
+            "full_suite": len(ordered_targets) == 3,
+            "targets": ordered_targets,
+            "generated_files": generated_files,
+            "ok": True,
+            "header_ok": True,
+            "model": llm_model_name or "",
+            "attempts_used": 0,
+            "repaired_on_retry": False,
+        }
+
+    if llm_client_fn is not None and "pins" in target_set:
+        llm_res = enhance_with_verification_loop(analysis, llm_client_fn, max_retries=max_llm_retries)
+        raw_header_code = str(llm_res.get("header_code") or "").strip()
+        if raw_header_code:
+            header_text = prepend_llm_source_banner(
+                raw_header_code,
+                llm_model_name or "configured-llm",
+                is_markdown=False,
+            )
+            generated_files.append("pins")
+        else:
+            header_text = "/* 模型未输出有效的头文件代码块，请查看 verify_trace.log 排查原因。 */\n"
+        res_trace = dict(llm_res.get("trace") or {})
+        if trace_payload is not None:
+            trace_payload.update(res_trace)
+        if llm_summary is not None:
+            llm_summary["header_ok"] = bool(llm_res.get("ok"))
+            llm_summary["attempts_used"] = llm_res.get("attempts_used", 0)
+            llm_summary["repaired_on_retry"] = bool(res_trace.get("repaired_on_retry"))
+    else:
+        header_text = render_board_pins_h(analysis)
 
     header_file.write_text(header_text, encoding="utf-8")
-    source_file.write_text(source_text, encoding="utf-8")
-
     verify_res = verify_generated_header(header_text, analysis.get("mcu"))
-    syntax_res = check_c_syntax(header_file, source_file)
 
-    report_text = render_markdown_report(analysis, drc_zh, verify_res=verify_res, syntax_res=syntax_res)
+    if llm_client_fn is not None and "bringup" in target_set:
+        source_text, source_rounds, source_fb = _generate_bringup_with_llm(
+            analysis,
+            header_file,
+            source_file,
+            header_text,
+            llm_client_fn,
+            max_retries=max_llm_retries,
+        )
+        if not source_fb:
+            source_text = prepend_llm_source_banner(
+                source_text,
+                llm_model_name or "configured-llm",
+                is_markdown=False,
+            )
+            generated_files.append("bringup")
+        source_file.write_text(source_text, encoding="utf-8")
+        syntax_res = check_c_syntax(header_file, source_file)
+        if trace_payload is not None:
+            trace_payload["source_rounds"] = source_rounds
+        if llm_summary is not None:
+            llm_summary["source_ok"] = bool(syntax_res.get("ok")) and not source_fb
+            llm_summary["source_fallback"] = source_fb
+    else:
+        source_text = render_bringup_test_c(analysis)
+        source_file.write_text(source_text, encoding="utf-8")
+        syntax_res = check_c_syntax(header_file, source_file)
+
+    verification_level = resolve_verification_level(verify_res, syntax_res)
+
+    if llm_client_fn is not None and "report" in target_set:
+        report_rounds: list[dict[str, Any]] = []
+        report_fb = False
+        try:
+            rep_resp = llm_client_fn(
+                build_engineering_report_prompt(
+                    analysis,
+                    drc_zh,
+                    verify_res,
+                    syntax_res,
+                    model_name=llm_model_name or "",
+                )
+            )
+            rep_text = _unwrap_markdown_fence(str(rep_resp.get("content") or ""))
+            if not rep_text.strip():
+                raise LlmClientError("模型返回的诊断报告为空")
+            resolved_rep_model = str(rep_resp.get("model") or llm_model_name or "configured-llm")
+            report_text = prepend_llm_source_banner(rep_text, resolved_rep_model, is_markdown=True)
+            generated_files.append("report")
+            report_rounds.append(
+                {
+                    "attempt": 1,
+                    "model": rep_resp.get("model"),
+                    "latency_ms": rep_resp.get("latency_ms"),
+                    "ok": True,
+                }
+            )
+        except Exception as exc:  # noqa: BLE001
+            report_fb = True
+            report_text = render_markdown_report(
+                analysis,
+                drc_zh,
+                verify_res=verify_res,
+                syntax_res=syntax_res,
+                llm_meta=llm_summary,
+            )
+            report_rounds.append({"attempt": 1, "ok": False, "error": str(exc), "fallback": True})
+
+        if trace_payload is not None:
+            trace_payload["report_rounds"] = report_rounds
+        if llm_summary is not None:
+            llm_summary["report_ok"] = not report_fb
+            llm_summary["report_fallback"] = report_fb
+    else:
+        report_text = render_markdown_report(
+            analysis,
+            drc_zh,
+            verify_res=verify_res,
+            syntax_res=syntax_res,
+            llm_meta=None,
+        )
+
+    if llm_summary is not None:
+        ok_flags: list[bool] = []
+        if "pins" in target_set:
+            ok_flags.append(bool(llm_summary.get("header_ok")))
+        if "bringup" in target_set:
+            ok_flags.append(bool(llm_summary.get("source_ok")))
+        if "report" in target_set:
+            ok_flags.append(bool(llm_summary.get("report_ok")))
+        llm_summary["ok"] = all(ok_flags) if ok_flags else True
+        llm_summary["generated_files"] = list(generated_files)
+
+    if trace_payload is not None:
+        trace_file = out_path / "llm_trace.json"
+        trace_file.write_text(json.dumps(trace_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        extra_files["llm_trace"] = str(trace_file)
+
     report_file.write_text(report_text, encoding="utf-8")
 
     llm_ok = True if llm_summary is None else llm_summary["ok"]
@@ -817,6 +1083,8 @@ def generate_firmware_bundle(
         "blocking_reasons": [],
         "guidance_zh": "",
         "pcb_skipped": bool(analysis.get("pcb_skipped")),
+        "verification_level": verification_level,
+        "power_on_review": analysis.get("power_on_review"),
         "bringup_summary": bringup_summary,
         "verification": verify_res,
         "syntax_check": syntax_res,
@@ -837,7 +1105,7 @@ def main(argv: list[str] | None = None) -> int:
     """命令行入口：生成固件桥接产物包并输出校验摘要 JSON。"""
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    parser = argparse.ArgumentParser(description="生成 board_pins.h、bringup_test.c 并执行零幻觉校验")
+    parser = argparse.ArgumentParser(description="生成 board_pins.h、bringup_test.c 并执行引脚网表与语法核验")
     parser.add_argument("project_dir", help=".eprj3 工程目录或索引文件")
     parser.add_argument("--out", required=True, help="产物输出目录")
     parser.add_argument("--mcu", help="手动指定主控芯片位号（如 U1）")

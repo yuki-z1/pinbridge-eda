@@ -45,6 +45,20 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _send_binary(self, status: int, content_type: str, data: bytes, filename: str) -> None:
+        ascii_name = filename.encode("ascii", "ignore").decode("ascii").strip() or "pinbridge_export.zip"
+        utf8_quoted = urllib.parse.quote(filename, safe="")
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header(
+            "Content-Disposition",
+            f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{utf8_quoted}',
+        )
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
     def _read_json_body(self) -> dict[str, Any]:
         length_raw = self.headers.get("Content-Length") or "0"
         try:
@@ -115,13 +129,19 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 )
                 self._send_json(HTTPStatus.OK, res)
             elif route == "/api/generate":
+                raw_targets = body.get("llm_targets")
+                llm_targets = [str(x) for x in raw_targets] if isinstance(raw_targets, list) else None
                 res = service.run_generate(
                     str(body.get("project_path") or ""),
                     mcu_designator=body.get("mcu_designator") or None,
                     allow_warnings=bool(body.get("allow_warnings", False)),
                     use_llm=bool(body.get("use_llm", False)),
+                    llm_targets=llm_targets,
                 )
                 self._send_json(HTTPStatus.OK, res)
+            elif route == "/api/export-zip":
+                zip_name, zip_bytes = service.build_export_zip(body)
+                self._send_binary(HTTPStatus.OK, "application/zip", zip_bytes, zip_name)
             elif route == "/api/advanced-feature":
                 res = service.run_advanced_feature(
                     str(body.get("project_path") or ""),
@@ -154,6 +174,10 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, res)
             elif route == "/api/models":
                 res = service.mutate_models(body)
+                status = HTTPStatus.BAD_REQUEST if res.get("blocked_by_mismatch") else HTTPStatus.OK
+                self._send_json(status, res)
+            elif route == "/api/models/discover":
+                res = service.discover_models_for_web(body)
                 status = HTTPStatus.BAD_REQUEST if res.get("blocked_by_mismatch") else HTTPStatus.OK
                 self._send_json(status, res)
             elif route == "/api/open-app-dir":

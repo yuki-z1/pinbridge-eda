@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -9,6 +10,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -65,6 +67,18 @@ class WebServerTest(unittest.TestCase):
                 exc.close()
             return exc.code, body
 
+    def _post_raw(self, path: str, payload: dict) -> tuple[int, dict[str, str], bytes]:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.base_url}{path}",
+            data=data,
+            headers={"Content-Type": "application/json; charset=utf-8"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            headers = {k.lower(): v for k, v in resp.headers.items()}
+            return resp.status, headers, resp.read()
+
     def test_static_assets_and_decoupling_hygiene(self) -> None:
         for route, expected_mime in [
             ("/", "text/html"),
@@ -88,7 +102,44 @@ class WebServerTest(unittest.TestCase):
         index_html = (static_dir / "index.html").read_text(encoding="utf-8")
         app_js = (static_dir / "app.js").read_text(encoding="utf-8")
         self.assertNotIn("uncfgList", index_html)
+        self.assertNotIn('id="modelList"', index_html)
         self.assertNotIn("高级 AI 助手", index_html + app_js)
+        self.assertIn("formActiveModel", index_html)
+        self.assertIn("btnDiscoverModels", index_html)
+        self.assertIn("discoverPanel", index_html)
+        self.assertIn("discoverSearch", index_html)
+        self.assertIn("btnClearDiscoverSearch", index_html)
+        self.assertIn("btnToggleCustomModel", index_html)
+        self.assertNotIn("exportFileSelect", index_html)
+        self.assertIn("btnExportSingle", index_html)
+        self.assertIn("btnExportSingleToggle", index_html)
+        self.assertIn("exportSingleMenu", index_html)
+        self.assertIn("exportSingleSummary", index_html)
+        self.assertIn("exportSingleList", index_html)
+        self.assertIn("btnLlmGenToggle", index_html)
+        self.assertIn("btnLlmCancel", index_html)
+        self.assertIn("btnAdvCancel", index_html)
+        self.assertIn("btnPackSelectLlm", index_html)
+        self.assertIn("llmGenMenu", index_html)
+        self.assertIn("llmGenList", index_html)
+        self.assertIn("btnLlmConfirmGen", index_html)
+        self.assertIn("btnExportZip", index_html)
+        self.assertIn("btnExportPackToggle", index_html)
+        self.assertIn("exportPackMenu", index_html)
+        self.assertIn("exportPackSummary", index_html)
+        self.assertIn("exportPackList", index_html)
+        self.assertIn("btnPackConfirmZip", index_html)
+        self.assertIn("btnToggleCodeView", index_html)
+        self.assertIn("llmDisclaimerBar", index_html)
+        self.assertIn("使用模型生成后可切换（模型）版", app_js)
+        self.assertIn("本机数据", app_js)
+        self.assertIn("约 4–8 分钟", app_js)
+        self.assertIn("约 2–4 分钟", app_js)
+        self.assertNotIn('id="btnDl"', index_html)
+        self.assertIn("展开模型列表", index_html + app_js)
+        self.assertIn("收起模型列表", app_js)
+        self.assertNotIn("展开推荐模型", index_html + app_js)
+        self.assertNotIn(">推荐<", index_html + app_js)
         self.assertIn("agent-guide-card", index_html)
         self.assertIn("btnCopyAppDir", index_html)
         self.assertIn("btnOpenAppDir", index_html)
@@ -108,6 +159,14 @@ class WebServerTest(unittest.TestCase):
             text = st_file.read_text(encoding="utf-8")
             self.assertIsNone(external_ref_re.search(text), f"{st_file.name} 不应包含外部 HTTP/HTTPS CDN 或远程脚本引用")
             self.assertNotIn("sk-demo", text, f"{st_file.name} 不应包含假密钥 Mock 数据")
+            self.assertNotIn("零幻觉", text, f"{st_file.name} 不应包含营销化措辞")
+            self.assertNotIn("AI 增强", text, f"{st_file.name} 不应包含营销化措辞")
+            self.assertNotIn("AI增强", text, f"{st_file.name} 不应包含营销化措辞")
+
+        for py_file in web_py_dir.glob("*.py"):
+            py_text = py_file.read_text(encoding="utf-8")
+            self.assertNotIn("零幻觉", py_text, f"{py_file.name} 不应包含营销化措辞")
+            self.assertNotIn("AI 增强", py_text, f"{py_file.name} 不应包含营销化措辞")
 
     def test_status_and_analyze_normal_orphan_and_oversized_guard(self) -> None:
         status, _, raw = self._get("/api/status")
@@ -444,6 +503,721 @@ class WebServerTest(unittest.TestCase):
                     self.assertIn('#include "board_pins.h"', f_res["content"])
                     self.assertNotIn("```", f_res["content"])
                     self.assertIn("@pinbridge", captured_prompts[-1][-1]["content"])
+
+    def test_discover_models_remote_dedupe_and_no_key_leak(self) -> None:
+        secret = "sk-discover-secret-token-9988"
+
+        class _FakeResp:
+            def __init__(self, body: dict) -> None:
+                self._raw = json.dumps(body).encode("utf-8")
+
+            def read(self) -> bytes:
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb) -> None:
+                return None
+
+        captured_headers: dict[str, str] = {}
+        captured_urls: list[str] = []
+
+        def _fake_urlopen(req, timeout=12):
+            captured_urls.append(req.full_url)
+            captured_headers.update({k.lower(): v for k, v in req.header_items()})
+            return _FakeResp(
+                {
+                    "data": [
+                        {"id": "qwen-max"},
+                        {"id": "zeta-custom"},
+                        {"id": "qwen-max"},
+                        {"id": "alpha-model"},
+                        {"id": "qwen-plus"},
+                        {"id": ""},
+                    ]
+                }
+            )
+
+        with patch("pinbridge_eda.llm_client._open_url", side_effect=_fake_urlopen):
+            code, res = self._post_json(
+                "/api/models/discover",
+                {
+                    "kind": "preset",
+                    "preset": "aliyun_qwen",
+                    "api_key": secret,
+                },
+            )
+
+        self.assertEqual(code, 200)
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["fallback"])
+        self.assertEqual(res["source"], "remote")
+        self.assertEqual(captured_urls[0], "https://dashscope.aliyuncs.com/compatible-mode/v1/models")
+        self.assertEqual(captured_headers.get("authorization"), f"Bearer {secret}")
+        # 去重并按纯不区分大小写字母序排序（不强行按推荐列表置顶）
+        self.assertEqual(
+            res["models"],
+            ["alpha-model", "qwen-max", "qwen-plus", "zeta-custom"],
+        )
+        self.assertNotIn("recommended_models", res)
+        self.assertNotIn(secret, json.dumps(res, ensure_ascii=False))
+
+    def test_discover_models_reuses_saved_key_without_leak(self) -> None:
+        saved_secret = "sk-saved-real-secret-7766"
+        save_code, save_res = self._post_json(
+            "/api/models",
+            {
+                "action": "save",
+                "kind": "preset",
+                "preset": "deepseek",
+                "api_key": saved_secret,
+            },
+        )
+        self.assertEqual(save_code, 200)
+        saved_id = save_res["configured"][0]["id"]
+
+        class _FakeResp:
+            def read(self) -> bytes:
+                return json.dumps({"data": [{"id": "deepseek-reasoner"}, {"id": "deepseek-chat"}]}).encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb) -> None:
+                return None
+
+        seen_auths: list[str] = []
+
+        def _fake_urlopen(req, timeout=12):
+            headers = {k.lower(): v for k, v in req.header_items()}
+            seen_auths.append(headers.get("authorization", ""))
+            return _FakeResp()
+
+        with patch("pinbridge_eda.llm_client._open_url", side_effect=_fake_urlopen):
+            # 1) 留空 api_key 时复用已保存密钥
+            c1, r1 = self._post_json("/api/models/discover", {"id": saved_id, "kind": "preset", "preset": "deepseek", "api_key": ""})
+            # 2) 传入脱敏掩码时同样复用已保存密钥
+            c2, r2 = self._post_json("/api/models/discover", {"id": saved_id, "kind": "preset", "preset": "deepseek", "api_key": "sk-sav••••7766"})
+
+        self.assertEqual(c1, 200)
+        self.assertEqual(c2, 200)
+        self.assertEqual(seen_auths, [f"Bearer {saved_secret}", f"Bearer {saved_secret}"])
+        self.assertEqual(r1["models"], ["deepseek-chat", "deepseek-reasoner"])
+        self.assertNotIn(saved_secret, json.dumps(r1, ensure_ascii=False))
+        self.assertNotIn(saved_secret, json.dumps(r2, ensure_ascii=False))
+
+    def test_discover_models_graceful_fallback_on_unsupported_endpoint(self) -> None:
+        secret = "sk-fallback-secret-1122"
+        http_404 = urllib.error.HTTPError(
+            url="https://api.anthropic.com/v1/models",
+            code=404,
+            msg="Not Found",
+            hdrs=None,
+            fp=None,
+        )
+        try:
+            with patch("pinbridge_eda.llm_client._open_url", side_effect=http_404):
+                code, res = self._post_json(
+                    "/api/models/discover",
+                    {
+                        "kind": "preset",
+                        "preset": "anthropic_claude",
+                        "api_key": secret,
+                    },
+                )
+        finally:
+            http_404.close()
+        self.assertEqual(code, 200)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["fallback"])
+        self.assertEqual(res["source"], "fallback")
+        self.assertEqual(res["models"], [])
+        self.assertEqual(res["message"], "当前接口不支持自动拉取模型列表，请使用下方手动添加模型 ID。")
+        self.assertNotIn(secret, json.dumps(res, ensure_ascii=False))
+
+        # 网络异常时同样温和降级提示改用手动添加，并屏蔽异常文本中可能携带的密钥
+        net_err = urllib.error.URLError(f"Bearer {secret} connection refused")
+        with patch("pinbridge_eda.llm_client._open_url", side_effect=net_err):
+            c2, r2 = self._post_json(
+                "/api/models/discover",
+                {
+                    "kind": "preset",
+                    "preset": "deepseek",
+                    "api_key": secret,
+                },
+            )
+        self.assertEqual(c2, 200)
+        self.assertTrue(r2["ok"])
+        self.assertTrue(r2["fallback"])
+        self.assertEqual(r2["models"], [])
+        self.assertEqual(r2["message"], "当前接口不支持自动拉取模型列表，请使用下方手动添加模型 ID。")
+        self.assertNotIn(secret, json.dumps(r2, ensure_ascii=False))
+
+        # sk-sp- 错配按量地址时拦截且不发网络请求
+        with patch("pinbridge_eda.llm_client._open_url") as mock_open:
+            c3, r3 = self._post_json(
+                "/api/models/discover",
+                {
+                    "kind": "preset",
+                    "preset": "aliyun_qwen",
+                    "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                    "api_key": "sk-sp-bad-discover-key",
+                },
+            )
+        self.assertEqual(c3, 400)
+        self.assertFalse(r3["ok"])
+        self.assertTrue(r3["blocked_by_mismatch"])
+        mock_open.assert_not_called()
+
+    def test_models_save_and_switch_deduplicates_and_persists_selection(self) -> None:
+        from pinbridge_eda.web.storage import get_data_dir
+
+        # 先验证保存含重复 qwen-max 且指定 selected_model="qwen-plus"
+        code, res = self._post_json(
+            "/api/models",
+            {
+                "action": "save",
+                "kind": "preset",
+                "preset": "aliyun_qwen",
+                "api_key": "sk-test-dedupe-001",
+                "models": ["qwen-max", "qwen-max", "qwen-plus", "  ", "qwen-turbo", "qwen-plus"],
+                "selected_model": "qwen-plus",
+            },
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(res["ok"])
+        saved = res["configured"][0]
+        self.assertEqual(saved["models"], ["qwen-max", "qwen-plus", "qwen-turbo"])
+        self.assertEqual(saved["default_model"], "qwen-plus")
+        self.assertEqual(res["active"]["model"], "qwen-plus")
+
+        # 切换到 qwen-turbo 并验证持久化
+        sw_code, sw_res = self._post_json(
+            "/api/models",
+            {"action": "set_active", "id": saved["id"], "model": "qwen-turbo"},
+        )
+        self.assertEqual(sw_code, 200)
+        self.assertEqual(sw_res["active"]["model"], "qwen-turbo")
+        self.assertEqual(sw_res["configured"][0]["default_model"], "qwen-turbo")
+
+        # 若磁盘遗留历史重复条目，GET /api/models 读取时也会自动去重
+        store_file = get_data_dir() / "web_models.json"
+        raw_store = json.loads(store_file.read_text(encoding="utf-8"))
+        raw_store["configured"][0]["models"] = ["qwen-max", "qwen-max", "qwen-turbo"]
+        store_file.write_text(json.dumps(raw_store, ensure_ascii=False), encoding="utf-8")
+
+        st, _, raw = self._get("/api/models")
+        self.assertEqual(st, 200)
+        refreshed = json.loads(raw.decode("utf-8"))
+        self.assertEqual(refreshed["configured"][0]["models"], ["qwen-max", "qwen-turbo"])
+
+    def test_generate_with_llm_returns_complete_artifacts_and_duration(self) -> None:
+        normal_dir = ROOT / "examples" / "01_normal_stm32_board"
+        save_code, _ = self._post_json(
+            "/api/models",
+            {
+                "action": "save",
+                "kind": "preset",
+                "preset": "deepseek",
+                "api_key": "sk-llm-gen-mock-9900",
+                "models": ["deepseek-chat"],
+                "selected_model": "deepseek-chat",
+            },
+        )
+        self.assertEqual(save_code, 200)
+
+        from pinbridge_eda.firmware_gen import render_board_pins_h, render_bringup_test_c
+        from pinbridge_eda.topology_engine import analyze_project
+
+        analysis = analyze_project(normal_dir)
+        expected_header = render_board_pins_h(analysis)
+        expected_source = render_bringup_test_c(analysis)
+
+        def _fake_llm_client(messages):
+            sys_txt = messages[0]["content"]
+            user_txt = messages[-1]["content"]
+            if "bringup_test.c" in sys_txt:
+                return {
+                    "content": "```c\n/* LLM-SOURCE-MARKER */\n" + expected_source + "\n```",
+                    "model": "deepseek-chat",
+                    "latency_ms": 55,
+                }
+            if "report.md" in user_txt or "工程诊断与上电核查报告" in sys_txt:
+                return {
+                    "content": "```markdown\n# LLM-REPORT-MARKER\n\n> 大模型辅助生成 · 仅供参考\n\n- 模型：deepseek-chat\n```",
+                    "model": "deepseek-chat",
+                    "latency_ms": 38,
+                }
+            return {
+                "content": "```c\n/* LLM-HEADER-MARKER */\n" + expected_header + "\n```",
+                "model": "deepseek-chat",
+                "latency_ms": 42,
+            }
+
+        with patch("pinbridge_eda.web.service.make_openai_client", return_value=_fake_llm_client):
+            code, res = self._post_json(
+                "/api/generate",
+                {"project_path": str(normal_dir), "use_llm": True},
+            )
+
+        self.assertEqual(code, 200, res)
+        self.assertTrue(res["ok"])
+        self.assertIsInstance(res.get("duration_sec"), (int, float))
+        self.assertEqual(res["active_model"]["model"], "deepseek-chat")
+        self.assertTrue(res["llm"]["used"])
+        self.assertTrue(res["llm"]["full_suite"])
+        self.assertTrue(res["llm"]["header_ok"])
+        self.assertTrue(res["llm"]["source_ok"])
+        self.assertTrue(res["llm"]["report_ok"])
+        self.assertTrue(res["llm"]["ok"])
+
+        art = res["artifacts"]
+        self.assertIn("LLM-HEADER-MARKER", art["board_pins_h"])
+        self.assertIn("LLM-SOURCE-MARKER", art["bringup_test_c"])
+        self.assertIn("LLM-REPORT-MARKER", art["report_md"])
+        self.assertIn("C Code #1", art["verify_trace_raw"])
+        self.assertIn("Report #1", art["verify_trace_raw"])
+        self.assertIn("模型：deepseek-chat", art["verify_trace_raw"])
+        self.assertIn("总耗时", art["verify_trace_raw"])
+        self.assertIn("0.04s", art["verify_trace_raw"])
+        self.assertNotIn("零幻觉", art["verify_trace_raw"])
+        self.assertNotIn("零幻觉", art["report_md"])
+
+        from pinbridge_eda.firmware_gen import prepend_llm_source_banner
+
+        dup_c = prepend_llm_source_banner(
+            "/* 生成来源：大模型辅助生成 · 仅供参考，通电与打样前请人工复核 */\n#include \"board_pins.h\"\n",
+            "qwen4-max",
+            is_markdown=False,
+        )
+        self.assertEqual(dup_c.count("生成来源"), 1)
+        self.assertIn("模型：qwen4-max", dup_c)
+        dup_md = prepend_llm_source_banner(
+            "> **生成来源**：大模型辅助生成 · 仅供参考。\n\n# 标题\n",
+            "kimi-k3.1-pro",
+            is_markdown=True,
+        )
+        self.assertEqual(dup_md.count("生成来源"), 1)
+        self.assertIn("模型：`kimi-k3.1-pro`", dup_md)
+
+    def test_advanced_features_return_content_list_blocks_and_reject_empty(self) -> None:
+        from pinbridge_eda.llm_client import chat_completion
+
+        normal_dir = ROOT / "examples" / "01_normal_stm32_board"
+        save_code, _ = self._post_json(
+            "/api/models",
+            {
+                "action": "save",
+                "kind": "preset",
+                "preset": "deepseek",
+                "api_key": "sk-adv-test-key-3344",
+                "models": ["deepseek-chat"],
+                "selected_model": "deepseek-chat",
+            },
+        )
+        self.assertEqual(save_code, 200)
+
+        # 1) 验证 OpenAI 兼容端点返回 list 分段 content block 时能正确拼接提取
+        class _BlockResp:
+            def read(self) -> bytes:
+                return json.dumps(
+                    {
+                        "model": "deepseek-chat",
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": [
+                                        {"type": "text", "text": "第一段"},
+                                        {"type": "reasoning", "text": "不应拼入"},
+                                        {"type": "text", "text": "第二段"},
+                                    ]
+                                }
+                            }
+                        ],
+                    }
+                ).encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb) -> None:
+                return None
+
+        class _FakeOpener:
+            def open(self, _req, timeout=120):
+                return _BlockResp()
+
+        with patch("pinbridge_eda.llm_client.urllib.request.build_opener", return_value=_FakeOpener()):
+            cc_res = chat_completion(
+                "https://api.deepseek.com/v1",
+                "sk-adv-test-key-3344",
+                "deepseek-chat",
+                [{"role": "user", "content": "hi"}],
+            )
+        self.assertEqual(cc_res["content"], "第一段第二段")
+
+        # 2) 实测 3 项高级功能均能返回完整非空正文与耗时
+        def _fake_adv_client(messages):
+            user_txt = messages[-1]["content"]
+            if "board_pins.h" in user_txt:
+                return {
+                    "content": '```c\n#include "board_pins.h"\nvoid adv_driver_init(void) {}\n```',
+                    "model": "deepseek-chat",
+                    "latency_ms": 35,
+                }
+            return {
+                "content": "> 结果仅供参考，通电与打样前请人工复核。\n\n## 高级分析结果\n- 检查 VCC_3V3",
+                "model": "deepseek-chat",
+                "latency_ms": 28,
+            }
+
+        with patch("pinbridge_eda.web.service.make_openai_client", return_value=_fake_adv_client):
+            for fid in ("power_safety", "peripheral_driver", "bom_optimize"):
+                c, r = self._post_json(
+                    "/api/advanced-feature",
+                    {"project_path": str(normal_dir), "feature_id": fid},
+                )
+                self.assertEqual(c, 200, r)
+                self.assertTrue(r["ok"])
+                self.assertTrue(r["content"].strip())
+                self.assertIsInstance(r.get("duration_sec"), (int, float))
+                self.assertIn("仅供参考", r["disclaimer"])
+
+        # 3) 当模型返回空正文时，拒绝假成功并明确返回 HTTP 422
+        with patch(
+            "pinbridge_eda.web.service.make_openai_client",
+            return_value=lambda _msgs: {"content": "   ", "model": "deepseek-chat", "latency_ms": 10},
+        ):
+            empty_code, empty_res = self._post_json(
+                "/api/advanced-feature",
+                {"project_path": str(normal_dir), "feature_id": "power_safety"},
+            )
+        self.assertEqual(empty_code, 422)
+        self.assertFalse(empty_res["ok"])
+        self.assertIn("模型返回内容为空", empty_res["error"])
+
+    def test_export_zip_packages_exact_files_and_sanitizes_names(self) -> None:
+        status, headers, raw_zip = self._post_raw(
+            "/api/export-zip",
+            {
+                "board_name": "01_normal_stm32_board",
+                "view_label": "deepseek-chat",
+                "files": [
+                    {"filename": "board_pins.h", "content": "#define PIN_TEST 1\n"},
+                    {"filename": "../escape/report.md", "content": "# Report\n"},
+                    {"filename": "board_pins.h", "content": "#duplicate should ignore\n"},
+                ],
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("content-type"), "application/zip")
+        disp = headers.get("content-disposition", "")
+        self.assertIn("01_normal_stm32_board_deepseek-chat.zip", disp)
+
+        with zipfile.ZipFile(io.BytesIO(raw_zip), mode="r") as zf:
+            names = sorted(zf.namelist())
+            self.assertEqual(names, ["board_pins.h", "report.md"])
+            self.assertEqual(zf.read("board_pins.h").decode("utf-8"), "#define PIN_TEST 1\n")
+            self.assertEqual(zf.read("report.md").decode("utf-8"), "# Report\n")
+
+    def test_generate_with_llm_partial_targets_skips_unselected_items(self) -> None:
+        from pinbridge_eda.firmware_gen import render_board_pins_h
+        from pinbridge_eda.topology_engine import analyze_project
+
+        normal_dir = ROOT / "examples" / "01_normal_stm32_board"
+        save_code, _ = self._post_json(
+            "/api/models",
+            {
+                "action": "save",
+                "kind": "preset",
+                "preset": "deepseek",
+                "api_key": "sk-partial-test-1122",
+                "models": ["deepseek-chat"],
+                "selected_model": "deepseek-chat",
+            },
+        )
+        self.assertEqual(save_code, 200)
+
+        expected_header = render_board_pins_h(analyze_project(normal_dir))
+        call_prompts: list[str] = []
+
+        def _fake_pins_only_client(messages):
+            call_prompts.append(messages[0]["content"])
+            return {
+                "content": f"```c\n/* LLM-PINS-PARTIAL */\n{expected_header}\n```",
+                "model": "deepseek-chat",
+                "latency_ms": 30,
+            }
+
+        with patch("pinbridge_eda.web.service.make_openai_client", return_value=_fake_pins_only_client):
+            code, res = self._post_json(
+                "/api/generate",
+                {
+                    "project_path": str(normal_dir),
+                    "use_llm": True,
+                    "llm_targets": ["pins"],
+                },
+            )
+
+        self.assertEqual(code, 200, res)
+        self.assertTrue(res["ok"])
+        self.assertEqual(len(call_prompts), 1)
+        self.assertIn("board_pins.h", call_prompts[0])
+        llm_info = res.get("llm") or {}
+        self.assertEqual(llm_info.get("targets"), ["pins"])
+        self.assertEqual(llm_info.get("generated_files"), ["pins"])
+        art = res["artifacts"]
+        self.assertIn("/* LLM-PINS-PARTIAL */", art["board_pins_h"])
+        self.assertIn("生成来源：大模型辅助生成", art["board_pins_h"])
+        self.assertIn("本机按原理图网表提取（非大模型生成）", art["bringup_test_c"])
+        self.assertIn("本机按原理图网表提取（非大模型生成）", art["report_md"])
+        self.assertNotIn("大模型辅助生成", art["report_md"])
+
+    def test_advanced_features_parallel_requests_and_bom_aggregation(self) -> None:
+        import concurrent.futures
+        from pinbridge_eda.llm_client import build_advanced_feature_prompt
+        from pinbridge_eda.topology_engine import analyze_project
+
+        normal_dir = ROOT / "examples" / "01_normal_stm32_board"
+        ana = analyze_project(normal_dir, include_layout_preview=True)
+        bom_msgs = build_advanced_feature_prompt("bom_optimize", ana)
+        bom_user = bom_msgs[-1]["content"]
+        self.assertIn('"bom_groups"', bom_user)
+        self.assertNotIn('"signal_pins"', bom_user)
+
+        from pinbridge_eda.firmware_gen import render_board_pins_h
+
+        drv_msgs = build_advanced_feature_prompt("peripheral_driver", ana, board_pins_h=render_board_pins_h(ana))
+        drv_user = drv_msgs[-1]["content"]
+        self.assertIn('"peripherals_summary"', drv_user)
+        self.assertNotIn('"signal_pins"', drv_user)
+
+        save_code, _ = self._post_json(
+            "/api/models",
+            {
+                "action": "save",
+                "kind": "preset",
+                "preset": "deepseek",
+                "api_key": "sk-parallel-test-4455",
+                "models": ["deepseek-chat"],
+                "selected_model": "deepseek-chat",
+            },
+        )
+        self.assertEqual(save_code, 200)
+
+        def _fake_parallel_client(messages):
+            sys_txt = messages[0]["content"]
+            if "上电前安全核查清单" in sys_txt:
+                return {"content": "> 结果仅供参考，通电与打样前请人工复核。\n\n## 安全核查并发返回", "model": "deepseek-chat", "latency_ms": 20}
+            if "外设驱动模板" in sys_txt:
+                return {"content": '```c\n#include "board_pins.h"\n/* 并行驱动模板 */\nvoid par_drv(void) {}\n```', "model": "deepseek-chat", "latency_ms": 20}
+            return {"content": "> 结果仅供参考，通电与打样前请人工复核。\n\n## BOM 聚合优化并发返回", "model": "deepseek-chat", "latency_ms": 20}
+
+        fids = ("power_safety", "peripheral_driver", "bom_optimize")
+        with patch("pinbridge_eda.web.service.make_openai_client", return_value=_fake_parallel_client):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+                futs = {
+                    fid: pool.submit(
+                        self._post_json,
+                        "/api/advanced-feature",
+                        {"project_path": str(normal_dir), "feature_id": fid},
+                    )
+                    for fid in fids
+                }
+                results = {fid: fut.result(timeout=15) for fid, fut in futs.items()}
+
+        self.assertEqual(results["power_safety"][0], 200)
+        self.assertIn("安全核查并发返回", results["power_safety"][1]["content"])
+        self.assertIn("生成来源", results["power_safety"][1]["content"])
+        self.assertEqual(results["peripheral_driver"][0], 200)
+        self.assertIn("并行驱动模板", results["peripheral_driver"][1]["content"])
+        self.assertIn("生成来源：大模型辅助生成", results["peripheral_driver"][1]["content"])
+        self.assertEqual(results["bom_optimize"][0], 200)
+        self.assertIn("BOM 聚合优化并发返回", results["bom_optimize"][1]["content"])
+        self.assertIn("生成来源", results["bom_optimize"][1]["content"])
+
+    def test_chat_completion_sse_stream_and_friendly_timeout_error(self) -> None:
+        from pinbridge_eda.llm_client import LlmClientError, chat_completion
+
+        sse_lines = [
+            b'data: {"model":"deepseek-reasoner","choices":[{"delta":{"reasoning_content":"thinking..."}}]}\n',
+            b'data: {"model":"deepseek-reasoner","choices":[{"delta":{"content":"```c\\n"}}]}\n',
+            b'data: {"model":"deepseek-reasoner","choices":[{"delta":{"content":"#define TEST 1\\n```"}}]}\n',
+            b"data: [DONE]\n",
+        ]
+
+        class _SseResp:
+            headers = {"Content-Type": "text/event-stream; charset=utf-8"}
+
+            def __init__(self) -> None:
+                self._idx = 0
+
+            def readline(self) -> bytes:
+                if self._idx >= len(sse_lines):
+                    return b""
+                line = sse_lines[self._idx]
+                self._idx += 1
+                return line
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb) -> None:
+                return None
+
+        class _SseOpener:
+            def open(self, _req, timeout=180):
+                return _SseResp()
+
+        with patch("pinbridge_eda.llm_client.urllib.request.build_opener", return_value=_SseOpener()):
+            res = chat_completion(
+                "https://api.deepseek.com/v1",
+                "sk-sse-test",
+                "deepseek-reasoner",
+                [{"role": "user", "content": "hi"}],
+            )
+        self.assertEqual(res["model"], "deepseek-reasoner")
+        self.assertIn("#define TEST 1", res["content"])
+        self.assertNotIn("thinking...", res["content"])
+
+        class _TimeoutOpener:
+            def open(self, _req, timeout=180):
+                raise TimeoutError("The read operation timed out")
+
+        with patch("pinbridge_eda.llm_client.urllib.request.build_opener", return_value=_TimeoutOpener()):
+            with self.assertRaises(LlmClientError) as ctx:
+                chat_completion(
+                    "https://api.deepseek.com/v1",
+                    "sk-timeout-test",
+                    "deepseek-reasoner",
+                    [{"role": "user", "content": "hi"}],
+                    timeout_sec=180,
+                    retry_policy="none",
+                )
+        err_msg = str(ctx.exception)
+        self.assertIn("无任何新数据返回", err_msg)
+        self.assertNotIn("The read operation timed out", err_msg)
+        self.assertNotIn("sk-timeout-test", err_msg)
+
+        # 验证流式默认 (max_total_sec=None) 只要还在持续输出就不会被中断
+        import time as _time
+
+        continuing_chunks = [
+            b'data: {"model":"slow-model","choices":[{"delta":{"reasoning_content":"step 1"}}]}\n',
+            b'data: {"model":"slow-model","choices":[{"delta":{"content":"PART_A_"}}]}\n',
+            b'data: {"model":"slow-model","choices":[{"delta":{"content":"PART_B"}}]}\n',
+            b"data: [DONE]\n",
+        ]
+
+        class _ContinuingSlowResp:
+            headers = {"Content-Type": "text/event-stream; charset=utf-8"}
+
+            def __init__(self) -> None:
+                self._idx = 0
+
+            def readline(self) -> bytes:
+                if self._idx >= len(continuing_chunks):
+                    return b""
+                _time.sleep(0.02)
+                line = continuing_chunks[self._idx]
+                self._idx += 1
+                return line
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb) -> None:
+                return None
+
+        class _ContinuingSlowOpener:
+            def open(self, _req, timeout=120):
+                return _ContinuingSlowResp()
+
+        with patch("pinbridge_eda.llm_client.urllib.request.build_opener", return_value=_ContinuingSlowOpener()):
+            cont_res = chat_completion(
+                "https://api.deepseek.com/v1",
+                "sk-cont-test",
+                "slow-model",
+                [{"role": "user", "content": "hi"}],
+            )
+        self.assertEqual(cont_res["content"], "PART_A_PART_B")
+
+        # 若显式传入 max_total_sec，则在超出总预算时立刻熔断止损
+        class _SlowStreamResp:
+            headers = {"Content-Type": "text/event-stream; charset=utf-8"}
+
+            def readline(self) -> bytes:
+                _time.sleep(0.03)
+                return b'data: {"model":"slow-model","choices":[{"delta":{"reasoning_content":"still thinking"}}]}\n'
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb) -> None:
+                return None
+
+        class _SlowStreamOpener:
+            def open(self, _req, timeout=120):
+                return _SlowStreamResp()
+
+        with patch("pinbridge_eda.llm_client.urllib.request.build_opener", return_value=_SlowStreamOpener()):
+            with self.assertRaises(LlmClientError) as dl_ctx:
+                chat_completion(
+                    "https://api.deepseek.com/v1",
+                    "sk-deadline-test",
+                    "slow-model",
+                    [{"role": "user", "content": "hi"}],
+                    timeout_sec=30,
+                    max_total_sec=0.05,
+                    retry_policy="none",
+                )
+        self.assertIn("总耗时超过", str(dl_ctx.exception))
+
+        # 验证 kimi-k3 等模型不支持 temperature=0.1 返回 400 时自动剥离 temperature 并重发成功
+        import io as _io
+        import urllib.error as _uerr
+
+        seen_bodies: list[dict] = []
+
+        class _TempOkResp:
+            headers = {"Content-Type": "application/json"}
+
+            def read(self) -> bytes:
+                return json.dumps({"model": "kimi-k3", "choices": [{"message": {"content": "OK_NO_TEMP"}}]}).encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb) -> None:
+                return None
+
+        class _TempFallbackOpener2:
+            def open(self, req, timeout=120):
+                body = json.loads(req.data.decode("utf-8"))
+                seen_bodies.append(body)
+                if "temperature" in body:
+                    raise _uerr.HTTPError(
+                        req.full_url,
+                        400,
+                        "Bad Request",
+                        {},
+                        _io.BytesIO(b'{"error":{"message":"Parameter \'temperature\'=0.1 is not supported for kimi-k3 model."}}'),
+                    )
+                return _TempOkResp()
+
+        with patch("pinbridge_eda.llm_client.urllib.request.build_opener", return_value=_TempFallbackOpener2()):
+            temp_res = chat_completion(
+                "https://api.moonshot.cn/v1",
+                "sk-kimi-test",
+                "kimi-k3",
+                [{"role": "user", "content": "hi"}],
+                retry_policy="none",
+            )
+        self.assertEqual(temp_res["content"], "OK_NO_TEMP")
+        self.assertEqual(len(seen_bodies), 2)
+        self.assertIn("temperature", seen_bodies[0])
+        self.assertNotIn("temperature", seen_bodies[1])
 
 
 if __name__ == "__main__":

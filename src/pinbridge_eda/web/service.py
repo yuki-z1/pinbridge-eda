@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import io
 import json
 import os
 import re
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import time
 import urllib.parse
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +33,7 @@ from pinbridge_eda.eda_bridge import (
 from pinbridge_eda.eprj3_parser import parse_eprj3_project
 from pinbridge_eda.firmware_gen import (
     generate_firmware_bundle,
+    prepend_llm_source_banner,
     render_board_pins_h,
     translate_drc_violations,
 )
@@ -40,8 +43,11 @@ from pinbridge_eda.llm_client import (
     PROVIDER_PRESETS,
     SUBSCRIPTION_ENDPOINTS,
     _extract_code_block,
+    _unwrap_markdown_fence,
     build_advanced_feature_prompt,
     check_subscription_endpoint_mismatch,
+    dedupe_model_ids,
+    discover_models,
     make_openai_client,
 )
 from pinbridge_eda.topology_engine import analyze_project
@@ -106,7 +112,7 @@ def _example_catalog() -> list[tuple[str, str, str, Path]]:
         (
             "01_normal_stm32_board",
             "示例1 · 正常开发板（STM32）",
-            "健康电路板 · 验证零幻觉生成代码与编译通过",
+            "健康电路板 · 验证引脚网表核对代码生成与编译通过",
             ex_root / "01_normal_stm32_board",
         ),
         (
@@ -615,8 +621,11 @@ def _build_verify_trace(
     analysis: dict[str, Any],
     bundle: dict[str, Any],
     llm_trace_data: dict[str, Any] | None,
+    *,
+    active_model: dict[str, Any] | None = None,
+    duration_sec: float | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
-    """将门禁拦截、零幻觉校验、C 编译结果与 LLM 自修复轨迹统一整理为结构化步骤列表与文本日志。"""
+    """将门禁拦截、网表一致性核对、C 编译结果与 LLM 自修复轨迹统一整理为结构化步骤列表与文本日志。"""
     steps: list[dict[str, Any]] = [
         {
             "t": "Step 1",
@@ -653,12 +662,14 @@ def _build_verify_trace(
             for r in llm_trace_data["rounds"]:
                 ver = r.get("verification") or {}
                 att = r.get("attempt", 1)
+                lat_ms = r.get("latency_ms")
+                lat_suffix = f" · {round(float(lat_ms) / 1000.0, 2)}s" if isinstance(lat_ms, (int, float)) else ""
                 if ver.get("ok"):
                     steps.append(
                         {
                             "t": f"LLM #{att}",
                             "kind": "done",
-                            "title": f"模型生成通过零幻觉校验（覆盖 {ver.get('checked_pins', 0)}/{ver.get('expected_signal_pins', 0)} 信号脚）",
+                            "title": f"头文件模型输出已通过引脚网表核对（覆盖 {ver.get('checked_pins', 0)}/{ver.get('expected_signal_pins', 0)} 信号脚{lat_suffix}）",
                         }
                     )
                 else:
@@ -666,10 +677,63 @@ def _build_verify_trace(
                         {
                             "t": f"LLM #{att}",
                             "kind": "intercept",
-                            "title": f"模型第 {att} 轮输出被零幻觉裁判拦截",
+                            "title": f"头文件模型第 {att} 轮输出未通过引脚网表核对（已拦截{lat_suffix}）",
                             "reason": "；".join((ver.get("errors") or [])[:3]) or "存在网表不一致宏定义",
                             "fix": "已将精准错误回传模型触发自修复重试" if r.get("feedback_sent") else "已达到最大重试次数",
                             "result": "等待下一轮修正" if r.get("feedback_sent") else "未通过门禁",
+                            "resultOk": False,
+                        }
+                    )
+
+        if llm_trace_data and llm_trace_data.get("source_rounds"):
+            for sr in llm_trace_data["source_rounds"]:
+                s_att = sr.get("attempt", 1)
+                s_lat_ms = sr.get("latency_ms")
+                s_lat_suffix = f" · {round(float(s_lat_ms) / 1000.0, 2)}s" if isinstance(s_lat_ms, (int, float)) else ""
+                if sr.get("ok"):
+                    steps.append(
+                        {
+                            "t": f"C Code #{s_att}",
+                            "kind": "done",
+                            "title": f"自检代码模型输出已通过语法/编译检查（{sr.get('compiler') or '静态语法'}{s_lat_suffix}）",
+                        }
+                    )
+                else:
+                    s_errs = sr.get("errors") or ([sr["error"]] if sr.get("error") else [])
+                    steps.append(
+                        {
+                            "t": f"C Code #{s_att}",
+                            "kind": "intercept",
+                            "title": f"自检代码模型第 {s_att} 轮检查未通过{s_lat_suffix}",
+                            "reason": "；".join(str(x) for x in s_errs[:3]) or "存在语法或编译器错误",
+                            "fix": "已回退本机确定性自检模板" if sr.get("fallback") else "已将报错回传模型重试修正",
+                            "result": "已回退安全模板" if sr.get("fallback") else "等待下一轮修正",
+                            "resultOk": False,
+                        }
+                    )
+
+        if llm_trace_data and llm_trace_data.get("report_rounds"):
+            for rr in llm_trace_data["report_rounds"]:
+                r_att = rr.get("attempt", 1)
+                r_lat_ms = rr.get("latency_ms")
+                r_lat_suffix = f" · {round(float(r_lat_ms) / 1000.0, 2)}s" if isinstance(r_lat_ms, (int, float)) else ""
+                if rr.get("ok"):
+                    steps.append(
+                        {
+                            "t": f"Report #{r_att}",
+                            "kind": "done",
+                            "title": f"诊断报告模型输出完成（基于真实网表与实测校验数据{r_lat_suffix}）",
+                        }
+                    )
+                else:
+                    steps.append(
+                        {
+                            "t": f"Report #{r_att}",
+                            "kind": "intercept",
+                            "title": f"诊断报告模型生成异常：{rr.get('error') or '返回为空'}{r_lat_suffix}",
+                            "reason": str(rr.get("error") or "请求或内容异常"),
+                            "fix": "已回退本机结构化诊断报告模板",
+                            "result": "已回退标准报告",
                             "resultOk": False,
                         }
                     )
@@ -681,7 +745,7 @@ def _build_verify_trace(
                 {
                     "t": "Verify",
                     "kind": "done",
-                    "title": f"零幻觉逐行核对通过 · {ver.get('checked_pins', 0)}/{ver.get('expected_signal_pins', 0)} 信号脚覆盖 100%",
+                    "title": f"引脚与网表逐一核对一致 · {ver.get('checked_pins', 0)}/{ver.get('expected_signal_pins', 0)} 信号脚覆盖 100%",
                 }
             )
         else:
@@ -719,8 +783,22 @@ def _build_verify_trace(
                 }
             )
 
+    llm_meta = bundle.get("llm") or {}
+    model_label = str(
+        (active_model or {}).get("model")
+        or llm_meta.get("model")
+        or ""
+    ).strip()
+    is_llm_run = bool(model_label or llm_meta.get("used"))
+    dur_suffix = f" · 总耗时 {duration_sec:.1f}s" if duration_sec is not None else ""
+    if is_llm_run:
+        source_line = f"生成来源：大模型辅助生成（模型：{model_label or '已配置大模型'}）{dur_suffix}"
+    else:
+        source_line = f"生成来源：本机按原理图网表提取（非大模型生成）{dur_suffix}"
+
     raw_lines = [
         f"校验轨迹 · {analysis.get('project_name') or '未命名工程'} · {(mcu or {}).get('name', '未识别主控')}",
+        source_line,
         "-" * 60,
     ]
     for st in steps:
@@ -737,13 +815,17 @@ def run_generate(
     mcu_designator: str | None = None,
     allow_warnings: bool = False,
     use_llm: bool = False,
+    llm_targets: list[str] | None = None,
 ) -> dict[str, Any]:
     """执行真实代码生成与校验门禁，返回生成的全部文件内容与轨迹。"""
+    t0 = time.monotonic()
     validated = validate_project_path(project_path)
-    out_dir = get_data_dir() / "runs" / _slugify(validated.stem if validated.is_file() else validated.name)
+    base_slug = _slugify(validated.stem if validated.is_file() else validated.name)
+    out_dir = get_data_dir() / "runs" / (f"{base_slug}_llm" if use_llm else base_slug)
 
     llm_client_fn = None
     active_model_used: dict[str, Any] | None = None
+    model_name = ""
     if use_llm:
         store = load_models_store()
         active = store.get("active") or {}
@@ -752,13 +834,16 @@ def run_generate(
         if chosen is None:
             raise ValueError("尚未配置或选择生效模型，请先到「模型设置」填入密钥")
         models = chosen.get("models") or []
-        model_name = active.get("model") or (models[0] if models else "") or chosen.get("name")
+        model_name = str(active.get("model") or (models[0] if models else "") or chosen.get("name") or "")
+        proto_raw = chosen.get("protocol")
+        resolved_proto = None if proto_raw in {None, "", "auto"} else str(proto_raw)
         llm_client_fn = make_openai_client(
             provider_id=chosen.get("preset") or "custom",
             api_key=chosen.get("api_key") or "",
             model=model_name,
             base_url=chosen.get("base_url") or None,
-            protocol=chosen.get("protocol") or None,
+            protocol=resolved_proto,
+            retry_policy=str(chosen.get("retry") or "default"),
         )
         active_model_used = {"id": chosen.get("id"), "name": chosen.get("name"), "model": model_name}
 
@@ -768,6 +853,9 @@ def run_generate(
         allow_warnings=allow_warnings,
         llm_client_fn=llm_client_fn,
         mcu_designator=mcu_designator or None,
+        llm_model_name=model_name or None,
+        llm_full_suite=use_llm,
+        llm_targets=llm_targets,
     )
     analysis = bundle["analysis"]
     files_map = bundle.get("files") or {}
@@ -786,7 +874,14 @@ def run_generate(
         except json.JSONDecodeError:
             llm_trace_data = None
 
-    trace_steps, trace_raw = _build_verify_trace(analysis, bundle, llm_trace_data)
+    duration_sec = round(time.monotonic() - t0, 1)
+    trace_steps, trace_raw = _build_verify_trace(
+        analysis,
+        bundle,
+        llm_trace_data,
+        active_model=active_model_used,
+        duration_sec=duration_sec,
+    )
 
     return {
         "ok": bool(bundle.get("ok")),
@@ -798,6 +893,8 @@ def run_generate(
         "pcb_skipped": bool(bundle.get("pcb_skipped")),
         "verification": bundle.get("verification"),
         "syntax_check": bundle.get("syntax_check"),
+        "llm": bundle.get("llm"),
+        "duration_sec": duration_sec,
         "active_model": active_model_used,
         "output_dir": str(out_dir),
         "artifacts": {
@@ -809,6 +906,46 @@ def run_generate(
         },
         "analysis": analysis,
     }
+
+
+def _safe_zip_part(raw: str, fallback: str) -> str:
+    """清理用于 ZIP 文件名的板卡名或模型名，避免非法路径字符。"""
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", str(raw or "").strip())
+    cleaned = re.sub(r"\s+", "_", cleaned).strip("._")
+    return cleaned[:80] or fallback
+
+
+def build_export_zip(payload: dict[str, Any]) -> tuple[str, bytes]:
+    """将当前视图下已生成的文件在内存中打包为 ZIP 字节流返回。"""
+    raw_files = payload.get("files")
+    if not isinstance(raw_files, list) or not raw_files:
+        raise ValueError("当前视图下没有可打包的已生成文件")
+
+    board_part = _safe_zip_part(str(payload.get("board_name") or ""), "PinBridgeBoard")
+    view_part = _safe_zip_part(str(payload.get("view_label") or ""), "本机提取")
+    zip_filename = f"{board_part}_{view_part}.zip"
+
+    buf = io.BytesIO()
+    written_names: set[str] = set()
+    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for item in raw_files:
+            if not isinstance(item, dict):
+                continue
+            raw_name = str(item.get("filename") or "").strip().replace("\\", "/")
+            base_name = Path(raw_name).name
+            safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", base_name).strip(".")
+            content = item.get("content")
+            if not safe_name or content is None:
+                continue
+            if safe_name in written_names:
+                continue
+            written_names.add(safe_name)
+            zf.writestr(safe_name, str(content).encode("utf-8"))
+
+    if not written_names:
+        raise ValueError("未包含有效的可导出文件内容")
+
+    return zip_filename, buf.getvalue()
 
 
 def run_advanced_feature(
@@ -860,11 +997,25 @@ def run_advanced_feature(
         model=model_name,
         base_url=chosen.get("base_url") or None,
         protocol=None if chosen.get("protocol") in {None, "", "auto"} else chosen.get("protocol"),
+        retry_policy=str(chosen.get("retry") or "default"),
+        timeout_sec=120,
+        max_total_sec=None,
+        max_tokens=None,
     )
+    t0 = time.monotonic()
     messages = build_advanced_feature_prompt(feature_id, analysis, board_pins_h=board_pins_h)
     resp = client_fn(messages)
     raw_content = str(resp.get("content") or "").strip()
-    content = _extract_code_block(raw_content) if feat["content_type"] == "c" else raw_content
+    content = _extract_code_block(raw_content) if feat["content_type"] == "c" else _unwrap_markdown_fence(raw_content)
+    if not content.strip():
+        raise LlmClientError("模型返回内容为空，请重试或切换其他模型")
+    resolved_model = str(resp.get("model") or model_name)
+    content = prepend_llm_source_banner(
+        content,
+        resolved_model,
+        is_markdown=(feat["content_type"] != "c"),
+    )
+    duration_sec = round(time.monotonic() - t0, 1)
 
     return {
         "ok": True,
@@ -874,9 +1025,10 @@ def run_advanced_feature(
         "filename": feat["filename"],
         "content_type": feat["content_type"],
         "content": content,
-        "model": str(resp.get("model") or model_name),
+        "model": resolved_model,
         "provider_name": str(chosen.get("name") or ""),
         "latency_ms": resp.get("latency_ms"),
+        "duration_sec": duration_sec,
         "disclaimer": "需接入大模型 · 结果仅供参考，通电与打样前请人工复核",
     }
 
@@ -1360,6 +1512,50 @@ def get_models_state() -> dict[str, Any]:
     }
 
 
+def discover_models_for_web(payload: dict[str, Any]) -> dict[str, Any]:
+    """代理检测可用模型列表；编辑已保存配置未重输密钥时自动复用本机已存密钥，绝不回传明文 Key。"""
+    store = load_models_store()
+    configured: list[dict[str, Any]] = list(store.get("configured") or [])
+    edit_id = str(payload.get("id") or "").strip()
+    kind = str(payload.get("kind") or "preset").strip()
+    preset_id = str(payload.get("preset") or payload.get("provider") or "").strip()
+    raw_key = str(payload.get("api_key") or "").strip()
+    raw_base_url = str(payload.get("base_url") or "").strip()
+    raw_proto = str(payload.get("protocol") or "").strip()
+
+    existing = None
+    if edit_id:
+        existing = next((m for m in configured if m.get("id") == edit_id), None)
+    if existing is None and kind == "preset" and preset_id:
+        existing = next((m for m in configured if m.get("kind") == "preset" and m.get("preset") == preset_id), None)
+
+    if not raw_key or "••••" in raw_key:
+        resolved_key = str(existing.get("api_key") or "") if existing else ""
+    else:
+        resolved_key = raw_key
+
+    effective_pid = preset_id or (str(existing.get("preset") or "") if existing and existing.get("kind") == "preset" else "")
+    preset_base = str((PROVIDER_PRESETS.get(effective_pid) or {}).get("base_url") or "").strip()
+    resolved_base_url = raw_base_url or (str(existing.get("base_url") or "").strip() if existing else "") or preset_base
+
+    if raw_proto and raw_proto != "auto":
+        resolved_proto: str | None = raw_proto
+    elif existing and existing.get("protocol") not in {None, "", "auto"}:
+        resolved_proto = str(existing.get("protocol"))
+    else:
+        resolved_proto = None
+
+    res = discover_models(
+        resolved_base_url,
+        resolved_key,
+        provider_id=effective_pid or None,
+        protocol=resolved_proto,
+    )
+    # 二次剥离安全兜底：绝不向前端返回任何密钥字段
+    res.pop("api_key", None)
+    return res
+
+
 def mutate_models(payload: dict[str, Any]) -> dict[str, Any]:
     """保存、切换或删除本机模型配置，含 sk-sp- 与按量地址错配硬阻断。"""
     action = str(payload.get("action") or "save")
@@ -1386,8 +1582,9 @@ def mutate_models(payload: dict[str, Any]) -> dict[str, Any]:
             api_key = str(found.get("api_key") or "")
             base_url = str(found.get("base_url") or "")
             protocol = None if found.get("protocol") in {None, "", "auto"} else str(found.get("protocol"))
-            models_list = found.get("models") or []
-            model_name = str(payload.get("model") or (models_list[0] if models_list else "") or found.get("name") or "")
+            models_list = dedupe_model_ids(found.get("models") or [])
+            default_choice = str(found.get("default_model") or (models_list[0] if models_list else ""))
+            model_name = str(payload.get("model") or default_choice or found.get("name") or "")
         else:
             provider_id = str(payload.get("preset") or payload.get("custom_id") or "custom").strip()
             api_key = str(payload.get("api_key") or "").strip()
@@ -1429,8 +1626,15 @@ def mutate_models(payload: dict[str, Any]) -> dict[str, Any]:
         found = next((m for m in configured if m.get("id") == target_id), None)
         if not found:
             raise ValueError("未找到指定的模型配置")
-        models = found.get("models") or []
-        chosen_model = str(payload.get("model") or (models[0] if models else found.get("name") or target_id))
+        models = dedupe_model_ids(found.get("models") or [])
+        default_choice = str(found.get("default_model") or (models[0] if models else ""))
+        chosen_model = str(payload.get("model") or default_choice or found.get("name") or target_id).strip()
+        if chosen_model and chosen_model not in models:
+            models = dedupe_model_ids([*models, chosen_model])
+        found["models"] = models
+        if chosen_model:
+            found["default_model"] = chosen_model
+        store["configured"] = configured
         store["active"] = {"id": target_id, "name": found.get("name"), "model": chosen_model}
         save_models_store(store)
         return get_models_state()
@@ -1510,8 +1714,12 @@ def mutate_models(payload: dict[str, Any]) -> dict[str, Any]:
                 **to_public_models_view(store),
             }
 
-        models_in = [str(m).strip() for m in (payload.get("models") or []) if str(m).strip()]
-        models = models_in or [m for m in default_models if m]
+        models_in = dedupe_model_ids(payload.get("models") or [])
+        models = models_in or dedupe_model_ids(default_models)
+        selected_model = str(payload.get("selected_model") or payload.get("active_model") or "").strip()
+        if selected_model:
+            models = dedupe_model_ids([*models, selected_model])
+        chosen_model = selected_model or (models[0] if models else name)
         entry_id = existing.get("id") if existing else (preset_id if kind == "preset" else f"custom_{payload.get('custom_id')}_{int(time.time())}")
 
         record = {
@@ -1523,6 +1731,7 @@ def mutate_models(payload: dict[str, Any]) -> dict[str, Any]:
             "protocol": protocol,
             "retry": str(payload.get("retry") or "default"),
             "models": models,
+            "default_model": chosen_model,
             "api_key": resolved_key,
         }
 
@@ -1539,7 +1748,7 @@ def mutate_models(payload: dict[str, Any]) -> dict[str, Any]:
             store["active"] = {
                 "id": entry_id,
                 "name": name,
-                "model": models[0] if models else name,
+                "model": chosen_model,
             }
 
         save_models_store(store)
