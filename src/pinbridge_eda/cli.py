@@ -131,6 +131,9 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
 
     if analysis.get("resolved_from_subdir"):
         print(f"提示: 检测到传入路径为工程子目录，已自动向上定位到工程根目录: {analysis.get('project_root')}")
+    health = analysis.get("project_health") or {}
+    if health.get("is_orphan_index"):
+        print("提示: 检测到当前 .eprj3 缺少同目录配套原理图文件，请保留完整工程文件夹后再打开。")
     print(
         f"工程: {analysis['project_name'] or proj_path} | "
         f"器件: {analysis['component_count']} | 网络: {analysis['net_count']} | "
@@ -150,6 +153,8 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
                 pol = p.get("polarity_summary")
                 pol_suffix = f" | 极性: {pol}" if pol else ""
                 print(f"  Pin {p['pin_num']:>2} ({p['pin_name']:<12}) [{p['role']:<10}] -> {p['net']} :: {peers}{pol_suffix}")
+    elif not health.get("is_orphan_index") and health.get("has_schematics"):
+        print("识别主控: 未检测到主控 MCU（已保留网表与 BOM 体检结果；如为冷门主控可通过 --mcu <位号> 手动指定）")
     if live_data is not None:
         print(
             f"实时编辑器: session={live_data['session_id']} | 在线器件={live_data['component_count']} | "
@@ -191,14 +196,18 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         print(json.dumps(compact, ensure_ascii=False, indent=2))
     else:
         if result.get("blocked"):
-            print("安全门禁阻断：以下风险未消除前拒绝生成固件头文件：")
-            for reason in result.get("blocking_reasons") or []:
-                print(f"  - {reason}")
-            if result.get("guidance_zh"):
-                print(f"处理建议: {result['guidance_zh']}")
-            if compact.get("live_fallback_hint"):
-                print(f"提示: {compact['live_fallback_hint']}")
-            print(f"诊断报告已写出: {result['files'].get('report')}")
+            if result.get("block_category") == "NO_MCU_FOUND":
+                print("提示: 未检测到主控 MCU，已保留网表与 BOM 体检结果并自动跳过固件生成；如为冷门主控可通过 --mcu <位号> 手动指定。")
+                print(f"体检与 BOM 报告已写出: {result['files'].get('report')}")
+            else:
+                print("安全门禁阻断：以下风险未消除前拒绝生成固件头文件：")
+                for reason in result.get("blocking_reasons") or []:
+                    print(f"  - {reason}")
+                if result.get("guidance_zh"):
+                    print(f"处理建议: {result['guidance_zh']}")
+                if compact.get("live_fallback_hint"):
+                    print(f"提示: {compact['live_fallback_hint']}")
+                print(f"诊断报告已写出: {result['files'].get('report')}")
         else:
             ver = result.get("verification") or {}
             syn = result.get("syntax_check") or {}

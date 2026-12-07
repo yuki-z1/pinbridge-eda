@@ -95,12 +95,12 @@ def _classify_blocking_gate(analysis: dict[str, Any]) -> tuple[str | None, list[
     """分级门禁检查：严格区分「文件不完整/空壳工程」、「解析/电气错误」与「图纸层缺少主控」。"""
     health = analysis.get("project_health") or {}
     if health.get("is_orphan_index") or (health and not health.get("has_schematics")):
-        summary = health.get("summary_zh") or "仅找到索引文件或缺少 sch/*/*.esch2 原理图图纸"
+        summary = health.get("summary_zh") or "检测到当前 .eprj3 缺少同目录配套原理图文件（sch/*/*.esch2）"
         return (
             "INCOMPLETE_PROJECT",
             [f"工程文件不完整：{summary}"],
-            "这不是电路或主控识别的问题：你选中的目录缺少配套的原理图文件（sch/*/*.esch2）。"
-            "请选择包含 .eprj3 与 sch/ 目录的完整工程文件夹，或在嘉立创EDA专业版中打开工程后直接联动。",
+            "检测到当前 .eprj3 缺少同目录配套原理图文件，请保留完整工程文件夹后再打开（需同时包含 .eprj3 与 sch/*/*.esch2 目录），"
+            "或在嘉立创EDA专业版中打开工程后直接联动。",
         )
 
     if health.get("status") == "no_components" or (
@@ -130,9 +130,9 @@ def _classify_blocking_gate(analysis: dict[str, Any]) -> tuple[str | None, list[
     if not analysis.get("mcu"):
         return (
             "NO_MCU_FOUND",
-            ["图纸已读取，但未自动识别出包含足够信号引脚的主控芯片 MCU"],
-            "如果板上确有主控芯片，可通过 --mcu <位号>（或在工作台点击「换主控」）手动指定；"
-            "若这是纯电源板或接口转接板，则无需生成单片机引脚代码。",
+            ["未检测到主控 MCU，已保留网表与 BOM 体检结果并自动跳过固件生成；如为冷门主控可通过 --mcu <位号> 手动指定"],
+            "未检测到主控 MCU，已保留网表与 BOM 体检结果并自动跳过固件生成；如为冷门主控可通过 --mcu <位号> 手动指定"
+            "（纯电源板或接口转接板无需生成单片机引脚代码）。",
         )
 
     return None, [], ""
@@ -517,14 +517,35 @@ def render_bringup_test_c(analysis: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _format_part_class_summary_zh(part_summary: dict[str, Any]) -> str:
+    """将立创库分类计数格式化为可读中文描述。"""
+    if not part_summary:
+        return "暂无统计"
+    label_map = {
+        "Basic Part": "基础库",
+        "Extended Part": "扩展库",
+    }
+    ordered_keys: list[str] = [k for k in ("Basic Part", "Extended Part") if int(part_summary.get(k) or 0) > 0]
+    for k, v in part_summary.items():
+        if k not in label_map and int(v or 0) > 0:
+            ordered_keys.append(k)
+    parts: list[str] = []
+    for k in ordered_keys:
+        cnt = int(part_summary.get(k) or 0)
+        label = label_map.get(k, str(k))
+        parts.append(f"{label} {cnt} 个")
+    return "、".join(parts) if parts else "暂无统计"
+
+
 def render_markdown_report(
     analysis: dict[str, Any],
     drc_zh: list[dict[str, Any]],
     verify_res: dict[str, Any] | None = None,
     syntax_res: dict[str, Any] | None = None,
     blocking_reasons: list[str] | None = None,
+    block_category: str | None = None,
 ) -> str:
-    """生成可读中文工程诊断与固件桥接报告。"""
+    """生成可读中文工程诊断与固件桥接报告（章节编号动态连续）。"""
     mcu = analysis.get("mcu")
     diag = analysis.get("diagnostics") or {}
     pcb_note = (
@@ -532,30 +553,40 @@ def render_markdown_report(
         if analysis.get("pcb_skipped")
         else f"已识别 {analysis.get('pcb_count', 0)} 个 PCB 文档"
     )
+    section_no = 1
     lines = [
         f"# PinBridge-EDA 工程分析与固件桥接报告：{analysis.get('project_name') or '未命名工程'}",
         "",
-        "## 1. 工程总览",
+        f"## {section_no}. 工程总览",
         f"- **有效器件总数**：{analysis.get('component_count', 0)}",
         f"- **电气网络总数**：{analysis.get('net_count', 0)}",
         f"- **未连接引脚数**：{analysis.get('unconnected_pin_count', 0)}",
         f"- **`.eprj3` 解析告警**：{len(analysis.get('parse_warnings') or [])}",
         f"- **PCB 图面状态**：{pcb_note}",
-        f"- **立创库分布**：{json.dumps(diag.get('part_class_summary', {}), ensure_ascii=False)}",
+        f"- **立创库分布**：{_format_part_class_summary_zh(diag.get('part_class_summary') or {})}",
         "",
     ]
+    section_no += 1
 
     if blocking_reasons:
-        lines.extend(["## 2. 安全阻断警告（已拒绝生成误导性固件代码）", ""])
-        for reason in blocking_reasons:
-            lines.append(f"- ❌ {reason}")
+        if block_category == "NO_MCU_FOUND":
+            lines.extend([f"## {section_no}. 固件生成跳过说明（已保留网表与 BOM 体检结果）", ""])
+            lines.append("- ℹ️ 未检测到主控 MCU，已保留网表与 BOM 体检结果并自动跳过固件生成；如为冷门主控可通过 `--mcu <位号>` 手动指定。")
+            for reason in blocking_reasons:
+                if "未检测到主控 MCU" not in reason:
+                    lines.append(f"- 说明：{reason}")
+        else:
+            lines.extend([f"## {section_no}. 安全阻断警告（已拒绝生成误导性固件代码）", ""])
+            for reason in blocking_reasons:
+                lines.append(f"- ❌ {reason}")
         lines.append("")
+        section_no += 1
 
     if mcu:
         bringup_summary = summarize_bringup_topology(analysis)
         lines.extend(
             [
-                "## 3. 主控 MCU 引脚映射表",
+                f"## {section_no}. 主控 MCU 引脚映射表",
                 f"- **主控器件**：`{mcu['designator']}` (`{mcu['name']}`, `{mcu.get('footprint', '')}`, `{mcu.get('lcsc_id', '')}`)",
                 f"- **已连引脚**：{mcu['connected_pins']} / {mcu['total_pins']}",
                 f"- **识别总线与外设**：{bringup_summary['summary_line_zh']}",
@@ -569,8 +600,9 @@ def render_markdown_report(
                 peers = ", ".join(f"{x['designator']}.{x['pin_num']}({x['name']})" for x in (p.get("peers") or [])[:4])
                 lines.append(f"| {p['pin_num']} | `{p['pin_name']}` | `{p['role']}` | `{p['net']}` | {peers or '-'} |")
         lines.append("")
+        section_no += 1
 
-    lines.extend(["## 4. 电气体检与 DRC 建议", ""])
+    lines.extend([f"## {section_no}. 电气体检与 DRC 建议", ""])
     if not drc_zh:
         lines.append("- ✅ 未发现假连接、位号冲突或 DRC 异常。")
     else:
@@ -578,9 +610,10 @@ def render_markdown_report(
             lines.append(f"- **[{item['severity'].upper()}] `{item['code']}`**：{item['summary_zh']}")
             lines.append(f"  - 建议操作：{item['fix_hint_zh']}")
     lines.append("")
+    section_no += 1
 
     if verify_res is not None or syntax_res is not None:
-        lines.extend(["## 5. 零幻觉校验与 C 语法检查", ""])
+        lines.extend([f"## {section_no}. 零幻觉校验与 C 语法检查", ""])
         if verify_res is not None:
             lines.append(
                 f"- **网表一致性校验**：`{'PASS' if verify_res['ok'] else 'FAIL'}` "
@@ -590,14 +623,15 @@ def render_markdown_report(
             comp_tag = f"编译器 `{syntax_res['compiler']}` 实测通过" if syntax_res.get("compiler_checked") else "静态语法检查通过"
             lines.append(f"- **C 语言语法检查**：`{'PASS' if syntax_res['ok'] else 'FAIL'}`（{comp_tag}）")
         lines.append("")
+        section_no += 1
 
-    # 6. 嘉立创 BOM / SMT 贴片友好度摘要
+    # 嘉立创 BOM / SMT 贴片友好度摘要
     part_summary = diag.get("part_class_summary") or {}
     total_comps = sum(part_summary.values()) if part_summary else analysis.get("component_count", 0)
     basic_cnt = int(part_summary.get("Basic Part", 0))
     ext_cnt = int(part_summary.get("Extended Part", 0))
     other_cnt = max(0, total_comps - basic_cnt - ext_cnt)
-    lines.extend(["## 6. 嘉立创 BOM / SMT 贴片友好度摘要", ""])
+    lines.extend([f"## {section_no}. 嘉立创 BOM / SMT 贴片友好度摘要", ""])
     if total_comps > 0:
         lines.append(
             f"- **立创库分布统计**：总器件 `{total_comps}` 颗 ｜ "
@@ -645,11 +679,17 @@ def generate_firmware_bundle(
     fatal_missing = block_category == "INCOMPLETE_PROJECT" or (block_category == "NO_MCU_FOUND")
     if blocking and (fatal_missing or not allow_warnings):
         report_file = out_path / "report.md"
-        report_text = render_markdown_report(analysis, drc_zh, blocking_reasons=blocking)
+        report_text = render_markdown_report(
+            analysis,
+            drc_zh,
+            blocking_reasons=blocking,
+            block_category=block_category,
+        )
         report_file.write_text(report_text, encoding="utf-8")
         return {
             "ok": False,
             "blocked": True,
+            "firmware_skipped": block_category == "NO_MCU_FOUND",
             "block_category": block_category,
             "blocking_reasons": blocking,
             "guidance_zh": guidance_zh,
@@ -695,6 +735,7 @@ def generate_firmware_bundle(
     bundle: dict[str, Any] = {
         "ok": bool(verify_res["ok"] and syntax_res["ok"] and llm_ok),
         "blocked": False,
+        "firmware_skipped": False,
         "block_category": None,
         "blocking_reasons": [],
         "guidance_zh": "",

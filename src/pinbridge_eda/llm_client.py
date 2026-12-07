@@ -330,6 +330,148 @@ def _extract_code_block(text: str) -> str:
     return match.group(1).strip() if match else text.strip()
 
 
+ADVANCED_FEATURES: dict[str, dict[str, str]] = {
+    "power_safety": {
+        "title": "上电前安全核查",
+        "filename": "power_safety_checklist.md",
+        "content_type": "markdown",
+        "desc": "通电前电源对地短路测量顺序、上下拉状态与调试口接线核对",
+    },
+    "peripheral_driver": {
+        "title": "外设驱动模板",
+        "filename": "peripheral_drivers_template.c",
+        "content_type": "c",
+        "desc": "基于识别出的传感器与总线，生成可直接补全业务的初始化驱动模板",
+    },
+    "bom_optimize": {
+        "title": "BOM 优化与替代建议",
+        "filename": "bom_optimization.md",
+        "content_type": "markdown",
+        "desc": "排查立创扩展库阻容合并方案与常用器件替代型号",
+    },
+}
+
+
+def build_advanced_feature_prompt(
+    feature_id: str,
+    analysis: dict[str, Any],
+    board_pins_h: str = "",
+) -> list[dict[str, str]]:
+    """基于工程真实拓扑/网表/器件摘要构造 3 项高级功能提示词，严禁脱离网表编造。"""
+    if feature_id not in ADVANCED_FEATURES:
+        raise ValueError(f"不支持的高级功能类型: {feature_id}")
+
+    mcu = analysis.get("mcu") or {}
+    signal_pins = [
+        {
+            "pin_num": p.get("pin_num"),
+            "pin_name": p.get("pin_name"),
+            "net": p.get("net"),
+            "role": p.get("role"),
+            "peers": [
+                f"{x.get('designator')}({x.get('name')})"
+                for x in (p.get("peers") or [])[:4]
+            ],
+            "polarity_summary": p.get("polarity_summary"),
+            "drive_hints": p.get("drive_hints"),
+        }
+        for p in (mcu.get("pins") or [])
+        if p.get("net") is not None and p.get("role") != "POWER"
+    ]
+    power_pins = [
+        {
+            "pin_num": p.get("pin_num"),
+            "pin_name": p.get("pin_name"),
+            "net": p.get("net"),
+        }
+        for p in (mcu.get("pins") or [])
+        if p.get("net") is not None and p.get("role") == "POWER"
+    ][:24]
+
+    comps_raw = (analysis.get("layout_preview") or {}).get("components") or []
+    bom_items = [
+        {
+            "designator": c.get("designator"),
+            "name": c.get("name"),
+            "footprint": c.get("footprint"),
+            "lcsc_id": c.get("lcsc_id"),
+            "part_class": c.get("part_class"),
+        }
+        for c in comps_raw[:120]
+    ]
+
+    diag = analysis.get("diagnostics") or {}
+    context = {
+        "project_name": analysis.get("project_name"),
+        "component_count": analysis.get("component_count", 0),
+        "net_count": analysis.get("net_count", 0),
+        "mcu": {
+            "designator": mcu.get("designator"),
+            "name": mcu.get("name"),
+            "footprint": mcu.get("footprint"),
+            "lcsc_id": mcu.get("lcsc_id"),
+        }
+        if mcu
+        else None,
+        "signal_pins": signal_pins,
+        "power_pins": power_pins,
+        "part_class_summary": diag.get("part_class_summary") or {},
+        "issues": diag.get("issues") or [],
+        "bom_items": bom_items,
+    }
+
+    if feature_id == "power_safety":
+        system_msg = (
+            "你是资深硬件调试工程师。请严格依据提供的真实原理图拓扑、供电引脚、极性摘要与 BOM 信息，"
+            "输出中文 Markdown 格式《上电前安全核查清单》。\n"
+            "硬性约束：\n"
+            "1. 仅引用输入 JSON 中真实存在的网络名、电源轨与器件位号，严禁编造不存在的器件或引脚。\n"
+            "2. 按顺序给出：① 断电万用表对地阻抗/短路测量顺序（逐一列出真实电源网络）；"
+            "② 按键/LED/I2C/BOOT 等关键引脚上下拉与初始电平核查；"
+            "③ SWD/UART/USB 等调试与供电接口接线极性核对；④ 首次限流上电推荐参数与观察点。\n"
+            "3. 在开头明确附注：> 结果仅供参考，通电与打样前请人工复核。"
+        )
+        user_msg = "请根据以下当前工程真实网表摘要生成《上电前安全核查清单》：\n" + json.dumps(
+            context, ensure_ascii=False, indent=2
+        )
+    elif feature_id == "peripheral_driver":
+        system_msg = (
+            "你是资深嵌入式固件工程师。请严格依据提供的真实 `board_pins.h` 与主控引脚拓扑 JSON，"
+            "输出严格 ANSI C 兼容的《外设驱动模板》（`.c` 文件内容）。\n"
+            "硬性约束：\n"
+            "1. 开头必须 `#include \"board_pins.h\"`，且严禁重定义、修改或编造 `board_pins.h` 中不存在的引脚号、网络名或宏名。\n"
+            "2. 根据实际识别出的外设（如 I2C 传感器、SPI Flash、OLED、LED、按键、UART 等），生成可直接补全业务逻辑的模块化初始化与读写驱动模板，并在注释中说明极性与上下拉要求。\n"
+            "3. 使用 `#ifndef PINBRIDGE_HAL_PROVIDED` 保留可移植底层 HAL 桩函数；所有局部变量放在代码块最开头，确保单文件可通过 ANSI C / SDCC 语法检查。\n"
+            "4. 在文件头部注释标明：`/* 结果仅供参考，通电与打样前请人工复核 */`。\n"
+            "5. 将完整 C 代码放在单个 ```c 代码块内输出。"
+        )
+        user_msg = (
+            "当前工程真实 `board_pins.h` 内容如下（必须严格对齐其中宏名与引脚）：\n```c\n"
+            + board_pins_h
+            + "\n```\n\n当前工程真实外设拓扑与极性摘要：\n"
+            + json.dumps(context, ensure_ascii=False, indent=2)
+        )
+    else:  # bom_optimize
+        system_msg = (
+            "你是嘉立创 SMT 物料与成本优化顾问。请严格依据提供的真实 BOM 器件清单与立创库分类统计，"
+            "输出中文 Markdown 格式《BOM 优化与替代建议》。\n"
+            "硬性约束：\n"
+            "1. 仅分析输入 JSON 中真实存在的器件位号、型号、封装、立创 C 码与 Basic/Extended 分类，严禁虚构不存在的物料或编造具体实时库存价格。\n"
+            "2. 重点排查：① `Extended Part` 扩展库器件中可替换为 `Basic Part` 基础库的阻容/二极管/常用三极管；"
+            "② 阻容规格（如封装、阻值、容值）合并归类减少换料费的方案；"
+            "③ 缺封装或缺 C 码器件的补全提醒与常用通用替代方向（注明需人工在立创商城核对封装与耐压）。\n"
+            "3. 在开头明确附注：> 结果仅供参考，通电与打样前请人工复核。"
+        )
+        user_msg = "请根据以下当前工程真实 BOM 与立创库分类统计生成《BOM 优化与替代建议》：\n" + json.dumps(
+            context, ensure_ascii=False, indent=2
+        )
+
+    return [
+        {"role": "system", "content": system_msg},
+        {"role": "user", "content": user_msg},
+    ]
+
+
 def enhance_with_verification_loop(
     analysis: dict[str, Any],
     client_fn: Callable[[list[dict[str, str]]], dict[str, Any]],

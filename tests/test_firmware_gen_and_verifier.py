@@ -430,6 +430,61 @@ class TestFirmwareGenAndVerifier(unittest.TestCase):
             self.assertIn("int total_stages = 0;", empty_c)
             self.assertIn("return (total_stages > 0 && passed == total_stages) ? 0 : 1;", empty_c)
 
+    def test_report_sequential_sections_chinese_part_class_and_passive_graceful_skip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # 1. 正常工程报告：章节序号连续 1..5，且立创库分布格式化为易读中文
+            repo_root = Path(__file__).resolve().parent.parent
+            ex01 = repo_root / "examples" / "01_normal_stm32_board"
+            ok_res = generate_firmware_bundle(ex01, tmp_path / "out_ex01")
+            self.assertTrue(ok_res["ok"])
+            ok_report = Path(ok_res["files"]["report"]).read_text(encoding="utf-8")
+            self.assertIn("基础库", ok_report)
+            self.assertIn("扩展库", ok_report)
+            self.assertNotIn('{"Basic Part"', ok_report)
+            self.assertNotIn('{"Extended Part"', ok_report)
+            headings = [line for line in ok_report.splitlines() if line.startswith("## ")]
+            self.assertEqual(
+                [h.split(".", 1)[0] for h in headings],
+                [f"## {i}" for i in range(1, len(headings) + 1)],
+            )
+
+            # 2. 无主控纯无源/电源转接板：保留网表与 BOM 报告并优雅跳过固件生成
+            passive_dir = tmp_path / "passive_board"
+            (passive_dir / "sch" / "Main").mkdir(parents=True)
+            (passive_dir / "Passive.eprj3").write_text('{"name":"PassivePowerBoard"}', encoding="utf-8")
+            (passive_dir / "sch" / "Main" / "P1.esch2").write_text(
+                "\n".join(
+                    [
+                        '{"type":"DOCHEAD","ticket":1}||{"docType":"SCH_PAGE"}|',
+                        '{"type":"COMPONENT","ticket":2,"id":"r1"}||{"x":10,"y":10}|',
+                        '{"type":"ATTR","ticket":3,"id":"ra1"}||{"parentId":"r1","key":"Designator","value":"R1"}|',
+                        '{"type":"ATTR","ticket":4,"id":"ra2"}||{"parentId":"r1","key":"Value","value":"10k"}|',
+                        '{"type":"ATTR","ticket":5,"id":"ra3"}||{"parentId":"r1","key":"Footprint","value":"0603"}|',
+                        '{"type":"ATTR","ticket":6,"id":"ra4"}||{"parentId":"r1","key":"Supplier Part","value":"C25804"}|',
+                        '{"type":"ATTR","ticket":7,"id":"ra5"}||{"parentId":"r1","key":"JLCPCB Part Class","value":"Basic Part"}|',
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            passive_out = tmp_path / "out_passive"
+            passive_res = generate_firmware_bundle(passive_dir, passive_out)
+            self.assertTrue(passive_res["blocked"])
+            self.assertTrue(passive_res["firmware_skipped"])
+            self.assertEqual(passive_res["block_category"], "NO_MCU_FOUND")
+            self.assertIn("--mcu", passive_res["guidance_zh"])
+            self.assertFalse((passive_out / "board_pins.h").exists())
+            passive_report = (passive_out / "report.md").read_text(encoding="utf-8")
+            self.assertIn("自动跳过固件生成", passive_report)
+            self.assertIn("--mcu", passive_report)
+            p_headings = [line for line in passive_report.splitlines() if line.startswith("## ")]
+            self.assertEqual(
+                [h.split(".", 1)[0] for h in p_headings],
+                [f"## {i}" for i in range(1, len(p_headings) + 1)],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

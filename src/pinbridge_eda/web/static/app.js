@@ -70,6 +70,13 @@
         kind: kind || "sch"
       });
     },
+    advancedFeature: function (projectPath, featureId, mcu) {
+      return Api.request("/api/advanced-feature", "POST", {
+        project_path: projectPath,
+        feature_id: featureId,
+        mcu_designator: mcu || null
+      });
+    },
     mutateModels: function (payload) {
       return Api.request("/api/models", "POST", payload);
     },
@@ -100,6 +107,10 @@
     syncing: false,
     file: "pins",
     traceMode: "timeline",
+    advPanelOpen: false,
+    advRunning: false,
+    advCache: {},
+    compilerHintDismissed: false,
     v1Path: "",
     v2Path: "",
     diffData: null,
@@ -664,14 +675,60 @@
   }
 
   /* =========================================================
-   * 7. 页面渲染：2. 代码与报告
+   * 7. 页面渲染：2. 代码与报告（4 项核心产物 + 折叠高级功能）
    * ========================================================= */
   var FILES = [
-    { id: "pins", name: "board_pins.h", key: "board_pins_h", desc: "零幻觉引脚定义头文件：每条宏都经原理图网表逐行核对。" },
-    { id: "bringup", name: "bringup_test.c", key: "bringup_test_c", desc: "最小板级自检代码：焊接后上电快速验证引脚、I2C 与 SPI 连通。" },
-    { id: "report", name: "report.md", key: "report_md", desc: "中文工程诊断、主控映射与立创 SMT 贴片省钱报告。" },
-    { id: "trace", name: "verify_trace.log", key: "verify_trace_raw", desc: "校验轨迹：安全门禁、零幻觉逐行核对与本机 C 编译记录。" }
+    { id: "pins", title: "引脚定义头文件", name: "board_pins.h", key: "board_pins_h", desc: "经原理图网表逐行核对的芯片引脚宏定义" },
+    { id: "bringup", title: "上电自检代码", name: "bringup_test.c", key: "bringup_test_c", desc: "焊接完成后验证引脚、I2C 与 SPI 连通性的最小测试程序" },
+    { id: "report", title: "工程诊断报告", name: "report.md", key: "report_md", desc: "器件总览、主控引脚映射与立创贴片库分布" },
+    { id: "trace", title: "核验与编译日志", name: "verify_trace.log", key: "verify_trace_raw", desc: "安全门禁、零幻觉核对与本机 C 编译记录" }
   ];
+
+  var ADV_FEATURES = [
+    {
+      id: "adv:power_safety",
+      featureId: "power_safety",
+      title: "上电前安全核查",
+      name: "power_safety_checklist.md",
+      lang: "report",
+      desc: "通电前电源对地短路测量顺序、上下拉状态与调试口接线核对"
+    },
+    {
+      id: "adv:peripheral_driver",
+      featureId: "peripheral_driver",
+      title: "外设驱动模板",
+      name: "peripheral_drivers_template.c",
+      lang: "pins",
+      desc: "基于识别出的传感器与总线，生成可直接补全业务的初始化驱动模板"
+    },
+    {
+      id: "adv:bom_optimize",
+      featureId: "bom_optimize",
+      title: "BOM 优化与替代建议",
+      name: "bom_optimization.md",
+      lang: "report",
+      desc: "排查立创扩展库阻容合并方案与常用器件替代型号"
+    }
+  ];
+
+  var AGENT_TOOLTIP_TEXT = "兼容支持 Skill / CLI 的本地 Agent / Harness，如 DeepSeek Harness (dsh)、WorkBuddy、Antigravity、OpenAI Codex、Claude Code 等";
+
+  function advCacheKey(featureId) {
+    return (S.projectPath || "") + "::" + (S.mcuOverride || "") + "::" + featureId;
+  }
+
+  function renderCompilerHint() {
+    var needHint = !!(S.status && S.status.c_compiler_available === false && !S.compilerHintDismissed);
+    var msgHtml = '<span class="dot gray"></span>' +
+      '<span class="env-hint-msg">未检测到 C 编译器，已自动启用本地语法核对，核心功能均可正常使用；如需解锁真机编译验证，请双击项目文件夹中的 <code>setup_tools\\一键安装_C编译器_SDCC.bat</code>。</span>' +
+      '<button class="env-hint-close" type="button" data-dismiss-compiler-hint="1" title="暂不提醒" aria-label="关闭提示">×</button>';
+    ["compilerHint", "codeCompilerHint"].forEach(function (elId) {
+      var box = $(elId);
+      if (!box) return;
+      box.classList.toggle("hidden", !needHint);
+      box.innerHTML = needHint ? msgHtml : "";
+    });
+  }
 
   function wrapLines(html) {
     return html.split("\n").map(function (line) { return '<span class="cl">' + (line || " ") + "</span>"; }).join("");
@@ -753,14 +810,101 @@
   }
 
   function renderCodePage() {
-    $("fileList").innerHTML = FILES.map(function (f) {
+    renderCompilerHint();
+    var coreHtml = FILES.map(function (f) {
       return '<button class="file' + (S.file === f.id ? " active" : "") + '" data-file="' + f.id + '" type="button">' +
-        '<div class="n">' + esc(f.name) + '</div><div class="d">' + esc(f.desc) + "</div></button>";
+        '<div class="file-head-row"><span class="f-title">' + esc(f.title) + '</span><span class="f-name">' + esc(f.name) + '</span></div>' +
+        '<div class="d">' + esc(f.desc) + "</div></button>";
     }).join("");
+
+    var advActive = ADV_FEATURES.some(function (a) { return a.id === S.file; });
+    var advItemsHtml = S.advPanelOpen
+      ? '<div class="adv-list" id="advFeatureList">' + ADV_FEATURES.map(function (a) {
+          return '<button class="file adv-item' + (S.file === a.id ? " active" : "") + '" data-file="' + esc(a.id) + '" type="button">' +
+            '<div class="file-head-row"><span class="f-title">' + esc(a.title) + '</span></div>' +
+            '<div class="d">' + esc(a.desc) + "</div></button>";
+        }).join("") + "</div>"
+      : "";
+
+    var advSectionHtml = '<div class="file-sep"></div>' +
+      '<button class="adv-group-toggle" id="advGroupToggle" data-role="adv-toggle" type="button" aria-expanded="' + (S.advPanelOpen ? "true" : "false") + '">' +
+        '<span class="adv-caret">' + (S.advPanelOpen ? "▾" : "▸") + '</span>' +
+        '<span>高级功能</span>' +
+        '<span class="adv-subtag">' + (advActive ? "已选" : "按需展开") + "</span>" +
+      "</button>" + advItemsHtml;
+
+    $("fileList").innerHTML = coreHtml + advSectionHtml;
+
+    var advItem = ADV_FEATURES.find(function (a) { return a.id === S.file; });
+    var act = S.modelsState && S.modelsState.active;
+    var hasModel = !!(act && act.id && act.model);
+
+    if (advItem) {
+      $("advBanner").classList.remove("hidden");
+      $("traceSeg").classList.add("hidden");
+      $("traceView").classList.add("hidden");
+      $("btnLlmGen").classList.add("hidden");
+      $("fName").innerHTML = '<span class="n-title">' + esc(advItem.title) + '</span><span class="n-file">' + esc(advItem.name) + "</span>";
+      $("fName").dataset.filename = advItem.name;
+      $("fDesc").textContent = advItem.desc;
+
+      var cached = S.advCache[advCacheKey(advItem.featureId)];
+      var advBtn = $("btnAdvGen");
+      advBtn.classList.toggle("hidden", !hasModel);
+      advBtn.disabled = S.advRunning || isIncompleteProject() || !S.projectPath;
+      if (S.advRunning) {
+        advBtn.innerHTML = '<svg class="spin" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" stroke-dasharray="26 12"/></svg><span>生成中…</span>';
+      } else {
+        advBtn.textContent = cached ? ("重新生成 (" + act.model + ")") : ("立即生成 (" + (act ? act.model : "") + ")");
+      }
+
+      if (!hasModel) {
+        $("codeBox").classList.add("hidden");
+        $("codeBox").dataset.raw = "";
+        $("advGuideView").classList.remove("hidden");
+        $("advGuideView").innerHTML =
+          '<div class="adv-guide-box">' +
+            "<h3>" + esc(advItem.title) + "</h3>" +
+            '<p class="adv-g-desc">' + esc(advItem.desc) + "</p>" +
+            '<div class="adv-g-warn">需接入大模型 · 结果仅供参考，通电与打样前请人工复核</div>' +
+            '<div class="adv-g-agent">正在使用 <span class="agent-term">Agent / Harness<button class="qmark tip-trigger" type="button" aria-label="查看兼容的 Agent 与 Harness 列表">?<span class="tip-pop" role="tooltip">' + esc(AGENT_TOOLTIP_TEXT) + "</span></button></span>？无需在此配置 API，直接向你的 Agent 点名索要即可。</div>" +
+            '<div class="adv-g-acts">' +
+              '<button class="btn sm" type="button" data-go-model="1">去配置模型</button>' +
+              '<button class="btn ghost sm" type="button" data-back-core="1">返回本地产物</button>' +
+            "</div>" +
+          "</div>";
+        return;
+      }
+
+      if (cached && cached.content) {
+        $("advGuideView").classList.add("hidden");
+        $("codeBox").classList.remove("hidden");
+        $("codeBox").innerHTML = highlightCode(cached.content, advItem.lang);
+        $("codeBox").dataset.raw = cached.content;
+      } else {
+        $("codeBox").classList.add("hidden");
+        $("codeBox").dataset.raw = "";
+        $("advGuideView").classList.remove("hidden");
+        $("advGuideView").innerHTML =
+          '<div class="adv-guide-box">' +
+            "<h3>" + esc(advItem.title) + "</h3>" +
+            '<p class="adv-g-desc">' + esc(advItem.desc) + "。将基于当前工程真实解析的网表、引脚与 BOM 摘要生成，绝不脱离网表编造。</p>" +
+            '<div class="adv-g-warn">当前模型：' + esc(act.model) + " · 结果仅供参考，通电与打样前请人工复核</div>" +
+            '<div class="adv-g-acts">' +
+              '<button class="btn sm" type="button" data-run-adv="' + esc(advItem.featureId) + '"' + (S.advRunning || isIncompleteProject() || !S.projectPath ? " disabled" : "") + ">" + (S.advRunning ? "生成中…" : "开始生成") + "</button>" +
+            "</div>" +
+          "</div>";
+      }
+      return;
+    }
+
+    $("advBanner").classList.add("hidden");
+    $("advGuideView").classList.add("hidden");
+    $("btnAdvGen").classList.add("hidden");
+    $("btnLlmGen").classList.remove("hidden");
 
     var llmBtn = $("btnLlmGen");
     if (llmBtn) {
-      var act = S.modelsState && S.modelsState.active;
       var cannotRun = S.llmRunning || isIncompleteProject() || !S.projectPath;
       llmBtn.disabled = cannotRun;
       if (S.llmRunning) {
@@ -774,7 +918,8 @@
     }
 
     var cur = FILES.find(function (f) { return f.id === S.file; }) || FILES[0];
-    $("fName").textContent = cur.name;
+    $("fName").innerHTML = '<span class="n-title">' + esc(cur.title) + '</span><span class="n-file">' + esc(cur.name) + "</span>";
+    $("fName").dataset.filename = cur.name;
     $("fDesc").textContent = cur.desc;
 
     var gen = S.generateData;
@@ -1573,11 +1718,68 @@
     });
 
     // 代码与报告
+    function triggerAdvancedFeature(featureId) {
+      if (S.advRunning || !S.projectPath || isIncompleteProject()) return;
+      var act = S.modelsState && S.modelsState.active;
+      if (!act || !act.id) {
+        toast("尚未配置大模型密钥，请前往「模型设置」或直接向 Agent 索要", "warn");
+        return;
+      }
+      S.advRunning = true;
+      renderCodePage();
+      toast("正在基于当前工程网表生成，请稍候…");
+      Api.advancedFeature(S.projectPath, featureId, S.mcuOverride).then(function (res) {
+        if (res.model_required) {
+          renderCodePage();
+          return;
+        }
+        S.advCache[advCacheKey(featureId)] = res;
+        toast("生成完成（结果仅供参考，请人工复核）");
+      }).catch(function (err) {
+        toast(err.message || "高级功能生成失败", "bad");
+      }).finally(function () {
+        S.advRunning = false;
+        renderCodePage();
+      });
+    }
+
+    document.addEventListener("click", function (e) {
+      if (e.target.closest("[data-dismiss-compiler-hint]")) {
+        S.compilerHintDismissed = true;
+        renderCompilerHint();
+      }
+    });
+
     $("fileList").addEventListener("click", function (e) {
+      var tog = e.target.closest("#advGroupToggle");
+      if (tog) {
+        S.advPanelOpen = !S.advPanelOpen;
+        renderCodePage();
+        return;
+      }
       var b = e.target.closest(".file");
       if (!b) return;
       S.file = b.getAttribute("data-file");
       renderCodePage();
+    });
+    $("advGuideView").addEventListener("click", function (e) {
+      if (e.target.closest("[data-go-model]")) {
+        goPage("model");
+        return;
+      }
+      if (e.target.closest("[data-back-core]")) {
+        S.file = "pins";
+        renderCodePage();
+        return;
+      }
+      var runBtn = e.target.closest("[data-run-adv]");
+      if (runBtn) {
+        triggerAdvancedFeature(runBtn.getAttribute("data-run-adv"));
+      }
+    });
+    $("btnAdvGen").addEventListener("click", function () {
+      var advItem = ADV_FEATURES.find(function (a) { return a.id === S.file; });
+      if (advItem) triggerAdvancedFeature(advItem.featureId);
     });
     $("traceSeg").addEventListener("click", function (e) {
       var b = e.target.closest("button");
@@ -1619,7 +1821,8 @@
     $("btnCopy").addEventListener("click", function () {
       var raw = $("codeBox").dataset.raw;
       if (!raw) { toast("当前没有可复制的内容", "warn"); return; }
-      copyText(raw, "已复制 " + $("fName").textContent, function () {
+      var fname = $("fName").dataset.filename || $("fName").textContent;
+      copyText(raw, "已复制 " + fname, function () {
         var pre = $("codeBox");
         pre.classList.remove("flash"); void pre.offsetWidth; pre.classList.add("flash");
         setTimeout(function () { pre.classList.remove("flash"); }, 600);
@@ -1628,7 +1831,8 @@
     $("btnDl").addEventListener("click", function () {
       var raw = $("codeBox").dataset.raw;
       if (!raw) { toast("当前没有可下载的内容", "warn"); return; }
-      downloadText($("fName").textContent, raw);
+      var fname = $("fName").dataset.filename || $("fName").textContent;
+      downloadText(fname, raw);
     });
 
     // 改版对比
@@ -1954,6 +2158,7 @@
       renderModelsPage();
       resetModelForm();
       renderTop();
+      renderCompilerHint();
       renderDiffSelectors();
 
       var initPath = qp.get("project");

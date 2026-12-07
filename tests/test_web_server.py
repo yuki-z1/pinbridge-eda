@@ -86,10 +86,19 @@ class WebServerTest(unittest.TestCase):
 
         static_dir = web_py_dir / "static"
         index_html = (static_dir / "index.html").read_text(encoding="utf-8")
+        app_js = (static_dir / "app.js").read_text(encoding="utf-8")
         self.assertNotIn("uncfgList", index_html)
+        self.assertNotIn("高级 AI 助手", index_html + app_js)
         self.assertIn("agent-guide-card", index_html)
         self.assertIn("btnCopyAppDir", index_html)
         self.assertIn("btnOpenAppDir", index_html)
+        self.assertIn("需接入大模型 · 结果仅供参考，通电与打样前请人工复核", index_html)
+        self.assertIn("正在使用", index_html)
+        self.assertIn("DeepSeek Harness (dsh)", index_html)
+        self.assertIn("高级功能", app_js)
+        self.assertIn("上电前安全核查", app_js)
+        self.assertIn("外设驱动模板", app_js)
+        self.assertIn("BOM 优化与替代建议", app_js)
 
         external_ref_re = re.compile(
             r"""(?:src|href)\s*=\s*["']https?://|@import\s+url\(["']?https?://|fetch\(\s*["']https?://""",
@@ -106,6 +115,9 @@ class WebServerTest(unittest.TestCase):
         status_json = json.loads(raw.decode("utf-8"))
         self.assertTrue(status_json["ok"])
         self.assertTrue(status_json["service_ready"])
+        self.assertIn("c_compiler_available", status_json)
+        self.assertIn("lceda_available", status_json)
+        self.assertIn("llm_configured", status_json)
         self.assertEqual(status_json["app_dir"], str(ROOT.resolve()))
         ex_keys = [item["key"] for item in status_json["examples"]]
         ex_names = [item["name"] for item in status_json["examples"]]
@@ -360,6 +372,78 @@ class WebServerTest(unittest.TestCase):
             mock_open_sch.assert_called_once_with("opened-proj-2")
             mock_hl.assert_called_once_with("opened-proj-2", components=["U1"], pins=None, nets=None, zoom=True)
             mock_focus.assert_called_once_with("FullBoard")
+
+    def test_clean_machine_fallback_and_advanced_feature_api(self) -> None:
+        normal_dir = ROOT / "examples" / "01_normal_stm32_board"
+
+        # 1. 模拟纯净电脑：无嘉立创客户端、无 C 编译器、未配置模型，仍可正常启动并跑通核心样例
+        with (
+            patch("pinbridge_eda.web.service.find_lceda_cli", return_value=None),
+            patch("pinbridge_eda.web.service._detect_c_compiler", return_value=None),
+        ):
+            status, _, raw = self._get("/api/status")
+            self.assertEqual(status, 200)
+            st_json = json.loads(raw.decode("utf-8"))
+            self.assertFalse(st_json["c_compiler_available"])
+            self.assertFalse(st_json["lceda_available"])
+            self.assertFalse(st_json["llm_configured"])
+
+        # 未配置模型时调高级功能：返回干净的 model_required=True 引导，不报 HTTP 500
+        code, no_model_res = self._post_json(
+            "/api/advanced-feature",
+            {"project_path": str(normal_dir), "feature_id": "power_safety"},
+        )
+        self.assertEqual(code, 200)
+        self.assertFalse(no_model_res["ok"])
+        self.assertTrue(no_model_res["model_required"])
+
+        # 2. 保存模拟模型后调用高级功能：Prompt 必须基于真实网表，外设驱动模板严格带入 board_pins.h
+        save_code, _ = self._post_json(
+            "/api/models",
+            {
+                "action": "save",
+                "kind": "preset",
+                "preset": "deepseek",
+                "api_key": "sk-normal-mock-key-1234",
+            },
+        )
+        self.assertEqual(save_code, 200)
+
+        captured_prompts = []
+
+        def _fake_client(messages):
+            captured_prompts.append(messages)
+            user_txt = messages[-1]["content"]
+            if "board_pins.h" in user_txt:
+                return {
+                    "content": '```c\n#include "board_pins.h"\nvoid demo_init(void) {}\n```',
+                    "model": "deepseek-chat",
+                    "latency_ms": 25,
+                }
+            return {
+                "content": "> 结果仅供参考，通电与打样前请人工复核。\n\n## 核查清单\n- 确认 VCC_3V3 对地阻值",
+                "model": "deepseek-chat",
+                "latency_ms": 20,
+            }
+
+        with patch("pinbridge_eda.web.service.make_openai_client", return_value=_fake_client):
+            for fid, expected_file in [
+                ("power_safety", "power_safety_checklist.md"),
+                ("peripheral_driver", "peripheral_drivers_template.c"),
+                ("bom_optimize", "bom_optimization.md"),
+            ]:
+                f_code, f_res = self._post_json(
+                    "/api/advanced-feature",
+                    {"project_path": str(normal_dir), "feature_id": fid},
+                )
+                self.assertEqual(f_code, 200, f_res)
+                self.assertTrue(f_res["ok"])
+                self.assertEqual(f_res["filename"], expected_file)
+                self.assertIn("仅供参考", f_res["disclaimer"])
+                if fid == "peripheral_driver":
+                    self.assertIn('#include "board_pins.h"', f_res["content"])
+                    self.assertNotIn("```", f_res["content"])
+                    self.assertIn("@pinbridge", captured_prompts[-1][-1]["content"])
 
 
 if __name__ == "__main__":

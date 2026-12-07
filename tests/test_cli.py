@@ -271,6 +271,54 @@ class TestUnifiedCli(unittest.TestCase):
         self.assertIn("多工程父目录", err_multi_txt)
         self.assertIn("01_normal_stm32_board", err_multi_txt)
 
+    def test_orphan_eprj3_and_no_mcu_board_cli_messages(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # 1. 孤立 .eprj3 文件
+            orphan_dir = root / "lonely_desk"
+            orphan_dir.mkdir(parents=True, exist_ok=True)
+            orphan_file = orphan_dir / "Lonely.eprj3"
+            orphan_file.write_text('{"name":"LonelyBoard"}', encoding="utf-8")
+
+            code_oa, out_oa, _ = _run_cli(["analyze", str(orphan_file)])
+            self.assertEqual(code_oa, 0)
+            self.assertIn("缺少同目录配套原理图文件", out_oa)
+
+            code_og, out_og, _ = _run_cli(["generate", str(orphan_file), "--out", str(root / "out_orphan")])
+            self.assertEqual(code_og, 1)
+            self.assertIn("缺少同目录配套原理图文件", out_og)
+            self.assertNotIn("未检测到主控 MCU", out_og)
+
+            # 2. 无主控纯无源板
+            passive_dir = root / "passive_power"
+            (passive_dir / "sch" / "Main").mkdir(parents=True)
+            (passive_dir / "Passive.eprj3").write_text('{"name":"PassivePower"}', encoding="utf-8")
+            (passive_dir / "sch" / "Main" / "P1.esch2").write_text(
+                "\n".join(
+                    [
+                        '{"type":"DOCHEAD","ticket":1}||{"docType":"SCH_PAGE"}|',
+                        '{"type":"COMPONENT","ticket":2,"id":"r1"}||{"x":10,"y":10}|',
+                        '{"type":"ATTR","ticket":3,"id":"ra1"}||{"parentId":"r1","key":"Designator","value":"R1"}|',
+                        '{"type":"ATTR","ticket":4,"id":"ra2"}||{"parentId":"r1","key":"Value","value":"10k"}|',
+                        '{"type":"ATTR","ticket":5,"id":"ra3"}||{"parentId":"r1","key":"Footprint","value":"0603"}|',
+                        '{"type":"ATTR","ticket":6,"id":"ra4"}||{"parentId":"r1","key":"Supplier Part","value":"C25804"}|',
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            code_pa, out_pa, _ = _run_cli(["analyze", str(passive_dir)])
+            self.assertEqual(code_pa, 0)
+            self.assertIn("未检测到主控 MCU", out_pa)
+            self.assertIn("--mcu", out_pa)
+
+            code_pg, out_pg, _ = _run_cli(["generate", str(passive_dir), "--out", str(root / "out_passive")])
+            self.assertEqual(code_pg, 1)
+            self.assertIn("自动跳过固件生成", out_pg)
+            self.assertIn("--mcu", out_pg)
+            self.assertTrue((root / "out_passive" / "report.md").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

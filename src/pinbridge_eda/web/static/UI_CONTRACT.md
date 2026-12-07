@@ -22,8 +22,8 @@
 ### 2. 五大功能页面容器
 | 页面 | 核心功能钩子 |
 | :--- | :--- |
-| `p-check`（电路体检） | `#hero`（主结论卡 + `#btnMcu` 换主控）、`#orphanCard`（空壳/缺文件真实引导卡）、`#diagList`（诊断卡）、`#canvasBox`（真实坐标 SVG 定位预览 + `#cvReset`）、`#btnSync`（同步到嘉立创画布）、`#savingCard`（SMT 省钱摘要） |
-| `p-code`（代码与报告） | `#fileList`（4 份产物切换）、`#traceSeg`（时间线/原始日志切换）、`#traceView`（校验轨迹时间线）、`#codeBox`（代码预览区）、`#btnCopy` / `#btnDl` |
+| `p-check`（电路体检） | `#compilerHint`（缺失 C 编译器温和提示）、`#hero`（主结论卡 + `#btnMcu` 换主控）、`#orphanCard`（空壳/缺文件真实引导卡）、`#diagList`（诊断卡）、`#canvasBox`（真实坐标 SVG 定位预览 + `#cvReset`）、`#btnSync`（同步到嘉立创画布）、`#savingCard`（SMT 省钱摘要） |
+| `p-code`（代码与报告） | `#fileList`（4 份核心产物 + 默认折叠 `#advGroupToggle`「高级功能」）、`#advBanner`（大模型免责与 Agent/Harness 引导及 Tooltip）、`#advGuideView`（未配置模型引导卡）、`#btnAdvGen`、`#traceSeg`（时间线/原始日志切换）、`#traceView`（校验轨迹时间线）、`#codeBox`（代码预览区）、`#btnCopy` / `#btnDl` |
 | `p-diff`（改版对比） | `#selV1` / `#selV2`、`#btnRunDiff`、`#btnHlAll`、`#cmpKpis`、`#chgList`、`#diffCanvas`、`#diffSeg`、`#diffBox` |
 | `p-layout`（图面体检） | `#laySeg`（`sch`/`pcb` 切换）、`#laySwitch`（启用开关）、`#layBox`（含 `crop_image_url` / `crop_svg` 槽位与 `[data-croplocate]`） |
 | `p-model`（模型设置） | `#cfgList`、`#uncfgList`、`#formCard`、`#formSeg`、`#pProvider` / `#pKey` / `#pGuard`、`#cId` / `#cBase` / `#cProto` / `#cKey` / `#cGuard`、`#btnSave` |
@@ -34,7 +34,7 @@
 ## 二、后端纯 JSON 接口约定（`/api/*`）
 
 1. **`GET /api/status`**
-   - 返回：`{ ok, service_ready, readonly_notice, eda: { cli_found, connected, version, active_session_id }, compiler, examples[], recent_projects[], active_model, configured_model_count }`
+   - 返回：`{ ok, service_ready, readonly_notice, eda: { cli_found, connected, version, active_session_id }, compiler, c_compiler_available, lceda_available, llm_configured, examples[], recent_projects[], active_model, configured_model_count }`
 2. **`POST /api/pick-project`**
    - 请求：`{ mode: "dir" | "file" }`
    - 返回：`{ ok, cancelled, dialog_unavailable?, path?, message? }`
@@ -43,7 +43,10 @@
    - 返回：`{ ok, analysis: { project_name, project_root, resolved_from_subdir, file_checklist[], project_health, pcb_skipped, pcb_layers, component_count, net_count, mcu, mcu_candidates[], layout_preview: { components[], wires[], bounds } }, diagnostics_cards[], smt_summary, live_fallback_hint?, recent_projects[] }`
 4. **`POST /api/generate`**
    - 请求：`{ project_path, mcu_designator?, allow_warnings?, use_llm? }`
-   - 返回：`{ ok, blocked, block_category, blocking_reasons[], guidance_zh, pcb_skipped, verification, syntax_check, artifacts: { board_pins_h, bringup_test_c, report_md, verify_trace[], verify_trace_raw } }`
+   - 返回：`{ ok, blocked, firmware_skipped, block_category, blocking_reasons[], guidance_zh, pcb_skipped, verification, syntax_check, artifacts: { board_pins_h, bringup_test_c, report_md, verify_trace[], verify_trace_raw } }`
+5. **`POST /api/advanced-feature`**
+   - 请求：`{ project_path, feature_id: "power_safety" | "peripheral_driver" | "bom_optimize", mcu_designator? }`
+   - 返回：`{ ok, model_required, feature_id, title?, filename, content_type?, content?, model?, disclaimer?, error? }`
 5. **`POST /api/diff`**
    - 请求：`{ v1_path, v2_path, highlight?, session_id? }`
    - 返回：`{ ok, v1_project, v2_project, has_semantic_changes, kpi_counts: { added, removed, modified, remapped }, component_changes[], remapped_signals[], header_patch, bom_patch, report_md, v2_layout_preview }`

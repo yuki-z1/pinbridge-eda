@@ -86,6 +86,8 @@
           <p>先看整体状态，再逐条排查问题。每条都写清原因与改法，点「定位」可在图上找到它。</p>
         </div>
 
+        <div class="env-hint hidden" id="compilerHint" data-role="compiler-hint"></div>
+
         <div class="card hero" id="hero" data-role="hero-summary"></div>
 
         <div class="guide hidden" id="orphanCard" data-role="incomplete-guide"></div>
@@ -125,11 +127,21 @@
       <section class="page" id="p-code" data-page="code">
         <div class="phead">
           <h1>代码与报告</h1>
-          <p>根据当前工程在本机生成的 4 份配套文件，全部经过零幻觉核对，可以直接复制或下载。</p>
+          <p>左侧上半区为本机零幻觉生成的 4 份核心产物；下方可按需展开「高级功能」调用大模型辅助。</p>
         </div>
+        <div class="env-hint hidden" id="codeCompilerHint" data-role="compiler-hint-code"></div>
         <div class="code-layout">
           <div class="file-list" id="fileList" data-role="artifact-tabs"></div>
           <div class="card code-card">
+            <div class="adv-banner hidden" id="advBanner" data-role="advanced-disclaimer">
+              <div class="adv-warn-line">
+                <span class="dot warn"></span>
+                <span>需接入大模型 · 结果仅供参考，通电与打样前请人工复核</span>
+              </div>
+              <div class="adv-agent-line">
+                <span>正在使用 <span class="agent-term">Agent / Harness<button class="qmark tip-trigger" type="button" aria-label="查看兼容的 Agent 与 Harness 列表">?<span class="tip-pop" role="tooltip">兼容支持 Skill / CLI 的本地 Agent / Harness，如 DeepSeek Harness (dsh)、WorkBuddy、Antigravity、OpenAI Codex、Claude Code 等</span></button></span>？无需在此配置 API，直接向你的 Agent 点名索要即可。</span>
+              </div>
+            </div>
             <div class="code-head">
               <div>
                 <div class="n" id="fName">board_pins.h</div>
@@ -141,6 +153,7 @@
                   <button data-tmode="raw" type="button">原始日志</button>
                 </div>
                 <button class="btn sm" id="btnLlmGen" data-role="llm-generate" type="button" title="使用当前生效的大模型语义增强重写并过零幻觉校验">AI 增强生成</button>
+                <button class="btn sm hidden" id="btnAdvGen" data-role="adv-generate" type="button">生成建议</button>
                 <button class="btn ghost sm" id="btnCopy" data-role="copy-artifact" type="button">
                   <svg viewBox="0 0 16 16"><rect x="5" y="5" width="8" height="9" rx="1.5"/><path d="M3 11V3.5A1.5 1.5 0 014.5 2H11"/></svg>
                   <span>复制</span>
@@ -148,6 +161,7 @@
                 <button class="btn ghost sm" id="btnDl" data-role="download-artifact" type="button">下载</button>
               </div>
             </div>
+            <div class="adv-guide hidden" id="advGuideView" data-role="advanced-guide"></div>
             <div class="trace-wrap hidden" id="traceView" data-role="verify-trace"></div>
             <pre class="code" id="codeBox" data-role="artifact-code"></pre>
           </div>

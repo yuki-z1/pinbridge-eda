@@ -8,19 +8,19 @@ description: >-
 
 # PinBridge-EDA Agent Skill（严厉执行规范）
 
-> **免安装兜底写法（最先看这里）**
-> 若终端提示 `pinbridge: command not found` / 找不到 `pinbridge` 命令，**MUST** 立即改用仓库模块直调写法，严禁盲目 `pip install` 破坏用户环境：
+> **Agent 读写范围白名单 / 严禁扫描黑名单（最先看这里）**
+> - **只需看（白名单）**：仓库根目录 `AGENTS.md`（入口速查）与本文件 `skills/pinbridge-eda/SKILL.md`（唯一核心说明书）；只读 CLI 输出结果与用户指定的目标 `.eprj3` 工程（或 `examples/` 下指定样例）。
+> - **严禁主动扫描、通读或执行（黑名单）**：`setup_tools/`（仅供人类双击安装可选件）、`src/pinbridge_eda/web/` 及前端静态文件、`src/pinbridge_eda/` 内部 Python 源码（常规硬件任务禁止翻读源码）、`tests/`（常规硬件任务不要读也不要跑）、`benchmarks/`（严禁读取或擅自运行压测消耗用户额度）、`docs/`（立项与验收历史文档）。
+>
+> **跨目录免安装黑盒调用（支持“GitHub URL + 外部本地板子目录”）**
+> 无论用户板子在电脑哪个目录，**无需把板子拷贝进本仓库**，也**严禁盲目 `pip install`**：
 > - **Windows PowerShell**：
 >   ```powershell
->   $env:PYTHONPATH = "src"; python -m pinbridge_eda <subcommand> ...
+>   $env:PYTHONPATH = "<pinbridge仓库路径>\src"; python -m pinbridge_eda analyze "<用户板子路径>" --compact --json
 >   ```
 > - **Linux / macOS / Bash**：
 >   ```bash
->   PYTHONPATH=src python -m pinbridge_eda <subcommand> ...
->   ```
-> - **查板首选命令**（避免 200+ KB PCB 图元坐标撑爆上下文窗口）：
->   ```powershell
->   $env:PYTHONPATH = "src"; python -m pinbridge_eda analyze "<project_dir>" --compact --json
+>   PYTHONPATH="<pinbridge仓库路径>/src" python3 -m pinbridge_eda analyze "<用户板子路径>" --compact --json
 >   ```
 > - **Windows PowerShell 退出码提示**：在 Windows PowerShell 下执行 Python 命令时，若因 stderr 警告导致终端出现 `[exit code: 1]`，请以 stdout 实际输出的 JSON 内容（如 `"ok": true`）或末行 `OK` 为准，避免误判执行失败。
 
@@ -49,12 +49,12 @@ description: >-
 - **MUST NOT** 在未运行 `verify` 或 `ok` 不为 `true` 时向用户交付代码；只有看到 `"ok": true`、`"signal_coverage": 1.0` 且 `errors` 为空数组，才允许交付。
 - 若 `verify` 报错，**MUST** 依据返回的 `errors` 逐条自行修复并重跑 `verify`（最多自修复 2 轮；2 轮仍失败须如实汇报报错）。
 
-### 铁律 3 · 严禁擅自发散与翻源码
+### 铁律 3 · 严禁擅自发散与翻读黑名单目录
 - 在服务普通用户查板、排错、做改版 Diff 或生成固件代码时：
-  - **MUST NOT** 翻读 `src/` 目录下的内部 Python 源码（`verifier.py`、`topology_engine.py`、`eprj3_parser.py` 等）；
+  - **MUST NOT** 翻读 `src/pinbridge_eda/`（含 `web/`）、`tests/`、`benchmarks/`、`docs/`、`setup_tools/` 目录下的文件；
   - **MUST NOT** 临时编写或拼接 Python 脚本去猜/调用内部函数名；
-  - **MUST NOT** 擅自运行项目的单元测试（`python -m unittest ...`）。
-- 一切硬件分析、校验与对比信息**只允许通过标准 CLI 命令获取**；所有必知规矩已全部写在本说明书中。
+  - **MUST NOT** 擅自运行项目的单元测试（`python -m unittest ...`）或 `benchmarks/` 压测脚本。
+- 一切硬件分析、校验与对比信息**只允许通过标准 CLI 黑盒命令获取**；所有必知规矩已全部写在本说明书中。
 
 ### 铁律 4 · 缺完整工程主动索要 & 故障板严禁硬写
 - **完整工程文件夹要求**：离线解析 `.eprj3` **MUST** 提供**完整的工程文件夹**（同时包含 `.eprj3` 索引文件以及配套的 `sch/*/*.esch2` 原理图/器件文件），**绝对不能只给单个孤立的 `.eprj3` 索引文件**。
@@ -135,3 +135,19 @@ description: >-
 
 - **Token Plan / Coding Plan**：订阅套餐（含 `sk-sp-` 密钥与订阅专属端点如阿里云百炼 Coding Plan `https://coding.dashscope.aliyuncs.com/v1`、火山方舟 Coding Plan `https://ark.cn-beijing.volces.com/api/coding/v3`）仅限个人在官方许可编程宿主内交互使用，**MUST NOT** 用于 `bench` 或 `benchmarks/run_benchmark.py` 自动化跑分压测。
 - **密钥与编辑器安全**：**MUST NOT** 将任何 API Key 写入代码、日志或仓库；通过 `highlight` / `--project` 临时打开编辑器会话测试后，应使用 `--close-after` 清理，绝不关闭用户自己的编辑器窗口。
+
+---
+
+## 可选能力：AI 增强生成与高级功能（非默认、按需触发）
+
+- 常规电路体检、`board_pins.h` 与 `bringup_test.c` 任务中，**MUST NOT 主动调用** `generate --provider` 或额外运行 3 项高级功能（上电前安全核查 / 外设驱动模板 / BOM 优化与替代建议），防止拉长思考时间与浪费额度。
+- 仅当用户**主动点名需要**上述某一项高级产出时才按需执行：
+  - 严格基于 `analyze --compact --json` 拿到的真实网表、极性摘要与 BOM（编写外设驱动模板时必须严格对齐 `board_pins.h` 引脚宏），严禁编造网表外引脚或物料；
+  - **MUST** 在输出开头固定附注：`> 结果仅供参考，通电与打样前请人工复核。`
+
+---
+
+## 「本机缺件先询后装」交互协议
+
+- 探测到本机缺少可选组件（如 C 编译器 `sdcc`/`gcc`/`clang` 或嘉立创客户端 `lceda-pro` CLI）时，**MUST NOT** 擅自下载/安装，也 **MUST NOT** 中断离线核心主流程。
+- **MUST** 先用简洁人话告知用户「缺什么、装了多什么能力、不装也能跑完离线体检与代码生成」（如：缺 C 编译器时仍可跑静态语法核对，Windows 如需真机编译可运行 `setup_tools\一键安装_C编译器_SDCC.bat`），由用户自行决定安装或跳过。

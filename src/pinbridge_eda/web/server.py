@@ -122,6 +122,13 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     use_llm=bool(body.get("use_llm", False)),
                 )
                 self._send_json(HTTPStatus.OK, res)
+            elif route == "/api/advanced-feature":
+                res = service.run_advanced_feature(
+                    str(body.get("project_path") or ""),
+                    feature_id=str(body.get("feature_id") or ""),
+                    mcu_designator=body.get("mcu_designator") or None,
+                )
+                self._send_json(HTTPStatus.OK, res)
             elif route == "/api/diff":
                 res = service.run_diff(
                     str(body.get("v1_path") or ""),

@@ -29,11 +29,18 @@ from pinbridge_eda.eda_bridge import (
     resolve_project_file,
 )
 from pinbridge_eda.eprj3_parser import parse_eprj3_project
-from pinbridge_eda.firmware_gen import generate_firmware_bundle, translate_drc_violations
+from pinbridge_eda.firmware_gen import (
+    generate_firmware_bundle,
+    render_board_pins_h,
+    translate_drc_violations,
+)
 from pinbridge_eda.llm_client import (
+    ADVANCED_FEATURES,
     LlmClientError,
     PROVIDER_PRESETS,
     SUBSCRIPTION_ENDPOINTS,
+    _extract_code_block,
+    build_advanced_feature_prompt,
     check_subscription_endpoint_mismatch,
     make_openai_client,
 )
@@ -229,16 +236,21 @@ def get_status() -> dict[str, Any]:
     """返回工作台全局就绪状态、EDA 连接、公开样例、最近工程与当前生效模型。"""
     models_pub = to_public_models_view(load_models_store())
     compiler = _detect_c_compiler()
+    eda_status = probe_eda_status()
+    active_model = models_pub.get("active")
     return {
         "ok": True,
         "service_ready": True,
         "readonly_notice": "本地只读 · 不上传工程文件",
         "app_dir": str(_repo_root().resolve()),
-        "eda": probe_eda_status(),
+        "eda": eda_status,
         "compiler": {"name": compiler[0], "path": compiler[1]} if compiler else None,
+        "c_compiler_available": bool(compiler is not None),
+        "lceda_available": bool(eda_status.get("cli_found")),
+        "llm_configured": bool(active_model and active_model.get("id")),
         "examples": list_public_examples(),
         "recent_projects": _normalize_recent_projects(load_recent_projects()),
-        "active_model": models_pub.get("active"),
+        "active_model": active_model,
         "configured_model_count": len(models_pub.get("configured") or []),
     }
 
@@ -779,6 +791,7 @@ def run_generate(
     return {
         "ok": bool(bundle.get("ok")),
         "blocked": bool(bundle.get("blocked")),
+        "firmware_skipped": bool(bundle.get("firmware_skipped")),
         "block_category": bundle.get("block_category"),
         "blocking_reasons": bundle.get("blocking_reasons") or [],
         "guidance_zh": bundle.get("guidance_zh") or "",
@@ -795,6 +808,76 @@ def run_generate(
             "verify_trace_raw": trace_raw,
         },
         "analysis": analysis,
+    }
+
+
+def run_advanced_feature(
+    project_path: str,
+    feature_id: str,
+    mcu_designator: str | None = None,
+) -> dict[str, Any]:
+    """调用已配置大模型执行 3 项高级功能（严格基于当前工程真实解析结果）。"""
+    feat = ADVANCED_FEATURES.get(feature_id)
+    if feat is None:
+        raise ValueError(f"未知的高级功能: {feature_id}")
+
+    store = load_models_store()
+    active = store.get("active") or {}
+    active_id = active.get("id")
+    chosen = next((m for m in store.get("configured") or [] if m.get("id") == active_id), None)
+    if chosen is None:
+        return {
+            "ok": False,
+            "model_required": True,
+            "feature_id": feature_id,
+            "filename": feat["filename"],
+            "error": "尚未配置或选择生效模型，请先前往「模型设置」填入密钥。",
+        }
+
+    validated = validate_project_path(project_path)
+    analysis = analyze_project(
+        validated,
+        mcu_designator=mcu_designator or None,
+        include_layout_preview=True,
+    )
+    health = analysis.get("project_health") or {}
+    if health.get("is_orphan_index") or not health.get("has_schematics"):
+        raise ValueError("当前工程缺少配套原理图文件，请先打开完整工程文件夹后再使用高级功能")
+
+    board_pins_h = ""
+    if feature_id == "peripheral_driver":
+        if not analysis.get("mcu"):
+            raise ValueError("当前工程未检测到主控 MCU，无法生成对齐 board_pins.h 的外设驱动模板（可通过换主控手动指定）")
+        board_pins_h = render_board_pins_h(analysis)
+    elif analysis.get("mcu"):
+        board_pins_h = render_board_pins_h(analysis)
+
+    models = chosen.get("models") or []
+    model_name = active.get("model") or (models[0] if models else "") or chosen.get("name")
+    client_fn = make_openai_client(
+        provider_id=chosen.get("preset") or "custom",
+        api_key=chosen.get("api_key") or "",
+        model=model_name,
+        base_url=chosen.get("base_url") or None,
+        protocol=None if chosen.get("protocol") in {None, "", "auto"} else chosen.get("protocol"),
+    )
+    messages = build_advanced_feature_prompt(feature_id, analysis, board_pins_h=board_pins_h)
+    resp = client_fn(messages)
+    raw_content = str(resp.get("content") or "").strip()
+    content = _extract_code_block(raw_content) if feat["content_type"] == "c" else raw_content
+
+    return {
+        "ok": True,
+        "model_required": False,
+        "feature_id": feature_id,
+        "title": feat["title"],
+        "filename": feat["filename"],
+        "content_type": feat["content_type"],
+        "content": content,
+        "model": str(resp.get("model") or model_name),
+        "provider_name": str(chosen.get("name") or ""),
+        "latency_ms": resp.get("latency_ms"),
+        "disclaimer": "需接入大模型 · 结果仅供参考，通电与打样前请人工复核",
     }
 
 

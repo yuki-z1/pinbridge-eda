@@ -734,14 +734,14 @@ def parse_eprj3_project(project_path: str | Path) -> dict[str, Any]:
                     line=0,
                     code="ORPHAN_INDEX_FILE",
                     message=(
-                        f"仅找到工程索引文件 {index_files[0].name}，未在同级 sch/ 目录找到 .esch2 原理图图纸"
-                        "（器件数为 0），请确认选择完整工程文件夹而非单个 .eprj3 文件"
+                        f"检测到当前 .eprj3（{index_files[0].name}）缺少同目录配套原理图文件"
+                        "（sch/*/*.esch2，器件数为 0），请保留完整工程文件夹后再打开"
                     ),
                 )
             )
         )
         health_status = "incomplete"
-        summary_zh = "只读到工程索引文件，缺少配套的 sch/*/*.esch2 原理图图纸"
+        summary_zh = "检测到当前 .eprj3 缺少同目录配套原理图文件，请保留完整工程文件夹后再打开"
     elif not has_schematics:
         warnings.append(
             asdict(
