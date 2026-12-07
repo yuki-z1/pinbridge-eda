@@ -8,7 +8,22 @@
 
 ---
 
-## 🤖 致 AI Agent / Harness（打开即读 · 本机零依赖一键部署与执行指令）
+## 方式一：普通用户直接下载使用（零命令、免装第三方库）
+
+1. **第 1 步（下载）**：[点击直接下载 PinBridge-EDA 压缩包](https://github.com/yuki-z1/pinbridge-eda/archive/refs/heads/main.zip)，也可以点击本页右上角绿色 **`<> Code`** 按钮 → **`Download ZIP`** 下载。
+2. **第 2 步（解压）**：解压到纯英文路径文件夹（如 `D:\pinbridge-eda`，需本机已安装 Python 3.10+）。
+3. **第 3 步（双击启动）**：双击文件夹内的 **`start_workbench.bat`** 即可自动打开本地网页工作台（默认加载内置公开测试样例，不装嘉立创客户端、不配 API 也能直接体验核心体检与代码生成；如需解锁 C 代码真机编译核验，可按网页提示双击 `setup_tools\一键安装_C编译器_SDCC.bat`；macOS / Linux 可运行 `PYTHONPATH=src python3 -m pinbridge_eda web`）。
+
+---
+
+## 方式二：我有本地 AI 助理（Agent / Harness 一句话调用）
+
+- 直接把本仓库地址 `https://github.com/yuki-z1/pinbridge-eda` 与你的本地 `.eprj3` 工程目录发给 `dsh` / WorkBuddy / Antigravity / OpenAI Codex / Claude Code 等 AI 助理即可，无需拷贝工程、也无需手敲命令。
+- 一句话示例提示词：`请读取 https://github.com/yuki-z1/pinbridge-eda，先只读 AGENTS.md 与 skills/pinbridge-eda/SKILL.md，不要递归扫描仓库，在我电脑零依赖部署 PinBridge-EDA（免 pip install）并分析本地工程 <填入你的工程或总文件夹路径>，把产物写到独立输出目录，不要改动原始工程文件。`
+- 如果你正在使用个人对话额度或 Coding Plan / Token Plan，无需在网页填写 API 密钥，直接向 AI 助理索要电路体检、引脚头文件、上电自检代码或按需高级功能即可。
+
+<details>
+<summary>点击展开 AI Agent / Harness 详细接入说明</summary>
 
 > **如果你是 AI Agent（DeepSeek Harness `dsh`、WorkBuddy、Antigravity、OpenAI Codex、Claude Code 等），用户刚把这个 GitHub 仓库发给你，请直接按下面 4 步在用户电脑部署并推进后续硬件流程：**
 
@@ -38,30 +53,7 @@
    - 探测到本机缺少 C 编译器（`sdcc`/`gcc`/`clang`）或嘉立创客户端时，**严禁擅自安装或中断离线主流程**，先用简洁人话询问用户；
    - 「AI 增强生成（`generate --provider`）」及「上电前安全核查 / 外设驱动模板 / BOM 优化与替代建议」仅在用户点名需要时触发，并固定附注「结果仅供参考，通电与打样前请人工复核」。
 
-<details>
-<summary>人类用户可直接复制这一段，连同你的工程路径一起发给任意 Agent：</summary>
-
-```text
-请读取 https://github.com/yuki-z1/pinbridge-eda 并按首页「致 AI Agent / Harness」说明，先只读 `AGENTS.md` 与 `skills/pinbridge-eda/SKILL.md`，不要递归列仓库目录，直接在我电脑零依赖部署 PinBridge-EDA（仅浅克隆并用 PYTHONPATH 黑盒运行，不要 pip install，也不要扫描 src/tests/benchmarks/docs/setup_tools）。部署完成后，请帮我分析本地路径 `<填入你的工程或总文件夹路径>`，把生成的固件或报告放到单独的输出目录，不要改动我的原始工程文件。
-```
-
 </details>
-
----
-
-## 双轨极简上手（按你的习惯任选一条）
-
-### 路径一：我有本地 Agent / Harness（`dsh` / WorkBuddy / Antigravity / Codex / Claude Code 等）
-
-1. 直接把本仓库链接 `<https://github.com/yuki-z1/pinbridge-eda>` 与你**本地任意路径下的 `.eprj3` 工程文件夹路径**一起交给你的 Agent 即可。
-2. **无需把你的电路板工程拷进本仓库**，也无需自己跑命令；Agent 会按根目录 [AGENTS.md](AGENTS.md) 与 [skills/pinbridge-eda/SKILL.md](skills/pinbridge-eda/SKILL.md) 的白名单规范跳过无关源码、跨目录黑盒调用 CLI，并按「先询后装」协议处理可选组件。
-3. 如果你正在使用个人对话额度或 Coding Plan / Token Plan，**无需在网页配置 API 密钥**，直接向 Agent 点名索要「电路体检」「引脚头文件」「上电自检代码」或按需索要「上电前安全核查 / 外设驱动模板 / BOM 优化建议」。
-
-### 路径二：我没有 Agent / 只想直接用网页（支持仅配 API 或纯离线）
-
-1. **下载解压**：获取本仓库代码（或 `git clone https://github.com/yuki-z1/pinbridge-eda.git`）。
-2. **双击启动本体**：在 Windows 直接双击根目录 `start_workbench.bat`（macOS / Linux 运行 `PYTHONPATH=src python3 -m pinbridge_eda web`）。**零第三方依赖**（仅 Python 3.10+ 标准库，无需 `pip install`），启动后自动在浏览器打开 `127.0.0.1:8765` 本地只读工作台，默认加载公开样例 `examples/01_normal_stm32_board`。
-3. **按需解锁进阶能力**：不装任何可选软件也能离线解析 `.eprj3`、体检与生成代码；需要真机 C 编译验证时，再按工作台提示双击 `setup_tools\一键安装_C编译器_SDCC.bat`；需要 AI 增强自修复或 3 项「高级功能」时，再在「模型设置」页填入模型 API 密钥。
 
 ---
 
