@@ -970,11 +970,18 @@ def build_advanced_feature_prompt(
                     {
                         "pin_num": p.get("pin_num"),
                         "net": p.get("net"),
+                        "software_gpio": p.get("software_gpio"),
                         "polarity": p.get("polarity_summary"),
                         "peers": p.get("peers")[:2] if p.get("peers") else [],
                     }
                 )
                 total_grouped += 1
+
+        dedicated_non_gpio_pins = [
+            p.get("net")
+            for p in signal_pins
+            if p.get("software_gpio") is False and p.get("net")
+        ]
 
         macro_lines = [
             ln.strip()
@@ -985,6 +992,7 @@ def build_advanced_feature_prompt(
         context = {
             "project_name": analysis.get("project_name"),
             "mcu": mcu_brief,
+            "dedicated_non_gpio_pins": dedicated_non_gpio_pins,
             "peripherals_summary": role_groups,
         }
         system_msg = (
@@ -992,10 +1000,11 @@ def build_advanced_feature_prompt(
             "输出精准且直给精炼、严格 ANSI C 兼容的《外设驱动模板》（`.c` 文件内容）。\n"
             "硬性约束：\n"
             "1. **准确性第一**：开头必须 `#include \"board_pins.h\"`，必须覆盖识别到的每组真实外设接口，严禁重定义、修改或编造不存在的引脚号、网络名或宏名。\n"
-            "2. **精炼结构**：同类外设（如多路 LED/按键/I2C 总线）务必参数化复用同一函数，去掉冗余示例和无关长注释。\n"
-            "3. 使用 `#ifndef PINBRIDGE_HAL_PROVIDED` 保留可移植底层 HAL 桩函数；所有局部变量放在代码块最开头，确保单文件可通过 ANSI C / SDCC 语法检查。\n"
-            "4. 不要手写来源署名注释（系统会自动在文件首部注入含模型名的标准来源声明），直接从 #include \"board_pins.h\" 或文件说明注释开始。\n"
-            "5. 只输出单个 ```c 代码块，不要附加额外长篇解释。"
+            "2. **专用硬件脚零 GPIO 操作红线**：严禁对所有 `software_gpio: false` 的专用硬件脚（包括但不限于 `BOOT0`、`NRST`、`OSC_IN/OSC_OUT`、`SWDIO/SWCLK`、`USB_DM/USB_DP`）生成任何 GPIO 初始化、模式配置、读取或写入代码（如 `hal_pin_mode`、`pb_hal_boot_read` 等）；若需提及启动模式或硬件配置脚，仅允许以只读注释提醒人工核对硬件跳线/上下拉电阻。\n"
+            "3. **精炼结构**：同类外设（如多路 LED/按键/I2C 总线）务必参数化复用同一函数，去掉冗余示例和无关长注释。\n"
+            "4. 使用 `#ifndef PINBRIDGE_HAL_PROVIDED` 保留可移植底层 HAL 桩函数；所有局部变量放在代码块最开头，确保单文件可通过 ANSI C / SDCC 语法检查。\n"
+            "5. 不要手写来源署名注释（系统会自动在文件首部注入含模型名的标准来源声明），直接从 #include \"board_pins.h\" 或文件说明注释开始。\n"
+            "6. 只输出单个 ```c 代码块，不要附加额外长篇解释。"
         )
         user_msg = (
             "当前工程 `board_pins.h` 已核验信号脚宏定义（须严格对齐）：\n```c\n"

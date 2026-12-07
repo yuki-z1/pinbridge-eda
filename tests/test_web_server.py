@@ -989,9 +989,16 @@ class WebServerTest(unittest.TestCase):
         from pinbridge_eda.firmware_gen import render_board_pins_h
 
         drv_msgs = build_advanced_feature_prompt("peripheral_driver", ana, board_pins_h=render_board_pins_h(ana))
+        drv_sys = drv_msgs[0]["content"]
         drv_user = drv_msgs[-1]["content"]
         self.assertIn('"peripherals_summary"', drv_user)
+        self.assertIn('"dedicated_non_gpio_pins"', drv_user)
+        self.assertIn('"software_gpio"', drv_user)
         self.assertNotIn('"signal_pins"', drv_user)
+        self.assertIn("BOOT0", drv_sys)
+        self.assertIn("software_gpio: false", drv_sys)
+        self.assertIn("严禁对所有 `software_gpio: false` 的专用硬件脚", drv_sys)
+        self.assertIn("只读注释", drv_sys)
 
         save_code, _ = self._post_json(
             "/api/models",
