@@ -463,7 +463,7 @@
     VB_RAF[svgId] = requestAnimationFrame(step);
   }
 
-  function renderBoardSvg(preview, tones, caption, svgId, focusPart) {
+  function renderBoardSvg(preview, tones, caption, svgId, focusPart, neutralMcu) {
     var geom = buildBoardGeometry(preview, tones);
     LAYOUT_CACHE[svgId] = geom.boxes;
     var curVb = (VB_STATE[svgId] || DEFAULT_VB).map(function (n) { return n.toFixed(2); }).join(" ");
@@ -475,7 +475,7 @@
     var partsHtml = geom.compNodes.map(function (item) {
       var c = item.c;
       var t = tones[c.designator];
-      if (!t && c.is_mcu) t = "ok";
+      if (!t && c.is_mcu && !neutralMcu) t = "ok";
       var pCls = "cv-part" + (t ? " hl " + t : "");
       var tCls = "cv-t" + (t ? " hl " + t : "");
       return '<g class="cv-node" data-part="' + esc(c.designator) + '">' +
@@ -718,13 +718,30 @@
     }
   }
 
+  function checkMcuRef() {
+    var ana = S.analyzeData && S.analyzeData.analysis;
+    return ana && ana.mcu ? ana.mcu.designator : null;
+  }
+
+  function checkHasFindings() {
+    return !!((S.analyzeData && S.analyzeData.diagnostics_cards) || []).length;
+  }
+
+  function isCheckMcu(part) {
+    var ref = checkMcuRef();
+    return !!(part && ref && part === ref);
+  }
+
   function updateSyncButton() {
     var btn = $("btnSync");
     if (!btn || S.syncing) return;
-    var off = isIncompleteProject() || !S.locatePart;
+    var mcuStatic = isCheckMcu(S.locatePart) && !checkHasFindings();
+    var off = isIncompleteProject() || !S.locatePart || mcuStatic;
     btn.classList.remove("ok");
     btn.classList.toggle("is-off", off);
-    btn.title = off ? "先点诊断「定位」或直接点击画布中的任意器件" : "将高亮同步到嘉立创真实画布";
+    btn.title = mcuStatic
+      ? "当前无异常器件需要高亮（主控仅作静态标识）"
+      : (off ? "先点诊断「定位」或直接点击画布中的任意器件" : "将高亮同步到嘉立创真实画布");
     btn.textContent = "同步到嘉立创画布";
   }
 
@@ -1289,6 +1306,9 @@
   }
 
   function renderCodePage() {
+    var fileChanged = S.renderedFile !== S.file;
+    S.renderedFile = S.file;
+    if (fileChanged) { $("codeBox").scrollTop = 0; var codeCard = $("codeBox").closest(".code-card"); if (codeCard) codeCard.scrollTop = 0; }
     renderCompilerHint();
     renderExportToolbar();
     var coreHtml = FILES.map(function (f) {
@@ -1512,8 +1532,8 @@
     $("selV2").innerHTML = opts;
 
     if (!S.v1Path && list.length) {
-      var v1Cand = list.find(function (x) { return x.path.indexOf("v1") >= 0; });
-      var v2Cand = list.find(function (x) { return x.path.indexOf("v2") >= 0; });
+      var v1Cand = list.find(function (x) { return /(^|[\\/])v1([\\/]|$)/i.test(x.path); });
+      var v2Cand = list.find(function (x) { return /(^|[\\/])v2([\\/]|$)/i.test(x.path); });
       S.v1Path = (v1Cand ? v1Cand.path : list[0].path);
       S.v2Path = (v2Cand ? v2Cand.path : (list[1] ? list[1].path : list[0].path));
     }
@@ -1532,7 +1552,8 @@
         '<div class="kpi-card"><b>—</b><span>主控换脚</span></div>';
       $("chgCount").textContent = "等待对比";
       $("chgList").innerHTML = '<div class="empty"><b>选择 V1 和 V2 后点击「对比两版」</b>会自动过滤纯坐标与 ticket 噪音。</div>';
-      $("diffCanvas").innerHTML = '<div class="empty" style="border:0;background:transparent"><b>暂无对比视图</b></div>';
+      $("diffCanvas").innerHTML = '<div class="empty" style="border:0;background:transparent"><b>待对比 · 中性占位</b><br>选择 V1 与 V2 后点击「对比两版」，此处将按图例着色并支持逐项定位。</div>';
+      $("diffCanvasTip").textContent = "尚未对比，预览保持中性灰";
       $("diffBox").innerHTML = "";
       $("noiseHint").innerHTML = "";
       return;
@@ -1544,6 +1565,19 @@
       '<div class="kpi-card"><b>' + (kpi.removed || 0) + "</b><span>器件移除</span></div>" +
       '<div class="kpi-card"><b>' + (kpi.modified || 0) + "</b><span>参数变更</span></div>" +
       '<div class="kpi-card"><b>' + (kpi.remapped || 0) + "</b><span>主控换脚</span></div>";
+
+    var warnsByRef = {};
+    (d.warnings || []).forEach(function (w) {
+      if (w && w.code === "FOOTPRINT_LCSC_MISMATCH" && w.designator) {
+        (warnsByRef[w.designator] = warnsByRef[w.designator] || []).push(w);
+      }
+    });
+    function warningHtml(ref) {
+      return (warnsByRef[ref] || []).map(function (w) {
+        return '<div class="chg-warn" data-warning="' + esc(w.code) + '">' +
+          '<span class="chip warn">料号风险</span><span>' + esc(w.message) + "</span></div>";
+      }).join("");
+    }
 
     var items = [];
     (d.component_changes || []).forEach(function (c) {
@@ -1561,7 +1595,8 @@
         tone: ch === "added" ? "ok" : (ch === "removed" ? "bad" : "warn"),
         chip: chip,
         title: (ch === "added" ? "新增 " : (ch === "removed" ? "移除 " : "参数变更 ")) + c.designator,
-        detail: detail
+        detail: detail,
+        warning: warningHtml(c.designator)
       });
     });
     (d.remapped_signals || []).forEach(function (r) {
@@ -1582,29 +1617,28 @@
         var active = (S.hlPart && S.hlPart === it.ref) || S.hlAll;
         return '<div class="chg' + (active ? " active" : "") + '" data-chg="' + idx + '" data-ref="' + esc(it.ref) + '" data-tone="' + it.tone + '">' +
           '<div class="body"><div class="t" style="display:flex;align-items:center;gap:8px">' + it.chip + esc(it.title) + "</div>" +
-          '<div class="d">' + esc(it.detail) + '</div><div class="mono">ref=' + esc(it.ref) + "</div></div>" +
+          '<div class="d">' + esc(it.detail) + '</div>' + (it.warning || "") + '<div class="mono">ref=' + esc(it.ref) + "</div></div>" +
           '<button class="btn ghost sm" type="button">定位</button></div>';
       }).join("");
     }
     $("noiseHint").innerHTML = '<div class="noise-hint"><span>已自动忽略纯坐标移动与 ticket 递增噪音</span></div>';
 
     var tones = {};
+    items.forEach(function (it) { if (!tones[it.ref]) tones[it.ref] = it.tone; });
     var focusPart = null;
-    if (S.hlAll) {
-      items.forEach(function (it) { if (!tones[it.ref]) tones[it.ref] = it.tone; });
-    } else if (S.hlPart) {
-      tones[S.hlPart] = S.hlTone || "warn";
-      focusPart = S.hlPart;
+    if (S.hlPart) {
+      tones[S.hlPart] = S.hlTone || tones[S.hlPart] || "warn";
+      if (!S.hlAll) focusPart = S.hlPart;
     }
 
     var preview = d.v2_layout_preview || { components: [], wires: [], bounds: {} };
-    $("diffCanvas").innerHTML = renderBoardSvg(preview, tones, d.v1_project + " → " + d.v2_project, "cvSvgDiff", focusPart) +
+    $("diffCanvas").innerHTML = renderBoardSvg(preview, tones, d.v1_project + " → " + d.v2_project, "cvSvgDiff", focusPart, true) +
       '<button class="cv-reset hidden" id="cvDiffReset" type="button">复位视图</button>';
     var focusRect = focusPart && LAYOUT_CACHE.cvSvgDiff ? LAYOUT_CACHE.cvSvgDiff[focusPart] : null;
     animateViewBox("cvSvgDiff", focusRect ? focusBoxForRect(focusRect) : DEFAULT_VB, "cvDiffReset");
-    $("diffCanvasTip").textContent = Object.keys(tones).length
-      ? "已高亮：" + Object.keys(tones).join("、")
-      : "点变更项的「定位」或右上角「画布高亮改动」";
+    $("diffCanvasTip").textContent = focusPart
+      ? "已定位：" + focusPart
+      : "按图例着色：绿=新增 · 红=移除 · 黄=变更/换脚";
 
     var patchRaw = S.diffFile === "pins" ? (d.header_patch || "") : (d.bom_patch || "");
     if (!patchRaw) {
@@ -2022,6 +2056,7 @@
     S.singleMenuOpen = false;
     S.packMenuOpen = false;
     S.packSelectedMap = {};
+    S.renderedFile = null;
     renderCodePage();
     return Api.analyze(path, mcu, false, null).then(function (anaRes) {
       S.analyzeData = anaRes;
@@ -2050,6 +2085,7 @@
         S.ranOnce = true;
         S.projectLoading = false;
         S.checkDone = true;
+        S.renderedFile = null;
         renderTop(); renderCheckPage(); renderCodePage();
         if (S.page === "layout" && S.layOn) refreshLayoutCheck();
       });
@@ -2066,6 +2102,7 @@
     if (S.running || !S.projectPath || isIncompleteProject()) return;
     S.running = true;
     S.checkDone = false;
+    S.renderedFile = null;
     renderCodePage();
     var btn = $("btnRun"), bar = $("runBar");
     var segs = bar.querySelectorAll("i");
@@ -2099,6 +2136,7 @@
         setTimeout(function () {
           S.running = false;
           S.checkDone = !isIncompleteProject();
+          S.renderedFile = null;
           bar.classList.remove("on");
           renderTop(); renderCheckPage(); renderCodePage();
           var ana = S.analyzeData.analysis;
@@ -2129,7 +2167,7 @@
     if (!S.v1Path || !S.v2Path) { toast("请先选择 V1 与 V2 工程", "warn"); return; }
     Api.diff(S.v1Path, S.v2Path, false, null).then(function (res) {
       S.diffData = res;
-      S.hlPart = null; S.hlAll = false;
+      S.hlPart = null; S.hlAll = false; S.hlTone = "warn";
       $("btnHlAll").textContent = "画布高亮改动";
       renderDiffPage();
       toast("改版对比完成");
@@ -2147,7 +2185,7 @@
       s.classList.toggle("active", s.getAttribute("data-page") === page);
     });
     renderTop();
-    if (page === "diff" && !S.diffData && S.v1Path && S.v2Path) runDiffNow();
+    if (page === "diff") renderDiffPage();
     if (page === "layout" && S.layOn && S.projectPath) refreshLayoutCheck();
     if (page === "model") renderModelsPage();
     window.scrollTo({ top: 0, behavior: "auto" });
@@ -2181,7 +2219,10 @@
       if (target === "v1") S.v1Path = clean;
       else S.v2Path = clean;
       renderDiffSelectors();
-      if (S.v1Path && S.v2Path && S.v1Path !== S.v2Path) runDiffNow();
+      S.diffData = null;
+      S.hlPart = null; S.hlAll = false; S.hlTone = "warn";
+      $("btnHlAll").textContent = "画布高亮改动";
+      renderDiffPage();
       return;
     }
     S.mcuOverride = null;
@@ -2352,7 +2393,15 @@
     $("diagList").addEventListener("click", function (e) {
       var b = e.target.closest("[data-locate]");
       if (!b) return;
-      S.locateId = b.getAttribute("data-locate");
+      var nextId = b.getAttribute("data-locate");
+      if (S.locateId === nextId) {
+        S.locateId = null;
+        S.locatePart = null;
+        renderCheckPage();
+        toast("已取消定位");
+        return;
+      }
+      S.locateId = nextId;
       S.locatePart = b.getAttribute("data-part");
       renderCheckPage();
       toast("已定位到 " + S.locatePart);
@@ -2387,8 +2436,20 @@
       var pid = node.getAttribute("data-part");
       var cards = (S.analyzeData && S.analyzeData.diagnostics_cards) || [];
       var match = cards.find(function (c) { return c.target_part === pid; });
+      if (isCheckMcu(pid) && !match) {
+        toast("主控为静态标识，未加入高亮选择", "warn");
+        return;
+      }
+      var nextId = match ? match.id : null;
+      if (S.locatePart === pid && S.locateId === nextId) {
+        S.locatePart = null;
+        S.locateId = null;
+        renderCheckPage();
+        toast("已取消定位");
+        return;
+      }
       S.locatePart = pid;
-      S.locateId = match ? match.id : null;
+      S.locateId = nextId;
       renderCheckPage();
       if (match) {
         var cardEl = document.querySelector('#diagList .diag[data-diag="' + match.id + '"]');
@@ -2403,6 +2464,10 @@
     });
 
     $("btnSync").addEventListener("click", function () {
+      if (!checkHasFindings() && isCheckMcu(S.locatePart)) {
+        toast("当前无异常器件需要高亮（主控仅作静态标识）", "warn");
+        return;
+      }
       if (S.syncing || isIncompleteProject() || !S.locatePart) {
         toast("先选一条带器件位号的诊断「定位」", "warn");
         return;
@@ -2702,6 +2767,7 @@
             toast("模型已返回（耗时 " + elapsed + "s），部分校验未通过", "warn");
           }
         }
+        S.renderedFile = null;
         renderTop();
       }).catch(function (err) {
         stopLlmTimer();
@@ -2887,11 +2953,17 @@
     // 改版对比
     $("selV1").addEventListener("change", function () {
       S.v1Path = this.value;
-      if (S.diffData && S.v1Path && S.v2Path && S.v1Path !== S.v2Path) runDiffNow();
+      S.diffData = null;
+      S.hlPart = null; S.hlAll = false; S.hlTone = "warn";
+      $("btnHlAll").textContent = "画布高亮改动";
+      renderDiffPage();
     });
     $("selV2").addEventListener("change", function () {
       S.v2Path = this.value;
-      if (S.diffData && S.v1Path && S.v2Path && S.v1Path !== S.v2Path) runDiffNow();
+      S.diffData = null;
+      S.hlPart = null; S.hlAll = false; S.hlTone = "warn";
+      $("btnHlAll").textContent = "画布高亮改动";
+      renderDiffPage();
     });
     $("btnRunDiff").addEventListener("click", runDiffNow);
     $("btnCopyDiff").addEventListener("click", function () {

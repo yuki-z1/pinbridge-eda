@@ -101,6 +101,7 @@ class WebServerTest(unittest.TestCase):
         static_dir = web_py_dir / "static"
         index_html = (static_dir / "index.html").read_text(encoding="utf-8")
         app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+        self.assertIn("FOOTPRINT_LCSC_MISMATCH", app_js)
         self.assertNotIn("uncfgList", index_html)
         self.assertNotIn('id="modelList"', index_html)
         self.assertNotIn("高级 AI 助手", index_html + app_js)
@@ -251,6 +252,7 @@ class WebServerTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertTrue(diff_res["ok"])
         self.assertIn("kpi_counts", diff_res)
+        self.assertEqual([w.get("code") for w in diff_res.get("warnings") or []], ["FOOTPRINT_LCSC_MISMATCH"])
 
         # 离线高亮（Mock list_sessions 返回空列表且不自动启动外部客户端）
         with (
