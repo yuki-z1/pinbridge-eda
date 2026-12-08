@@ -4,29 +4,70 @@
 
 > 官方公开仓库：<https://github.com/yuki-z1/pinbridge-eda>
 
-面向 **嘉立创EDA专业版（`.eprj3` 工程格式 + `lceda-pro` CLI / 扩展 API）** 的嵌入式软硬件协同 AI Agent —— 与“AI 从零画板工具”深度互补的**「硬件验收体检 + 软硬件引脚网表桥梁」**，专治画完原理图后“不敢直接用、手抄引脚易错、改版后固件脱节”三大痛点：从真实原理图网表自动提取主控 MCU 与外设拓扑，生成防抄错引脚头文件（`board_pins.h`）、板级硬件自检代码（`bringup_test.c`）、嘉立创 SMT 基础/扩展库 BOM 友好度体检与改版语义 Diff 补丁，并在嘉立创EDA 编辑器画布中实时联动高亮定位对应器件。
+面向 **嘉立创EDA专业版（`.eprj3` 工程格式 + `lceda-pro` CLI / 扩展 API）** 的嵌入式 **AI Agent** —— 让大模型基于真实原理图与 PCB 拓扑，完成**上电前电气风险核查、板级引脚与试机代码生成、外设驱动参考草稿、BOM 贴片省费分析与硬件改版影响排查**（与“AI 从零画板工具”互补，专治画完原理图后“不敢直接上电、手抄引脚易错、改版后固件脱节”三大痛点）。
+
+## 快速选择使用方式
+
+| 使用方式 | 适合谁 | 从哪里开始 |
+| :--- | :--- | :--- |
+| **本地网页工作台（双击 `start_workbench.bat`）** | 偏好图形界面、通过按量 API 或订阅制端点直连大模型的硬件/嵌入式开发者 | 下载 ZIP 解压到纯英文路径 → 双击 `start_workbench.bat` → 在「模型设置」配好模型后即可对工程开展 AI 体检与生成（详见下方「方式一」） |
+| **Agent Skill（`SKILL.md` 接入现有 AI 客户端）** | 已在使用 `dsh` / WorkBuddy / Antigravity / OpenAI Codex / Claude Code 等 AI 编程客户端的用户 | 把本仓库链接与本地 `.eprj3` 工程路径发给 AI，提醒先读 `AGENTS.md` 与 `skills/pinbridge-eda/SKILL.md`（详见下方「方式二」） |
 
 ---
 
-## 方式一：普通用户直接下载使用（零命令、免装第三方库）
+## 它能帮你的 AI 做什么
+
+| 核心任务 | AI 基于真实网表产出的工程交付物 |
+| :--- | :--- |
+| **1. 板级固件与中文诊断报告** | 生成带 `@pinbridge` 锚点的引脚头文件 `board_pins.h`、ANSI C 自检代码 `bringup_test.c`、中文体检报告 `report.md` 及核验轨迹 `verify_trace.log` |
+| **2. 上电前电气风险核查** | 结合电平域与供电器件拓扑，排查 5V I²C 接 3.3V 引脚耐压、上下拉/去耦缺失、LDO 与保险丝隔离及专用硬件脚保护清单（标注仅供参考，通电与打样前需人工复核） |
+| **3. 外设驱动参考草稿** | 依据传感器/外设真实型号、总线极性与 `board_pins.h` 宏输出寄存器级初始化草稿，并严格禁止对 `BOOT0`/`NRST`/`SWD`/USB 等专用硬件脚做 GPIO 操作 |
+| **4. BOM 贴片省费与改版排查** | 统计嘉立创基础库/扩展库占比并给出阻容合并与替代建议；在 V1→V2 改版中精准抓出主控换脚、换封装忘改立创 C 码（`FOOTPRINT_LCSC_MISMATCH`）并产出 `board_pins.patch` |
+| **5. 11 家厂商多模型稳定兼容** | 零第三方依赖支持 OpenAI 兼容与原生 Anthropic 协议，在 294 器件真实四层板上实测旗舰与平价模型全员达成 `20/20` 引脚覆盖与 `SDCC` 0 报错 |
+
+---
+
+## 为什么更快、更省、更准：项目内置小工具
+
+PinBridge-EDA 为大模型配备了一组**专供 AI 调用的确定性小工具（帮 AI 省 Token、省时间、防编造引脚）**：
+
+1. **`.eprj3` 解析与分级网表压缩**：直读 `.eprj3` 多文档日志容器并剥离图元坐标与冗余电源连线，将 **294 器件真实四层板**从数十万字符原始数据压缩至 **`~7.8 KB`（`--compact` 精简模式）** 或 **`~12 KB`（`--review` 供电审查模式）**，大幅降低上下文消耗与响应耗时。
+2. **结构化预检与改版降噪**：调用模型前先执行确定性预检，提前暴露大小写假连接（`NET_CASE_MISMATCH`）、重名位号（`DUPLICATE_DESIGNATOR`）、孤立 `.eprj3` 索引、脚数不匹配（`PIN_COUNT_MISMATCH`）、离线 PCB 焊盘比对（`pcb_consistency`）及改版换封装忘改 C 码（`FOOTPRINT_LCSC_MISMATCH`）；改版对比自动剔除平移、旋转与 `ticket` 编号噪音。
+3. **引脚网表一致性核验 + 本机 `SDCC`/`GCC` 编译门禁打回自修复**：模型生成代码后由确定性门禁逐行核对 `PIN_*_NUM` / `net=` 覆盖率与语法编译，首轮若编造或漏写引脚即精确打回报错触发模型自修复，全过程落盘为 `verify_trace.log` 与 `llm_trace.json`。
+4. **接入嘉立创官方 CLI（`4.1.123+`）**：检测到本机安装 `lceda-pro` 时，可通过官方扩展接口拉取在线网表、执行 `SCH_Drc.check`，并调用 `SCH_SelectControl.doCrossProbeSelect` / `doSelectPrimitives` 在编辑器画布中直接高亮定位问题器件。
+
+---
+
+## 直接这样告诉你的 AI 助手
+
+> 接入提示：请先让 AI 只读根目录 [AGENTS.md](AGENTS.md) 与 [skills/pinbridge-eda/SKILL.md](skills/pinbridge-eda/SKILL.md)（免 `pip install`，严禁先扫描 `src/`、`tests/`、`benchmarks/`、`docs/`），再按下方场景直接复制口令发给你的 AI 客户端：
+
+1. **查上电风险与 BOM 省费**：
+   `请先只读 PinBridge-EDA 仓库的 AGENTS.md 和 skills/pinbridge-eda/SKILL.md（不要扫描 src/ 或 tests/），对本地工程 <填入工程路径> 运行 review/analyze 体检，重点核查 5V/3.3V 电平耐压、去耦/上拉、专用脚保护与立创基础库/扩展库省费替换建议，并把报告写到独立输出目录。`
+2. **生成板级固件并自动过网表与编译核验**：
+   `请先只读 PinBridge-EDA 仓库的 AGENTS.md 和 skills/pinbridge-eda/SKILL.md，读取本地工程 <填入工程路径> 的精简网表与极性摘要，在独立输出目录编写或生成带 @pinbridge 锚点的 board_pins.h 与 ANSI C bringup_test.c，并连续调用 pinbridge verify 直到 100% 覆盖与 C 编译检查全部通过。`
+3. **硬件改版排查换脚与换封装忘改立创 C 码**：
+   `请先只读 PinBridge-EDA 仓库的 AGENTS.md 和 skills/pinbridge-eda/SKILL.md，用 pinbridge diff 对比 <V1 工程路径> 和 <V2 工程路径>（过滤平移与 ticket 噪音），排查主控引脚变更、BOM 变更以及换封装却忘改立创 C 码（FOOTPRINT_LCSC_MISMATCH）的风险，并在独立目录输出 diff_report.md 与 board_pins.patch。`
+
+---
+
+## 方式一：本地网页工作台使用（零命令行、直连模型 API）
 
 1. **第 1 步（下载）**：[点击直接下载 PinBridge-EDA 压缩包](https://github.com/yuki-z1/pinbridge-eda/archive/refs/heads/main.zip)，也可以点击本页右上角绿色 **`<> Code`** 按钮 → **`Download ZIP`** 下载。
 2. **第 2 步（解压）**：解压到纯英文路径文件夹（如 `D:\pinbridge-eda`，需本机已安装 Python 3.10+）。
-3. **第 3 步（双击启动）**：双击文件夹内的 **`start_workbench.bat`** 即可自动打开本地网页工作台（默认加载内置公开测试样例，不装嘉立创客户端、不配 API 也能直接体验核心体检与代码生成；如需解锁 C 代码真机编译核验，可按网页提示双击 `setup_tools\一键安装_C编译器_SDCC.bat`；macOS / Linux 可运行 `PYTHONPATH=src python3 -m pinbridge_eda web`）。
+3. **第 3 步（双击启动与配置模型）**：双击 **`start_workbench.bat`** 自动打开本地网页工作台（macOS / Linux 运行 `PYTHONPATH=src python3 -m pinbridge_eda web`），在「模型设置」填写或选择你的模型（支持按量 API 及订阅制专属端点）即可开展 AI 体检、全套代码与报告生成及 3 项高级并发审查；如需解锁本机 C 代码真机编译门禁，可按页面提示双击 `setup_tools\一键安装_C编译器_SDCC.bat`。
 
 ---
 
-## 方式二：我有本地 AI 助理（Agent / Harness 一句话调用）
+## 方式二：我有本地 AI 助理（Agent Skill 一句话调用）
 
 > **AI Agent / Harness 核心 4 条硬规则（必看，不折叠）**：
 > 1. **免 `pip install` 零依赖部署**：未克隆先 `git clone --depth 1 https://github.com/yuki-z1/pinbridge-eda.git`（仅需 Python 3.10+ 标准库，**严禁 `pip install`**）。
 > 2. **只读入口白名单，严禁先扫源码**：克隆后**必须先读根目录 `AGENTS.md`，再读 `skills/pinbridge-eda/SKILL.md`；严禁先读或递归扫描 `src/`、`tests/`、`benchmarks/`、`docs/`、`setup_tools/`**。
 > 3. **跨目录黑盒 CLI 用法**：无需拷贝用户板子，直接设 `PYTHONPATH="<仓库路径>\src"`（Linux/macOS 为 `PYTHONPATH="<仓库路径>/src"`）调用 `python -m pinbridge_eda analyze "<工程路径>" --compact --json`，所有产物写入独立输出目录，绝不改动原始工程。
-> 4. **缺件先询后装，离线不阻断**：缺 `sdcc`/`gcc`/`clang` 或 `lceda-pro` 时不得擅自安装，继续走完离线核心流程，并用简洁人话询问用户是否需要安装。
+> 4. **缺件先询后装，离线不阻断**：缺 `sdcc`/`gcc`/`clang` 或 `lceda-pro` 时不得擅自安装，继续走完基础工具链流程，并用简洁人话询问用户是否需要安装。
 
-- 直接把本仓库地址 `https://github.com/yuki-z1/pinbridge-eda` 与你的本地 `.eprj3` 工程目录发给 `dsh` / WorkBuddy / Antigravity / OpenAI Codex / Claude Code 等 AI 助理即可，无需拷贝工程、也无需手敲命令。
-- 一句话示例提示词：`请读取 https://github.com/yuki-z1/pinbridge-eda，先只读 AGENTS.md 与 skills/pinbridge-eda/SKILL.md，不要递归扫描仓库或先读 src/，在我电脑零依赖部署 PinBridge-EDA（免 pip install）并分析本地工程 <填入你的工程或总文件夹路径>，把产物写到独立输出目录，不要改动原始工程文件。`
-- 如果你正在使用个人对话额度或 Coding Plan / Token Plan，无需在网页填写 API 密钥，直接向 AI 助理索要电路体检、引脚头文件、上电自检代码或按需高级功能即可。
+- 直接把本仓库地址 `https://github.com/yuki-z1/pinbridge-eda` 与本地 `.eprj3` 工程目录发给 `dsh` / WorkBuddy / Antigravity / OpenAI Codex / Claude Code 等 AI 助理，即可自动完成取数、代码生成与门禁核验（如果你使用个人对话额度或 Coding Plan / Token Plan，无需在网页填 Key）。
 
 <details>
 <summary>点击展开 AI Agent / Harness 详细接入说明</summary>
@@ -90,7 +131,7 @@
 PinBridge-EDA 在 **AI Agent 赛道**采用「**确定性引擎作底座与裁判 + 大模型承担语义推断与自修复**」的双层架构，而非无 LLM 的纯脚本工具，也不让模型脱离网表裸猜引脚：
 
 1. **确定性网表底座（让平价模型也能稳定跑通的前提）**：
-   - `.eprj3` 原生容器通常包含数十个内嵌库和数百 KB 坐标图元（例如 `examples/01_normal_stm32_board` 压缩率达 **91.6%**），直接喂给大模型不仅昂贵，还极易因上下文噪声导致引脚幻觉。
+   - `.eprj3` 原生容器通常包含数十个内嵌库和数百 KB 坐标图元（例如 `examples/01_normal_stm32_board` 压缩率达 **91.6%**），直接喂给大模型不仅昂贵，还极易因上下文噪声导致编造引脚。
    - 本地 `eprj3_parser.py` + `topology_engine.py` 负责 90%+ 网表剪枝、外设极性（上下拉/开漏/供电轨）预计算，以及 `verifier.py` 充当确定性裁判逐行拦错。
 2. **大模型不可替代层（为什么必须接入 LLM）**：
    - **语义驱动推断与带错自修复**：`generate --provider` 与工作台「调用模型生成」调用大模型根据外设名称、极性摘要与总线拓扑推断合理驱动配置与注释；若模型首轮编造或写错引脚，`llm_client.py` 的校验闭环会将逐行报错精准回传模型触发自修复（全过程落盘为 `llm_trace.json`）。
@@ -109,7 +150,10 @@ PinBridge-EDA 在 **AI Agent 赛道**采用「**确定性引擎作底座与裁�
 | `qwen3.8-flash`（平价档） | 工作台按量 API | `20/20 (100%)` · `compiled (sdcc)` 0 报错 | 7/7 完整（ZIP `19.7 KB`） | **平价档表现接近旗舰**：3 份文档详尽覆盖 5V I²C 电平域、LDO 隔离与缺 C 码清单，驱动模板 `sdcc` 0 报错；短板：`board_pins.h` 仅保留紧凑 20 行宏无对端注释 |
 | `deepseek-v4.1-flash-1017`（平价档） | 工作台按量 API | `20/20 (100%)` · `compiled (sdcc)` 0 报错 | 7/7 完整（ZIP `23.6 KB`） | 541 行驱动模板寄存器级最扎实（`HT16K33A`/`LSM6DS3` `0x6A`/20ms 消抖），且唯一彻底禁止对 `BOOT0` 等 8 根专用脚做 GPIO 操作；短板：该次导出早于驱动 Prompt 宏裁剪，引用了本机宏 `PIN_KEY_GPIO_PORT` 导致模板跨文件联编报错（现已修复 Prompt 对齐 `_NUM` 宏） |
 
-- **实测共性结论**：5 套 `board_pins.h` 均首轮实现 `20/20`（`100%`）信号脚覆盖；5 套 `bringup_test.c` 均严守 `PA11/PA12`（USB）与 `NRST/BOOT0/OSC/SWD` 专用脚保护、`NOT_IMPLEMENTED (-100)` 桩隔离与 `MANUAL_CHECK` 防伪报规则，验证了在「确定性网表底座 + 门禁自修复」下**平价模型同样稳定产出可用固件**。
+- **实测共性结论与更新说明**：
+  - 5 套 `board_pins.h` 均首轮实现 `20/20`（`100%`）信号脚覆盖；5 套 `bringup_test.c` 均严守 `PA11/PA12`（USB）与 `NRST/BOOT0/OSC/SWD` 专用脚保护、`NOT_IMPLEMENTED (-100)` 桩隔离与 `MANUAL_CHECK` 防伪报规则，验证了在「确定性网表底座 + 网表门禁自修复」下**平价模型同样稳定产出可用固件**。
+  - **自适应参数说明**：实测中针对 `kimi-k3.1-pro` 返回不兼容请求参数报错时，客户端的自动适配处理**仅为剥离不兼容请求参数（非模型降级）**。
+  - **后续 Prompt 加固**：上述 5 模型四层板成绩跑出后，已针对早期个别旗舰模型外设驱动草稿误配 `BOOT0` 脚的问题完成提示词加固（commit `8f52bd2`，强制禁止对 `software_gpio: false` 专用脚生成 GPIO 操作）。
 - 运行 `python benchmarks/run_benchmark.py --dry-run` 可离线复现 3 套公开样例基线与 Prompt 压缩率；完整对比表见 [benchmarks/README.md](benchmarks/README.md)。
 
 ---
@@ -309,6 +353,11 @@ python -m pinbridge_eda web --host 127.0.0.1 --port 8765
 - **工程访问边界**：仅读取用户在命令或界面中显式指定的 `.eprj3` 工程目录，绝不扫描或上传用户的个人本地工程目录。
 - **凭据安全**：所有大模型 API Key 仅保存在本机用户目录 `~/.pinbridge-eda` 或环境变量中，绝不写入源码、日志或版本库；公开测试存证（[cli_verification.json](docs/cli_verification.json)）均已做脱敏处理。
 - **编辑器会话隔离**：仅对临时测试会话执行 `close --destroy`，绝不关闭用户手动打开的编辑器窗口。
+
+## 反馈与安全提醒
+
+- 欢迎提交 Issue、实测反馈，或提供**多页开源 `.eprj3` 工程**协助下一阶段大板压测。
+- **公开提交 Issue 或分享截图时，严禁附上任何 API 密钥、登录凭据或未脱敏的私人/商业工程**。
 
 ## 开源协议与致谢
 
