@@ -10,8 +10,8 @@
 
 | 使用方式 | 适合谁 | 从哪里开始 |
 | :--- | :--- | :--- |
-| **本地网页工作台（双击 `start_workbench.bat`）** | 偏好图形界面、通过按量 API 或订阅制端点直连大模型的硬件/嵌入式开发者 | 下载 ZIP 解压到纯英文路径 → 双击 `start_workbench.bat` → 在「模型设置」配好模型后即可对工程开展 AI 体检与生成（详见下方「方式一」） |
-| **Agent Skill（`SKILL.md` 接入现有 AI 客户端）** | 已在使用 `dsh` / WorkBuddy / Antigravity / OpenAI Codex / Claude Code 等 AI 编程客户端的用户 | 把本仓库链接与本地 `.eprj3` 工程路径发给 AI，提醒先读 `AGENTS.md` 与 `skills/pinbridge-eda/SKILL.md`（详见下方「方式二」） |
+| **本地网页工作台（双击 `start_workbench.bat`）** | 偏好图形界面、通过按量 API 或订阅制端点直连大模型的开发者 | 参考下方「方式一」下载解压并双击启动，在「模型设置」配好模型即用 |
+| **Agent Skill（`SKILL.md` 接入现有 AI 客户端）** | 已在使用 `dsh` / WorkBuddy / Antigravity / OpenAI Codex / Claude Code 的用户 | 见下方口令与「方式二」，让 AI 先只读 `AGENTS.md` 与 `SKILL.md` |
 
 ---
 
@@ -43,11 +43,17 @@ PinBridge-EDA 为大模型配备了一组**专供 AI 调用的确定性小工具
 > 接入提示：请先让 AI 只读根目录 [AGENTS.md](AGENTS.md) 与 [skills/pinbridge-eda/SKILL.md](skills/pinbridge-eda/SKILL.md)（免 `pip install`，严禁先扫描 `src/`、`tests/`、`benchmarks/`、`docs/`），再按下方场景直接复制口令发给你的 AI 客户端：
 
 1. **查上电风险与 BOM 省费**：
-   `请先只读 PinBridge-EDA 仓库的 AGENTS.md 和 skills/pinbridge-eda/SKILL.md（不要扫描 src/ 或 tests/），对本地工程 <填入工程路径> 运行 review/analyze 体检，重点核查 5V/3.3V 电平耐压、去耦/上拉、专用脚保护与立创基础库/扩展库省费替换建议，并把报告写到独立输出目录。`
+   ```text
+   请先只读 PinBridge-EDA 仓库的 AGENTS.md 和 skills/pinbridge-eda/SKILL.md（不要扫描 src/ 或 tests/），对本地工程 <填入工程路径> 运行 review/analyze 体检，重点核查 5V/3.3V 电平耐压、去耦/上拉、专用脚保护与立创基础库/扩展库省费替换建议，并把报告写到独立输出目录。
+   ```
 2. **生成板级固件并自动过网表与编译核验**：
-   `请先只读 PinBridge-EDA 仓库的 AGENTS.md 和 skills/pinbridge-eda/SKILL.md，读取本地工程 <填入工程路径> 的精简网表与极性摘要，在独立输出目录编写或生成带 @pinbridge 锚点的 board_pins.h 与 ANSI C bringup_test.c，并连续调用 pinbridge verify 直到 100% 覆盖与 C 编译检查全部通过。`
+   ```text
+   请先只读 PinBridge-EDA 仓库的 AGENTS.md 和 skills/pinbridge-eda/SKILL.md，读取本地工程 <填入工程路径> 的精简网表与极性摘要，在独立输出目录编写或生成带 @pinbridge 锚点的 board_pins.h 与 ANSI C bringup_test.c，并连续调用 pinbridge verify 直到 100% 覆盖与 C 编译检查全部通过。
+   ```
 3. **硬件改版排查换脚与换封装忘改立创 C 码**：
-   `请先只读 PinBridge-EDA 仓库的 AGENTS.md 和 skills/pinbridge-eda/SKILL.md，用 pinbridge diff 对比 <V1 工程路径> 和 <V2 工程路径>（过滤平移与 ticket 噪音），排查主控引脚变更、BOM 变更以及换封装却忘改立创 C 码（FOOTPRINT_LCSC_MISMATCH）的风险，并在独立目录输出 diff_report.md 与 board_pins.patch。`
+   ```text
+   请先只读 PinBridge-EDA 仓库的 AGENTS.md 和 skills/pinbridge-eda/SKILL.md，用 pinbridge diff 对比 <V1 工程路径> 和 <V2 工程路径>（过滤平移与 ticket 噪音），排查主控引脚变更、BOM 变更以及换封装却忘改立创 C 码（FOOTPRINT_LCSC_MISMATCH）的风险，并在独立目录输出 diff_report.md 与 board_pins.patch。
+   ```
 
 ---
 
@@ -67,7 +73,7 @@ PinBridge-EDA 为大模型配备了一组**专供 AI 调用的确定性小工具
 > 3. **跨目录黑盒 CLI 用法**：无需拷贝用户板子，直接设 `PYTHONPATH="<仓库路径>\src"`（Linux/macOS 为 `PYTHONPATH="<仓库路径>/src"`）调用 `python -m pinbridge_eda analyze "<工程路径>" --compact --json`，所有产物写入独立输出目录，绝不改动原始工程。
 > 4. **缺件先询后装，离线不阻断**：缺 `sdcc`/`gcc`/`clang` 或 `lceda-pro` 时不得擅自安装，继续走完基础工具链流程，并用简洁人话询问用户是否需要安装。
 
-- 直接把本仓库地址 `https://github.com/yuki-z1/pinbridge-eda` 与本地 `.eprj3` 工程目录发给 `dsh` / WorkBuddy / Antigravity / OpenAI Codex / Claude Code 等 AI 助理，即可自动完成取数、代码生成与门禁核验（如果你使用个人对话额度或 Coding Plan / Token Plan，无需在网页填 Key）。
+- 搭配上方中文口令，把仓库地址 `https://github.com/yuki-z1/pinbridge-eda` 与本地 `.eprj3` 工程路径发给你的 AI 助理即可直接复用（使用个人对话额度或 Coding Plan / Token Plan 时无需在网页填写密钥）。
 
 <details>
 <summary>点击展开 AI Agent / Harness 详细接入说明</summary>
@@ -167,7 +173,7 @@ PinBridge-EDA 不绑定特定开发板或芯片厂商。除仓库内置 3 套 AR
 | **`01_normal_stm32_board`** | ARM Cortex-M3 (`STM32F103C8T6`) | 本仓库内置公开样例 (`MIT`) | 16 器件 / 17 网络（按 ST/Sensirion/Winbond 手册逐脚校准 48/8/8 脚）；`14/14` 信号脚 `100%` 覆盖；`0 error / 0 warning`、`sdcc` 编译 `PASS` | `python -m pinbridge_eda generate examples/01_normal_stm32_board --out outputs/ex01` |
 | **`02_faulty_diagnostics_board`** | ARM Cortex-M3 (`STM32F103C8T6`) | 本仓库内置公开样例 (`MIT`) | 植入 5 类假连接/重名/损坏行缺陷 + 简化符号触发 `PIN_COUNT_MISMATCH`；安全门禁精准阻断（exit 1）并输出人话 `report.md` | `python -m pinbridge_eda generate examples/02_faulty_diagnostics_board --out outputs/ex02` |
 | **`03_revision_v1_v2`** | ARM Cortex-M3 (`STM32F103C8T6`) | 本仓库内置公开样例 (`MIT`) | 过滤 `(+240,+240)` 平移与 `+5000` ticket 噪音；精准检出 `PA0(Pin 10)→PA1(Pin 11)` 换脚与 2 处 BOM 变更 | `python -m pinbridge_eda diff examples/03_revision_v1_v2/v1 examples/03_revision_v1_v2/v2 --out outputs/ex03` |
-| **`rev3-4layer`**（四层开源大板） | **RISC-V** (`CH32V203C8T6`, LQFP-48) | 嘉立创官方参考仓库 [`using-easyeda-cli-to-design-pcb-with-ai`](https://github.com/easyeda/using-easyeda-cli-to-design-pcb-with-ai)（`MIT`，独立本地参照，未拷入主仓） | **294 器件**（基础库 30 / 扩展库 264）/ **74 网络** / `57` 内嵌库零告警；**20/20** 引脚 `100%` 覆盖、`sdcc` 0 报错；`JLCEDA Pro 4.1.123` 在联网表 `407,558` chars、`336` 在线图元与 `doCrossProbeSelect` 高亮全通 | 脱敏实测存证见 [cli_verification.json](docs/cli_verification.json) |
+| **`rev3-4layer`**（四层开源大板） | **RISC-V** (`CH32V203C8T6`, LQFP-48) | 嘉立创官方参考仓库 [`using-easyeda-cli-to-design-pcb-with-ai`](https://github.com/easyeda/using-easyeda-cli-to-design-pcb-with-ai)（独立本地参照，未拷入主仓） | **294 器件**（基础库 30 / 扩展库 264）/ **74 网络** / `57` 内嵌库零告警；**20/20** 引脚 `100%` 覆盖、`sdcc` 0 报错；`JLCEDA Pro 4.1.123` 在联网表 `407,558` chars、`336` 在线图元与 `doCrossProbeSelect` 高亮全通 | 脱敏实测存证见 [cli_verification.json](docs/cli_verification.json) |
 | `pix-esp32-p4`（六层板压测） | RISC-V (`ESP32-P4`, 7 页原理图 / 134 器件) | 立创开源硬件平台 `pix-esp32-p4` (`MIT`) | *后续大板压测计划（尚未完成压测）* | 规划见 [examples/README.md](examples/README.md) |
 
 ---
@@ -260,7 +266,7 @@ SYNTAX_FALLBACK: {"ok": true, "compiler": null, "compiler_checked": false, "comp
 pinbridge-eda/
 ├── AGENTS.md                      # Agent / Harness 入口速查（白名单/黑名单与跨目录调用）
 ├── start_workbench.bat            # Windows 一键启动本地工作台（免 pip install，UTF-8）
-├── setup_tools/                   # 人类可选组件安装脚本（不装也能跑全部离线核心功能）
+├── setup_tools/                   # 人类可选组件安装脚本（可选安装本机 C 编译器 SDCC 解锁真机编译核验）
 │   ├── 一键安装_C编译器_SDCC.bat
 │   └── 查看环境与依赖说明.txt
 ├── benchmarks/
@@ -362,4 +368,4 @@ python -m pinbridge_eda web --host 127.0.0.1 --port 8765
 ## 开源协议与致谢
 
 - 本项目基于 [MIT License](LICENSE) 开源。
-- 跨板型实测所用的四层开源电路板 `rev3-4layer` 源自嘉立创官方开源参考仓库 [`using-easyeda-cli-to-design-pcb-with-ai`](https://github.com/easyeda/using-easyeda-cli-to-design-pcb-with-ai)（MIT 协议，仅本地对照验证，未拷入主仓源码）。
+- 跨板型实测所用的四层开源电路板 `rev3-4layer` 源自嘉立创官方开源参考仓库 [`using-easyeda-cli-to-design-pcb-with-ai`](https://github.com/easyeda/using-easyeda-cli-to-design-pcb-with-ai)（仅本地对照验证，未拷入主仓源码）。
