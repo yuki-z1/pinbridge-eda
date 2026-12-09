@@ -171,6 +171,41 @@ class WebServerTest(unittest.TestCase):
             self.assertNotIn("零幻觉", py_text, f"{py_file.name} 不应包含营销化措辞")
             self.assertNotIn("AI 增强", py_text, f"{py_file.name} 不应包含营销化措辞")
 
+    def test_repo_wide_no_forbidden_marketing_terms(self) -> None:
+        forbidden_terms = ("零幻觉", "0幻觉", "0 幻觉", "AI增强", "AI 增强")
+        scan_exts = {".py", ".md", ".txt", ".html", ".js", ".css", ".bat", ".json"}
+        targets: list[Path] = [
+            ROOT / "README.md",
+            ROOT / "AGENTS.md",
+            ROOT / "start_workbench.bat",
+        ]
+        for sub_dir in ("skills", "setup_tools", "docs", "src"):
+            base = ROOT / sub_dir
+            if not base.exists():
+                continue
+            for item in base.rglob("*"):
+                if "__pycache__" in item.parts or ".git" in item.parts:
+                    continue
+                if item.is_file() and item.suffix.lower() in scan_exts:
+                    targets.append(item)
+
+        self.assertGreater(len(targets), 10)
+        for fpath in targets:
+            text = fpath.read_text(encoding="utf-8")
+            rel = fpath.relative_to(ROOT).as_posix()
+            for term in forbidden_terms:
+                self.assertNotIn(term, text, f"{rel} 不应包含违禁营销措辞: {term}")
+
+        readme_text = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertNotIn("官方公开仓库", readme_text)
+        self.assertIn("非嘉立创", readme_text)
+
+        for crlf_path in (ROOT / "start_workbench.bat", ROOT / "setup_tools" / "查看环境与依赖说明.txt"):
+            raw = crlf_path.read_bytes()
+            self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), f"{crlf_path.name} 不应含 UTF-8 BOM")
+            self.assertEqual(raw.count(b"\n") - raw.count(b"\r\n"), 0, f"{crlf_path.name} 应统一使用 CRLF")
+            self.assertGreater(raw.count(b"\r\n"), 0)
+
     def test_status_and_analyze_normal_orphan_and_oversized_guard(self) -> None:
         status, _, raw = self._get("/api/status")
         self.assertEqual(status, 200)

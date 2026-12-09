@@ -6,7 +6,7 @@ PinBridge-EDA · 环境与可选组件说明
    第三方依赖包，也不依赖外部 CDN 或云端服务，开箱即可离线运行全部核心功能：
    - 离线解析嘉立创 .eprj3 工程与原理图网表
    - 电气假连接体检、主控 MCU 引脚识别与立创贴片库分布统计
-   - 零幻觉生成 board_pins.h / bringup_test.c / report.md
+   - 基于确定性网表核验生成 board_pins.h / bringup_test.c / report.md
    - 硬件改版语义 Diff 与统一补丁生成
    - 本地网页工作台可视化定位预览（start_workbench.bat）
 
@@ -23,8 +23,8 @@ PinBridge-EDA · 环境与可选组件说明
        - 官网下载：https://lceda.cn/page/download
 
    [3] 大模型 API 密钥或本地 AI Agent / Harness
-       - 不装也能用：核心诊断、零幻觉引脚与上电自检代码均为本地确定性产出。
-       - 配了多什么：可启用 AI 增强重写自修复闭环，以及代码页的 3 项高级功能
+       - 不装也能用：核心诊断、确定性引脚网表核验与基础自检代码均可在本地离线产出。
+       - 配了多什么：可启用大模型代码生成、自修复闭环及代码页的 3 项高级功能
          （上电前安全核查 / 外设驱动模板 / BOM 优化与替代建议）。
        - 如你已在用 DeepSeek Harness (dsh)、WorkBuddy、Antigravity、Codex、
          Claude Code 等本地 Agent，则无需配置 API，直接将本仓库交由 Agent 即可。

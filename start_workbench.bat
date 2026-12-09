@@ -4,6 +4,7 @@ setlocal
 cd /d "%~dp0"
 set "PYTHONPATH=%~dp0src;%PYTHONPATH%"
 set "PY_CMD="
+set "PY_FOUND_LOW="
 
 python --version >nul 2>nul
 if %errorlevel%==0 (
@@ -22,6 +23,32 @@ if not defined PY_CMD (
   echo [PinBridge-EDA] 未检测到可用的 Python 3.10+ 运行环境。
   echo.
   echo 请先前往官方页面下载并安装 Python 3.10 或更高版本：
+  echo   https://www.python.org/downloads/
+  echo.
+  echo 安装时请务必勾选页面底部的 [Add python.exe to PATH]，
+  echo 安装完成后重新双击本脚本（start_workbench.bat）即可。
+  echo ============================================================
+  pause
+  exit /b 1
+)
+
+%PY_CMD% -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul
+if errorlevel 1 set "PY_FOUND_LOW=%PY_CMD%"
+
+if defined PY_FOUND_LOW if /i "%PY_CMD%"=="python" (
+  py -3 -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul
+  if not errorlevel 1 (
+    set "PY_CMD=py -3"
+    set "PY_FOUND_LOW="
+  )
+)
+
+if defined PY_FOUND_LOW (
+  echo ============================================================
+  echo [PinBridge-EDA] 当前 Python 版本过低（需 Python 3.10 或更高版本）：
+  %PY_FOUND_LOW% --version
+  echo.
+  echo 请先前往官方页面下载并安装 Python 3.10+：
   echo   https://www.python.org/downloads/
   echo.
   echo 安装时请务必勾选页面底部的 [Add python.exe to PATH]，
