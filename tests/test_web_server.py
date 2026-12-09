@@ -151,6 +151,8 @@ class WebServerTest(unittest.TestCase):
         self.assertIn("上电前安全核查", app_js)
         self.assertIn("外设驱动模板", app_js)
         self.assertIn("BOM 优化与替代建议", app_js)
+        self.assertIn("当前工程未发现电路异常，无需定位或高亮故障器件。", app_js)
+        self.assertNotIn("直接点击画布中的任意器件（如 U1）", app_js)
 
         external_ref_re = re.compile(
             r"""(?:src|href)\s*=\s*["']https?://|@import\s+url\(["']?https?://|fetch\(\s*["']https?://""",
@@ -196,7 +198,10 @@ class WebServerTest(unittest.TestCase):
         self.assertTrue(res["ok"])
         analysis = res["analysis"]
         self.assertTrue(analysis["pcb_skipped"])
-        self.assertGreater(len(analysis["layout_preview"]["components"]), 0)
+        self.assertEqual(res["diagnostics_cards"], [])
+        self.assertEqual(len(analysis["layout_preview"]["components"]), 21)
+        self.assertIn("pin_bounds", analysis["layout_preview"]["components"][0])
+        self.assertGreater(len(analysis["layout_preview"]["net_links"]), 0)
         self.assertIn("x", analysis["layout_preview"]["components"][0])
         self.assertIn("y", analysis["layout_preview"]["components"][0])
         self.assertIn("total_count", res["smt_summary"])
@@ -253,6 +258,25 @@ class WebServerTest(unittest.TestCase):
         self.assertTrue(diff_res["ok"])
         self.assertIn("kpi_counts", diff_res)
         self.assertEqual([w.get("code") for w in diff_res.get("warnings") or []], ["FOOTPRINT_LCSC_MISMATCH"])
+
+        v2_preview = diff_res.get("v2_layout_preview") or {}
+        comp_by_des = {c["designator"]: c for c in v2_preview.get("components") or []}
+        self.assertEqual(set(comp_by_des.keys()), {"U1", "LED1", "J1", "R_PU"})
+        for des, comp_item in comp_by_des.items():
+            self.assertIn("pin_bounds", comp_item, f"{des} 应包含真实引脚包围盒 pin_bounds")
+        wires_by_net = {w["net"]: w for w in v2_preview.get("wires") or []}
+        self.assertEqual({wires_by_net["LED_STATUS"].get("from_part"), wires_by_net["LED_STATUS"].get("to_part")}, {"U1", "LED1"})
+        self.assertEqual({wires_by_net["I2C1_SCL"].get("from_part"), wires_by_net["I2C1_SCL"].get("to_part")}, {"U1", "R_PU"})
+        self.assertEqual({wires_by_net["UART1_TX"].get("from_part"), wires_by_net["UART1_TX"].get("to_part")}, {"U1", "J1"})
+        self.assertEqual({wires_by_net["UART1_RX"].get("from_part"), wires_by_net["UART1_RX"].get("to_part")}, {"U1", "J1"})
+        net_links_by_net = {lk["net"]: lk for lk in v2_preview.get("net_links") or []}
+        self.assertIn("VCC_3V3", net_links_by_net)
+        self.assertIn("GND", net_links_by_net)
+        self.assertTrue(net_links_by_net["VCC_3V3"]["is_power"])
+        self.assertEqual({net_links_by_net["VCC_3V3"]["from_part"], net_links_by_net["VCC_3V3"]["to_part"]}, {"U1", "J1"})
+        self.assertTrue(net_links_by_net["GND"]["is_power"])
+        self.assertEqual({net_links_by_net["GND"]["from_part"], net_links_by_net["GND"]["to_part"]}, {"U1", "J1"})
+        self.assertNotIn("LED_STATUS", net_links_by_net)
 
         # 离线高亮（Mock list_sessions 返回空列表且不自动启动外部客户端）
         with (

@@ -1787,8 +1787,40 @@ def _build_layout_preview(
     topology: dict[str, Any],
     mcu: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    """提取真实器件 (X, Y) 坐标与导线线段，供工作台 SVG 定位预览使用。"""
+    """提取真实器件 (X, Y) 坐标、引脚包围盒、导线归属与小板网表连通，供工作台 SVG 定位预览使用。"""
     mcu_des = str((mcu or {}).get("designator") or "").strip().upper()
+    nets_map = topology.get("nets") or {}
+
+    # 1. 从真实 topology["nets"] 收集精确坐标点的引脚归属与器件引脚包围盒
+    pt_to_pin: dict[tuple[float, float], dict[str, Any]] = {}
+    comp_pin_pts: dict[str, list[tuple[float, float]]] = {}
+    net_is_power: dict[str, bool] = {}
+
+    for net_name, net_info in nets_map.items():
+        if not isinstance(net_info, dict):
+            continue
+        is_pwr = bool(net_info.get("is_global_power"))
+        net_is_power[str(net_name)] = is_pwr
+        for pin in net_info.get("pins") or []:
+            des = str(pin.get("designator") or "").strip()
+            px_raw = pin.get("x")
+            py_raw = pin.get("y")
+            if not des or px_raw is None or py_raw is None:
+                continue
+            px = round(float(px_raw), 2)
+            py = round(float(py_raw), 2)
+            comp_pin_pts.setdefault(des, []).append((px, py))
+            pt_to_pin.setdefault(
+                (px, py),
+                {
+                    "designator": des,
+                    "pin_num": str(pin.get("pin_num") or ""),
+                    "pin_name": str(pin.get("pin_name") or ""),
+                    "net": str(net_name),
+                    "is_global_power": is_pwr,
+                },
+            )
+
     seen_des: set[str] = set()
     comp_items: list[dict[str, Any]] = []
     xs: list[float] = []
@@ -1803,20 +1835,32 @@ def _build_layout_preview(
         cy = round(float(comp.get("y") or 0.0), 2)
         xs.append(cx)
         ys.append(cy)
-        comp_items.append(
-            {
-                "designator": des,
-                "name": comp.get("name") or "",
-                "footprint": comp.get("footprint") or "",
-                "part_class": comp.get("part_class") or "",
-                "x": cx,
-                "y": cy,
-                "sheet": comp.get("sheet") or "",
-                "is_mcu": bool(mcu_des and des.upper() == mcu_des),
+        item: dict[str, Any] = {
+            "designator": des,
+            "name": comp.get("name") or "",
+            "footprint": comp.get("footprint") or "",
+            "part_class": comp.get("part_class") or "",
+            "x": cx,
+            "y": cy,
+            "sheet": comp.get("sheet") or "",
+            "is_mcu": bool(mcu_des and des.upper() == mcu_des),
+        }
+        p_pts = comp_pin_pts.get(des) or []
+        if p_pts:
+            pxs = [pt[0] for pt in p_pts]
+            pys = [pt[1] for pt in p_pts]
+            xs.extend(pxs)
+            ys.extend(pys)
+            item["pin_bounds"] = {
+                "min_x": round(min(pxs), 2),
+                "max_x": round(max(pxs), 2),
+                "min_y": round(min(pys), 2),
+                "max_y": round(max(pys), 2),
             }
-        )
+        comp_items.append(item)
 
     wire_items: list[dict[str, Any]] = []
+    wired_pairs: set[tuple[str, frozenset[str]]] = set()
     for sch in parsed.get("schematics") or []:
         sheet_title = sch.get("title") or sch.get("schematic") or ""
         for seg in sch.get("wire_segments") or []:
@@ -1826,20 +1870,86 @@ def _build_layout_preview(
             y2 = round(float(seg.get("end_y") or 0.0), 2)
             xs.extend([x1, x2])
             ys.extend([y1, y2])
-            wire_items.append(
-                {
-                    "net": seg.get("net") or "",
-                    "x1": x1,
-                    "y1": y1,
-                    "x2": x2,
-                    "y2": y2,
-                    "sheet": sheet_title,
-                }
+            wire_net = str(seg.get("net") or "")
+            p1 = pt_to_pin.get((x1, y1))
+            p2 = pt_to_pin.get((x2, y2))
+            from_part = p1["designator"] if p1 else ""
+            to_part = p2["designator"] if p2 else ""
+            is_pwr = bool(
+                net_is_power.get(wire_net)
+                or (p1 and p1.get("is_global_power"))
+                or (p2 and p2.get("is_global_power"))
             )
+            w_item: dict[str, Any] = {
+                "net": wire_net,
+                "x1": x1,
+                "y1": y1,
+                "x2": x2,
+                "y2": y2,
+                "sheet": sheet_title,
+                "is_power": is_pwr,
+            }
+            if from_part:
+                w_item["from_part"] = from_part
+            if to_part:
+                w_item["to_part"] = to_part
+            if wire_net and from_part and to_part and from_part != to_part:
+                wired_pairs.add((wire_net, frozenset({from_part, to_part})))
+            wire_items.append(w_item)
             if len(wire_items) >= 400:
                 break
         if len(wire_items) >= 400:
             break
+
+    # 2. 仅针对稀疏小板（<= 24 器件）补齐由真实网表网络标号连通但无直接实体导线的边
+    net_links: list[dict[str, Any]] = []
+    if len(comp_items) <= 24:
+        mcu_exact = next((c["designator"] for c in comp_items if c["is_mcu"]), "")
+        for net_name, net_info in nets_map.items():
+            if not isinstance(net_info, dict):
+                continue
+            is_pwr = bool(net_info.get("is_global_power"))
+            by_des: dict[str, tuple[float, float]] = {}
+            for pin in net_info.get("pins") or []:
+                des = str(pin.get("designator") or "").strip()
+                if not des or des not in seen_des:
+                    continue
+                if des not in by_des and pin.get("x") is not None and pin.get("y") is not None:
+                    by_des[des] = (round(float(pin["x"]), 2), round(float(pin["y"]), 2))
+            if len(by_des) < 2:
+                continue
+            if is_pwr and len(by_des) > 6:
+                continue
+
+            ordered = sorted(by_des.keys())
+            pairs: list[tuple[str, str]] = []
+            if mcu_exact and mcu_exact in by_des:
+                for other in ordered:
+                    if other != mcu_exact:
+                        pairs.append((mcu_exact, other))
+            else:
+                for idx in range(len(ordered) - 1):
+                    pairs.append((ordered[idx], ordered[idx + 1]))
+
+            for a_des, b_des in pairs:
+                pair_key = (str(net_name), frozenset({a_des, b_des}))
+                if pair_key in wired_pairs:
+                    continue
+                wired_pairs.add(pair_key)
+                ax, ay = by_des[a_des]
+                bx, by = by_des[b_des]
+                net_links.append(
+                    {
+                        "net": str(net_name),
+                        "from_part": a_des,
+                        "to_part": b_des,
+                        "from_x": ax,
+                        "from_y": ay,
+                        "to_x": bx,
+                        "to_y": by,
+                        "is_power": is_pwr,
+                    }
+                )
 
     bounds = {
         "min_x": min(xs) if xs else 0.0,
@@ -1850,6 +1960,7 @@ def _build_layout_preview(
     return {
         "components": comp_items,
         "wires": wire_items,
+        "net_links": net_links,
         "bounds": bounds,
     }
 
