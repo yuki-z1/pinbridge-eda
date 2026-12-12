@@ -3,6 +3,7 @@
 #嘉立创EDA AI生态热身赛
 
 > 项目仓库（个人开源参赛作品，非嘉立创 / EasyEDA 官方出品）：<https://github.com/yuki-z1/pinbridge-eda>
+> 🎬 演示视频（B 站 `BV1krCizAE5V`）：<https://www.bilibili.com/video/BV1krCizAE5V/>
 
 面向 **嘉立创EDA专业版（`.eprj3` 工程格式 + `lceda-pro` CLI / 扩展 API）** 的嵌入式 **AI Agent** —— 让大模型基于真实原理图与 PCB 拓扑，完成**上电前电气风险核查、板级引脚与试机代码生成、外设驱动参考草稿、BOM 贴片省费分析与硬件改版影响排查**（与“AI 从零画板工具”互补，专治画完原理图后“不敢直接上电、手抄引脚易错、改版后固件脱节”三大痛点）。
 
@@ -23,7 +24,7 @@
 | **2. 上电前电气风险核查** | 结合电平域与供电器件拓扑，排查 5V I²C 接 3.3V 引脚耐压、上下拉/去耦缺失、LDO 与保险丝隔离及专用硬件脚保护清单（标注仅供参考，通电与打样前需人工复核） |
 | **3. 外设驱动参考草稿** | 依据传感器/外设真实型号、总线极性与 `board_pins.h` 宏输出寄存器级初始化草稿，并严格禁止对 `BOOT0`/`NRST`/`SWD`/USB 等专用硬件脚做 GPIO 操作 |
 | **4. BOM 贴片省费与改版排查** | 统计嘉立创基础库/扩展库占比并给出阻容合并与替代建议；在 V1→V2 改版中精准抓出主控换脚、换封装忘改立创 C 码（`FOOTPRINT_LCSC_MISMATCH`）并产出 `board_pins.patch` |
-| **5. 11 家厂商多模型稳定兼容** | 零第三方依赖支持 OpenAI 兼容与原生 Anthropic 协议，在 294 器件真实四层板上实测旗舰与平价模型全员达成 `20/20` 引脚覆盖与 `SDCC` 0 报错 |
+| **5. 12 家厂商多模型稳定兼容** | 零第三方依赖支持 OpenAI 兼容与原生 Anthropic 协议，覆盖 OpenAI、Google、Anthropic 与 9 家国产厂商；在 `examples/01` 实测 6 家厂商全员首轮通过、在 294 器件真实四层板上实测旗舰与平价模型全员达成 `20/20` 引脚覆盖与 `SDCC` 0 报错 |
 
 ---
 
@@ -142,6 +143,24 @@ PinBridge-EDA 在 **AI Agent 赛道**采用「**确定性引擎作底座与裁�
 2. **大模型不可替代层（为什么必须接入 LLM）**：
    - **语义驱动推断与带错自修复**：`generate --provider` 与工作台「调用模型生成」调用大模型根据外设名称、极性摘要与总线拓扑推断合理驱动配置与注释；若模型首轮编造或写错引脚，`llm_client.py` 的校验闭环会将逐行报错精准回传模型触发自修复（全过程落盘为 `llm_trace.json`）。
    - **按需触发的 3 项高级功能**：在网页工作台「代码与报告」页默认折叠的「高级功能」及 Agent 按需能力中，大模型承担真实工程的**上电前安全核查清单**、**严格对齐 `board_pins.h` 的外设驱动初始化模板**以及**立创扩展库阻容合并与替代选型建议**（结果标注“仅供参考，通电与打样前请人工复核”）。
+
+### 路径 A 多厂商同板真机实测汇总表（`examples/01_normal_stm32_board` · 6 家研发厂商）
+
+> 以下成绩使用 `benchmarks/run_benchmark.py`（`--max-retries 1`）对公开标准板 `examples/01_normal_stm32_board`（21 器件 / 18 网络 / 14 信号脚）执行统一闭环真机跑分：本地拓扑剪枝将原始 `.esch2`（`77,437` chars）压缩至 `2,784` chars（体积直降 **`96.4%`**），透明分列「模型研发厂商」与「API 接入平台」，全部 6 家研发厂商（9 项已实测模型，含 6 旗舰 + 3 平价/轻量）实现首轮 `Pass@1` `100%`、网表一致性 `100%` 与本机 `sdcc` 编译 `100%` 通过（完整报告见 [benchmarks/results/benchmark_report.md](benchmarks/results/benchmark_report.md)，脱敏轨迹见 [benchmarks/results/traces/](benchmarks/results/traces/)）。
+
+| 模型研发厂商 | API 接入平台 | 模型 | 档位 | 首轮 / 最终通过 | C 编译核验 | 总 Token | 耗时 (ms) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| 阿里云（通义千问） | 阿里云百炼（官方按量） | `qwen4-max` | `flagship` | ✅ / ✅ | ✅ (`sdcc`) | 2253 | 12597.5 |
+| 阿里云（通义千问） | 阿里云百炼（官方按量） | `qwen3.8-flash` | `economy` | ✅ / ✅ | ✅ (`sdcc`) | 2164 | 9579.3 |
+| 月之暗面（Kimi） | 阿里云百炼（按量托管） | `kimi-k3` | `flagship` | ✅ / ✅ | ✅ (`sdcc`) | 2758 | 29007.2 |
+| 智谱AI（GLM） | 阿里云百炼（按量托管） | `glm-5.4` | `flagship` | ✅ / ✅ | ✅ (`sdcc`) | 3356 | 39283.4 |
+| MiniMax（稀宇科技） | 阿里云百炼（按量托管） | `MiniMax-M2.5` | `flagship` | ✅ / ✅ | ✅ (`sdcc`) | 4298 | 46112.3 |
+| DeepSeek（深度求索） | 阿里云百炼（按量托管） | `deepseek-v4-pro` | `flagship` | ✅ / ✅ | ✅ (`sdcc`) | 2125 | 32192.2 |
+| DeepSeek（深度求索） | 阿里云百炼（按量托管） | `deepseek-v4.1-flash` | `economy` | ✅ / ✅ | ✅ (`sdcc`) | 1908 | 5156.2 |
+| Google（Gemini） | Google 官方按量 (OpenAI 兼容) | `gemini-4-carbon` | `flagship` | ✅ / ✅ | ✅ (`sdcc`) | 3066 | 14206.9 |
+| Google（Gemini） | Google 官方按量 (OpenAI 兼容) | `gemini-3.8-flash` | `economy` | ✅ / ✅ | ✅ (`sdcc`) | 3012 | 10149.4 |
+
+> 注：`MiniMax/MiniMax-M3.1-Flash` 因百炼当前账号未开通该托管项返回 `HTTP 400` 未计入通过数（已如实保留在 [benchmark_report.md](benchmarks/results/benchmark_report.md)）。
 
 ### 真实四层板多模型实测成绩表（`rev3-4layer` · 旗舰档 vs 平价档）
 
@@ -273,7 +292,7 @@ pinbridge-eda/
 │   └── 查看环境与依赖说明.txt
 ├── benchmarks/
 │   ├── README.md                  # 多厂商分层横向评测说明
-│   ├── models_matrix.example.json # 11 家厂商（旗舰/平价对照）模板矩阵
+│   ├── models_matrix.example.json # 12 家厂商（旗舰/平价对照）模板矩阵
 │   └── run_benchmark.py           # 分层跑分脚本（压缩率/Pass@1/自修复/trace.json）
 ├── docs/
 │   ├── cli_verification.json      # 脱敏 CLI、在线网表/DRC 与画布高亮实测存证

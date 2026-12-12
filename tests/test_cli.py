@@ -69,9 +69,13 @@ class TestUnifiedCli(unittest.TestCase):
             code, out, _ = _run_cli(["bench", "--list-providers", "--json"])
             self.assertEqual(code, 0)
             providers_data = json.loads(out)
-            self.assertEqual(len(providers_data["providers"]), 11)
-            provider_ids = {item["id"] for item in providers_data["providers"]}
-            self.assertIn("minimax", provider_ids)
+            self.assertEqual(len(providers_data["providers"]), 12)
+            by_pid = {item["id"]: item for item in providers_data["providers"]}
+            self.assertIn("minimax", by_pid)
+            self.assertIn("openai", by_pid)
+            self.assertEqual(by_pid["openai"]["default_model"], "gpt-6.3-astra")
+            self.assertTrue(by_pid["google_gemini"]["default_model"].startswith("gemini-4-"))
+            self.assertEqual(by_pid["anthropic_claude"]["default_model"], "claude-sonnet-5-5")
             self.assertTrue(all("tier" in item for item in providers_data["providers"]))
 
             code, out, _ = _run_cli(["bench", str(v2), "--dry-run", "--json"])

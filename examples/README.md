@@ -9,7 +9,7 @@
 > 在仓库根目录运行以下命令（安装后可用 `pinbridge` 替代 `python -m pinbridge_eda`）：
 
 ### 1. `01_normal_stm32_board`（正常参考样例：STM32F103 全物理脚号多外设板）
-- **校准边界与工程内容**：按 ST / Sensirion / Winbond 官方数据手册逐脚校准物理脚号，共 21 颗器件（全含封装与立创 C 码）：
+- **校准边界与工程内容**：按 ST / Sensirion / Winbond 官方数据手册逐脚校准物理脚号，共 21 颗器件 / 18 条网络（全含封装与立创 C 码）：
   - `U1 (STM32F103C8T6 / LQFP-48, C8734)`：完整 48 脚物理编号（`NRST=7`、`PA0=10`、`PA1=11`、`PA4~PA7=14~17`、`PA9/PA10=30/31`、`SWDIO/SWCLK=34/37`、`PB6/PB7=42/43`、`BOOT0=44` 及标准 `VBAT`/`VDD`/`VSS`/`VDDA`/`VSSA`）；
   - `U2 (SHT30-DIS / DFN-8, C77052)`：完整 8 脚物理定义（`1=SDA, 2=ADDR(GND), 3=ALERT, 4=SCL, 5=VDD, 6=nRESET(经 R7 10k 上拉至 VCC_3V3), 7=R(GND), 8=VSS`）；
   - `U3 (W25Q64JVSSIQ / SOIC-8, C179171)`：完整 8 脚物理定义（`1=/CS(经 R8 10k 上拉至 VCC_3V3), 2=DO, 3=/WP, 4=GND, 5=DI, 6=CLK, 7=/HOLD, 8=VCC`）；

@@ -1,0 +1,66 @@
+{
+  "benchmark_id": "zhipu_glm_flagship",
+  "vendor": "智谱AI（GLM）",
+  "platform": "阿里云百炼（按量托管）",
+  "tier": "flagship",
+  "model": "glm-5.4",
+  "proxy_mode": "direct",
+  "raw_esch_chars": 77437,
+  "trace": {
+    "project_name": "NormalStm32Board",
+    "mcu_designator": "U1",
+    "signal_pin_count": 14,
+    "prompt_chars": 2784,
+    "initial_messages": [
+      {
+        "role": "system",
+        "content": "你是嵌入式硬件协同专家。请严格依据给定的主控引脚拓扑 JSON 生成 C 语言 `board_pins.h` 头文件。\n硬性约束：\n1. 必须包含 `#ifndef ...` / `#define ...` / `#endif` 头文件守卫。\n2. 每个已连信号引脚必须生成 `#define PIN_<NET>_NUM <pin> /* @pinbridge pin=<pin_num> net=<net> */`。\n3. 严禁虚构任何不在 JSON 中的引脚号或网络名，必须覆盖全部 signal_pins。\n4. 将完整头文件放在单个 ```c 代码块内输出。"
+      },
+      {
+        "role": "user",
+        "content": "请根据以下确定性网表拓扑 JSON 生成 `board_pins.h`：\n{\n  \"project_name\": \"NormalStm32Board\",\n  \"mcu\": {\n    \"designator\": \"U1\",\n    \"name\": \"STM32F103C8T6\",\n    \"footprint\": \"LQFP-48\"\n  },\n  \"signal_pins\": [\n    {\n      \"pin_num\": \"7\",\n      \"pin_name\": \"NRST\",\n      \"net\": \"NRST\",\n      \"role\": \"RESET_BOOT\",\n      \"peers\": [\n        \"R3(10k)\",\n        \"C4(100nF)\"\n      ]\n    },\n    {\n      \"pin_num\": \"10\",\n      \"pin_name\": \"PA0\",\n      \"net\": \"LED_STATUS\",\n      \"role\": \"LED\",\n      \"peers\": [\n        \"LED1(RED_LED)\"\n      ]\n    },\n    {\n      \"pin_num\": \"11\",\n      \"pin_name\": \"PA1\",\n      \"net\": \"KEY_USER\",\n      \"role\": \"BUTTON\",\n      \"peers\": [\n        \"SW1(KEY_TACT)\"\n      ]\n    },\n    {\n      \"pin_num\": \"14\",\n      \"pin_name\": \"PA4\",\n      \"net\": \"SPI1_CS\",\n      \"role\": \"SPI\",\n      \"peers\": [\n        \"U3(W25Q64JVSSIQ)\",\n        \"R8(10k)\"\n      ]\n    },\n    {\n      \"pin_num\": \"15\",\n      \"pin_name\": \"PA5\",\n      \"net\": \"SPI1_SCK\",\n      \"role\": \"SPI\",\n      \"peers\": [\n        \"U3(W25Q64JVSSIQ)\"\n      ]\n    },\n    {\n      \"pin_num\": \"16\",\n      \"pin_name\": \"PA6\",\n      \"net\": \"SPI1_MISO\",\n      \"role\": \"SPI\",\n      \"peers\": [\n        \"U3(W25Q64JVSSIQ)\"\n      ]\n    },\n    {\n      \"pin_num\": \"17\",\n      \"pin_name\": \"PA7\",\n      \"net\": \"SPI1_MOSI\",\n      \"role\": \"SPI\",\n      \"peers\": [\n        \"U3(W25Q64JVSSIQ)\"\n      ]\n    },\n    {\n      \"pin_num\": \"30\",\n      \"pin_name\": \"PA9\",\n      \"net\": \"UART1_TX\",\n      \"role\": \"UART\",\n      \"peers\": [\n        \"J1(UART_HDR)\"\n      ]\n    },\n    {\n      \"pin_num\": \"31\",\n      \"pin_name\": \"PA10\",\n      \"net\": \"UART1_RX\",\n      \"role\": \"UART\",\n      \"peers\": [\n        \"J1(UART_HDR)\"\n      ]\n    },\n    {\n      \"pin_num\": \"34\",\n      \"pin_name\": \"PA13/SWDIO\",\n      \"net\": \"SWDIO\",\n      \"role\": \"SWD\",\n      \"peers\": [\n        \"J2(SWD_HDR)\"\n      ]\n    },\n    {\n      \"pin_num\": \"37\",\n      \"pin_name\": \"PA14/SWCLK\",\n      \"net\": \"SWCLK\",\n      \"role\": \"SWD\",\n      \"peers\": [\n        \"J2(SWD_HDR)\"\n      ]\n    },\n    {\n      \"pin_num\": \"42\",\n      \"pin_name\": \"PB6\",\n      \"net\": \"I2C1_SCL\",\n      \"role\": \"I2C\",\n      \"peers\": [\n        \"R4(4.7k)\",\n        \"U2(SHT30-DIS)\"\n      ]\n    },\n    {\n      \"pin_num\": \"43\",\n      \"pin_name\": \"PB7\",\n      \"net\": \"I2C1_SDA\",\n      \"role\": \"I2C\",\n      \"peers\": [\n        \"R5(4.7k)\",\n        \"U2(SHT30-DIS)\"\n      ]\n    },\n    {\n      \"pin_num\": \"44\",\n      \"pin_name\": \"BOOT0\",\n      \"net\": \"BOOT0\",\n      \"role\": \"RESET_BOOT\",\n      \"peers\": [\n        \"R6(10k)\"\n      ]\n    }\n  ],\n  \"diagnostics\": []\n}"
+      }
+    ],
+    "rounds": [
+      {
+        "attempt": 1,
+        "model": "glm-5.4",
+        "latency_ms": 39283.4,
+        "usage": {
+          "prompt_tokens": 1058,
+          "total_tokens": 3356,
+          "completion_tokens": 2298,
+          "prompt_tokens_details": {
+            "cached_tokens": 0,
+            "image_tokens": 0,
+            "text_tokens": 1058
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 1763
+          }
+        },
+        "raw_output_preview": "已根据网表 JSON 生成 `board_pins.h`，完整覆盖全部 14 个 signal_pins，未引入任何额外引脚或网络：\n\n```c\n/**\n * board_pins.h\n *\n * Project : NormalStm32Board\n * MCU     : U1 - STM32F103C8T6 (LQFP-48)\n * Source  : Deterministic netlist topology JSON (pinbridge)\n */\n\n#ifndef BOARD_PINS_H\n#define BOARD_PINS_H\n\n/* RESET_BOOT */\n#define PIN_NRST_NUM 7 /* @pinbridge pin=7 net=NRST */\n\n/* LED */\n#define PIN_LED_STATUS_NUM 10 /* @pinbridge pin=10 net=LED_STATUS */\n\n/* BUTTON */\n#define PIN_KEY_USER_NUM 11 /* @pinbridge pin=11 net=KEY_USER */\n\n/* SPI */\n#define PIN_SPI1_CS_NUM 14 /* @pinbridge pin=14 net=SPI1_CS */\n#define PIN_SPI1_SCK_NUM 15 /* @pinbridge pin=15 net=SPI1_SCK */\n#define PIN_SPI1_MISO_NUM 16 /* @pinbridge pin=16 net=SPI1_MISO */\n#define PIN_SPI1_MOSI_NUM 17 /* @pinbridge pin=17 net=SPI1_MOSI */\n\n/* UART */\n#define PIN_UART1_TX_NUM 30 /* @pinbridge pin=30 net=UART1_TX */\n#define PIN_UART1_RX_NUM 31 /* @pinbridge pin=31 net=UART1_RX */\n\n/* SWD */\n#define PIN_SWDIO_NUM 34 /* @pinbridge pin=34 net=SWDIO */\n#define PIN_SWCLK_NUM 37 /* @pinbridge pin=37 net=SWCLK */\n\n/* I2C */\n#define PIN_I2C1_SCL_NUM 42 /* @pinbridge pin=42 net=I2C1_SCL */\n#define PIN_I2C1_SDA_NUM 43 /* @pinbridge pin=43 net=I2C1_SDA */\n\n/* RESET_BOOT */\n#define PIN_BOOT0_NUM 44 /* @pinbridge pin=44 net=BOOT0 */\n\n#endif /* BOARD_PINS_H */\n```\n\n校验说明：\n- 头文件守卫：`BOARD_PINS_H`（`#ifndef` / `#define` / `#endif` 齐全）。\n- 覆盖性：14/14 个 signal_pins 全部生成，顺序与 JSON 一致。\n- 忠实性：所有 `pin=` 与 `net=` 标注均逐字取自 JSON，无虚构引脚号或网络名。",
+        "extracted_header_lines": 42,
+        "verification": {
+          "ok": true,
+          "checked_pins": 14,
+          "expected_signal_pins": 14,
+          "signal_coverage": 1.0,
+          "errors": []
+        },
+        "feedback_sent": null
+      }
+    ],
+    "final_ok": true,
+    "repaired_on_retry": false
+  },
+  "syntax_check": {
+    "ok": true,
+    "verification_level": "compiled",
+    "compiler": "sdcc",
+    "compiler_checked": true,
+    "compiler_output": "<tmp>\\bringup_test.c:45: warning 110: conditional flow changed by optimizer: so said EVELYN the modified DOG\n<tmp>\\bringup_test.c:55: warning 110: conditional flow changed by optimizer: so said EVELYN the modified DOG\n<tmp>\\bringup_test.c:65: warning 110: conditional flow changed by optimizer: so said EVELYN the modified DOG\n<tmp>\\bringup_test.c:84: warning 110: conditional flow changed by optimizer: so said EVELYN the modified DOG",
+    "errors": []
+  },
+  "evaluated_at": "2026-12-12T10:52:05.894612+00:00"
+}

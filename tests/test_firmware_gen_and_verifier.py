@@ -265,7 +265,7 @@ class TestFirmwareGenAndVerifier(unittest.TestCase):
             def read(self):
                 return json.dumps(
                     {
-                        "model": "claude-sonnet-4-5",
+                        "model": "claude-sonnet-5-5",
                         "content": [{"type": "text", "text": "```c\n#ifndef A_H\n#define A_H\n#endif\n```"}],
                         "usage": {"input_tokens": 10, "output_tokens": 20},
                     }
@@ -285,7 +285,7 @@ class TestFirmwareGenAndVerifier(unittest.TestCase):
         res = chat_completion(
             base_url="https://api.anthropic.com/v1",
             api_key="test-key-placeholder",
-            model="claude-sonnet-4-5",
+            model="claude-sonnet-5-5",
             messages=[
                 {"role": "system", "content": "sys prompt"},
                 {"role": "user", "content": "user prompt"},

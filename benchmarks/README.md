@@ -63,3 +63,10 @@ python benchmarks/run_benchmark.py --config <your_matrix.json> --project <projec
 | `deepseek-v4.1-flash-1017` | 平价档 | `20/20` (`100%`) | `compiled` (`sdcc` 0 报错) | 7/7 完整 (`23,622 B`) | 自检与驱动均彻底禁止对全部 8 根专用脚做 GPIO 操作 | 541 行驱动模板寄存器级细节最扎实（`HT16K33A` / `LSM6DS3` `0x6A` / 20ms 消抖）；短板：该次导出早于驱动 Prompt 宏裁剪，引用了 `PIN_KEY_GPIO_PORT` 导致模板联编报错（现已更新 Prompt 对齐 `_NUM` 宏） |
 
 > 注：以上全部模型输出均受确定性网表门禁与 C 编译器核验，且不含任何明文密钥或本机隐私路径；模型生成内容仅供参考，通电与打样前请务必人工复核。
+
+---
+
+## 5. `examples/01_normal_stm32_board` 路径 A 6 家研发厂商真机跑分存证
+
+- 已完成 6 家研发厂商（阿里云通义千问、月之暗面 Kimi、智谱 AI GLM、MiniMax、DeepSeek、Google Gemini）共 9 个已实测模型（6 旗舰 + 3 平价/轻量）的统一真机跑分，全员首轮 `Pass@1` `100%` 且 `sdcc` 编译 `100%` 通过。
+- 完整对比表、结构化汇总与脱敏轨迹见：[results/benchmark_report.md](results/benchmark_report.md)、[results/benchmark_summary.json](results/benchmark_summary.json) 与 `results/traces/*_trace.json`。
