@@ -3,7 +3,7 @@
   "vendor": "Google（Gemini）",
   "platform": "Google 官方按量 (OpenAI 兼容)",
   "tier": "economy",
-  "model": "gemini-3.8-flash",
+  "model": "gemini-4-hydrogen",
   "proxy_mode": "proxy",
   "raw_esch_chars": 77437,
   "trace": {
@@ -24,15 +24,15 @@
     "rounds": [
       {
         "attempt": 1,
-        "model": "gemini-3.8-flash",
-        "latency_ms": 10149.4,
+        "model": "gemini-4-hydrogen",
+        "latency_ms": 6379.0,
         "usage": {
-          "completion_tokens": 471,
-          "prompt_tokens": 1269,
-          "total_tokens": 3012
+          "completion_tokens": 503,
+          "prompt_tokens": 1290,
+          "total_tokens": 2673
         },
-        "raw_output_preview": "```c\n#ifndef BOARD_PINS_H\n#define BOARD_PINS_H\n\n/* Project: NormalStm32Board */\n/* MCU: U1 (STM32F103C8T6, LQFP-48) */\n\n#define PIN_NRST_NUM 7 /* @pinbridge pin=7 net=NRST */\n#define PIN_LED_STATUS_NUM 10 /* @pinbridge pin=10 net=LED_STATUS */\n#define PIN_KEY_USER_NUM 11 /* @pinbridge pin=11 net=KEY_USER */\n#define PIN_SPI1_CS_NUM 14 /* @pinbridge pin=14 net=SPI1_CS */\n#define PIN_SPI1_SCK_NUM 15 /* @pinbridge pin=15 net=SPI1_SCK */\n#define PIN_SPI1_MISO_NUM 16 /* @pinbridge pin=16 net=SPI1_MISO */\n#define PIN_SPI1_MOSI_NUM 17 /* @pinbridge pin=17 net=SPI1_MOSI */\n#define PIN_UART1_TX_NUM 30 /* @pinbridge pin=30 net=UART1_TX */\n#define PIN_UART1_RX_NUM 31 /* @pinbridge pin=31 net=UART1_RX */\n#define PIN_SWDIO_NUM 34 /* @pinbridge pin=34 net=SWDIO */\n#define PIN_SWCLK_NUM 37 /* @pinbridge pin=37 net=SWCLK */\n#define PIN_I2C1_SCL_NUM 42 /* @pinbridge pin=42 net=I2C1_SCL */\n#define PIN_I2C1_SDA_NUM 43 /* @pinbridge pin=43 net=I2C1_SDA */\n#define PIN_BOOT0_NUM 44 /* @pinbridge pin=44 net=BOOT0 */\n\n#endif /* BOARD_PINS_H */\n```",
-        "extracted_header_lines": 22,
+        "raw_output_preview": "```c\n#ifndef BOARD_PINS_H\n#define BOARD_PINS_H\n\n/*\n * Project: NormalStm32Board\n * MCU:     U1 - STM32F103C8T6 (LQFP-48)\n */\n\n/* RESET_BOOT */\n#define PIN_NRST_NUM 7 /* @pinbridge pin=7 net=NRST */\n#define PIN_BOOT0_NUM 44 /* @pinbridge pin=44 net=BOOT0 */\n\n/* LED */\n#define PIN_LED_STATUS_NUM 10 /* @pinbridge pin=10 net=LED_STATUS */\n\n/* BUTTON */\n#define PIN_KEY_USER_NUM 11 /* @pinbridge pin=11 net=KEY_USER */\n\n/* SPI */\n#define PIN_SPI1_CS_NUM 14 /* @pinbridge pin=14 net=SPI1_CS */\n#define PIN_SPI1_SCK_NUM 15 /* @pinbridge pin=15 net=SPI1_SCK */\n#define PIN_SPI1_MISO_NUM 16 /* @pinbridge pin=16 net=SPI1_MISO */\n#define PIN_SPI1_MOSI_NUM 17 /* @pinbridge pin=17 net=SPI1_MOSI */\n\n/* UART */\n#define PIN_UART1_TX_NUM 30 /* @pinbridge pin=30 net=UART1_TX */\n#define PIN_UART1_RX_NUM 31 /* @pinbridge pin=31 net=UART1_RX */\n\n/* SWD */\n#define PIN_SWDIO_NUM 34 /* @pinbridge pin=34 net=SWDIO */\n#define PIN_SWCLK_NUM 37 /* @pinbridge pin=37 net=SWCLK */\n\n/* I2C */\n#define PIN_I2C1_SCL_NUM 42 /* @pinbridge pin=42 net=I2C1_SCL */\n#define PIN_I2C1_SDA_NUM 43 /* @pinbridge pin=43 net=I2C1_SDA */\n\n#endif /* BOARD_PINS_H */\n```",
+        "extracted_header_lines": 37,
         "verification": {
           "ok": true,
           "checked_pins": 14,
@@ -54,5 +54,5 @@
     "compiler_output": "<tmp>\\bringup_test.c:45: warning 110: conditional flow changed by optimizer: so said EVELYN the modified DOG\n<tmp>\\bringup_test.c:55: warning 110: conditional flow changed by optimizer: so said EVELYN the modified DOG\n<tmp>\\bringup_test.c:65: warning 110: conditional flow changed by optimizer: so said EVELYN the modified DOG\n<tmp>\\bringup_test.c:84: warning 110: conditional flow changed by optimizer: so said EVELYN the modified DOG",
     "errors": []
   },
-  "evaluated_at": "2026-12-12T10:53:38.462507+00:00"
+  "evaluated_at": "2026-12-12T11:02:58.702347+00:00"
 }

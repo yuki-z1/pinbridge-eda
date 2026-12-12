@@ -158,9 +158,7 @@ PinBridge-EDA 在 **AI Agent 赛道**采用「**确定性引擎作底座与裁�
 | DeepSeek（深度求索） | 阿里云百炼（按量托管） | `deepseek-v4-pro` | `flagship` | ✅ / ✅ | ✅ (`sdcc`) | 2125 | 32192.2 |
 | DeepSeek（深度求索） | 阿里云百炼（按量托管） | `deepseek-v4.1-flash` | `economy` | ✅ / ✅ | ✅ (`sdcc`) | 1908 | 5156.2 |
 | Google（Gemini） | Google 官方按量 (OpenAI 兼容) | `gemini-4-carbon` | `flagship` | ✅ / ✅ | ✅ (`sdcc`) | 3066 | 14206.9 |
-| Google（Gemini） | Google 官方按量 (OpenAI 兼容) | `gemini-3.8-flash` | `economy` | ✅ / ✅ | ✅ (`sdcc`) | 3012 | 10149.4 |
-
-> 注：`MiniMax/MiniMax-M3.1-Flash` 因百炼当前账号未开通该托管项返回 `HTTP 400` 未计入通过数（已如实保留在 [benchmark_report.md](benchmarks/results/benchmark_report.md)）。
+| Google（Gemini） | Google 官方按量 (OpenAI 兼容) | `gemini-4-hydrogen` | `economy` | ✅ / ✅ | ✅ (`sdcc`) | 2673 | 6379.0 |
 
 ### 真实四层板多模型实测成绩表（`rev3-4layer` · 旗舰档 vs 平价档）
 

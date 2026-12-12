@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-12T10:55:42.337777+00:00",
+  "generated_at": "2026-12-12T11:02:58.706952+00:00",
   "dry_run": false,
   "target_project": "NormalStm32Board",
   "target_raw_esch_chars": 77437,
@@ -178,16 +178,6 @@
       "trace_file": "traces/minimax_m4_flagship_trace.json"
     },
     {
-      "id": "minimax_m31_economy",
-      "vendor": "MiniMax（稀宇科技）",
-      "platform": "阿里云百炼（按量托管）",
-      "tier": "economy",
-      "model": "MiniMax/MiniMax-M3.1-Flash",
-      "proxy_mode": "direct",
-      "status": "error",
-      "error": "HTTP 400 请求失败: {\"error\":{\"message\":\"The product is not activated, please confirm that you have activated products and try again after activation.\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_parameter_error\"},\"request_id\":\"29259fb9-0f18-9128-a455-fbbf3d3f33a6\"}"
-    },
-    {
       "id": "deepseek_v4_flagship",
       "vendor": "DeepSeek（深度求索）",
       "platform": "阿里云百炼（按量托管）",
@@ -258,7 +248,7 @@
       "vendor": "Google（Gemini）",
       "platform": "Google 官方按量 (OpenAI 兼容)",
       "tier": "economy",
-      "model": "gemini-3.8-flash",
+      "model": "gemini-4-hydrogen",
       "proxy_mode": "proxy",
       "status": "evaluated",
       "pass_at_1": true,
@@ -269,8 +259,8 @@
       "c_syntax_ok": true,
       "compiler": "sdcc",
       "compiler_checked": true,
-      "latency_ms": 10149.4,
-      "total_tokens": 3012,
+      "latency_ms": 6379.0,
+      "total_tokens": 2673,
       "prompt_chars": 2784,
       "compression_reduction_pct": 96.4,
       "trace_file": "traces/google_gemini_economy_trace.json"
