@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import tempfile
 from datetime import datetime, timezone
@@ -34,10 +35,73 @@ from pinbridge_eda.llm_client import (  # noqa: E402
 from pinbridge_eda.topology_engine import analyze_project  # noqa: E402
 from pinbridge_eda.verifier import check_c_syntax  # noqa: E402
 
+_WIN_ABS_PATH_RE = re.compile(r"[A-Za-z]:[\\/][^\s\"'`<>|;,]+")
+_UNIX_USER_PATH_RE = re.compile(r"/(?:Users|home|tmp|var/folders)/[^\s\"'`<>|;,]+")
 
-def _measure_raw_esch_chars(project_dir: Path) -> int:
+
+def _sanitize_text_paths(text: str, extra_roots: list[Path] | None = None) -> str:
+    """脱敏文本中的临时目录、工程目录与盘符/用户目录绝对路径。"""
+    cleaned = str(text or "")
+    if not cleaned:
+        return cleaned
+
+    replacements: list[tuple[str, str]] = []
+    temp_root = Path(tempfile.gettempdir()).resolve()
+    replacements.append((str(temp_root), "<tmp>"))
+    replacements.append((temp_root.as_posix(), "<tmp>"))
+    replacements.append((str(_REPO_ROOT.resolve()), "<repo>"))
+    replacements.append((_REPO_ROOT.resolve().as_posix(), "<repo>"))
+
+    for root in extra_roots or []:
+        try:
+            resolved = root.resolve()
+        except OSError:
+            resolved = root
+        tag = "<tmp>" if "tmp" in str(resolved).lower() or "temp" in str(resolved).lower() else "<project>"
+        replacements.append((str(resolved), tag))
+        replacements.append((resolved.as_posix(), tag))
+        replacements.append((str(root), tag))
+        replacements.append((root.as_posix(), tag))
+
+    # 优先替换更长前缀，防止子串残留
+    for raw_prefix, tag in sorted(replacements, key=lambda x: len(x[0]), reverse=True):
+        if raw_prefix:
+            cleaned = cleaned.replace(raw_prefix, tag)
+
+    def _replace_abs(match: re.Match[str]) -> str:
+        raw_val = match.group(0)
+        suffix = ""
+        while raw_val and raw_val[-1] in ".,:;)]}":
+            suffix = raw_val[-1] + suffix
+            raw_val = raw_val[:-1]
+        norm = raw_val.replace("\\", "/").rstrip("/")
+        base = norm.rsplit("/", 1)[-1] if "/" in norm else norm
+        lower_norm = norm.lower()
+        prefix = "<tmp>" if ("/temp/" in lower_norm or "/tmp/" in lower_norm or lower_norm.endswith("/temp")) else "<path>"
+        if base:
+            return f"{prefix}/{base}{suffix}"
+        return f"{prefix}{suffix}"
+
+    cleaned = _WIN_ABS_PATH_RE.sub(_replace_abs, cleaned)
+    cleaned = _UNIX_USER_PATH_RE.sub(_replace_abs, cleaned)
+    return cleaned
+
+
+def _sanitize_obj_paths(obj: Any, extra_roots: list[Path] | None = None) -> Any:
+    """递归脱敏字典与列表中的所有字符串绝对路径。"""
+    if isinstance(obj, str):
+        return _sanitize_text_paths(obj, extra_roots=extra_roots)
+    if isinstance(obj, list):
+        return [_sanitize_obj_paths(item, extra_roots=extra_roots) for item in obj]
+    if isinstance(obj, dict):
+        return {k: _sanitize_obj_paths(v, extra_roots=extra_roots) for k, v in obj.items()}
+    return obj
+
+
+def _measure_raw_esch_chars(project_path: Path) -> int:
+    search_dir = project_path.parent if project_path.is_file() else project_path
     total = 0
-    for fpath in project_dir.rglob("*.esch2"):
+    for fpath in search_dir.rglob("*.esch2"):
         total += len(fpath.read_text(encoding="utf-8", errors="replace"))
     return total
 
@@ -47,11 +111,101 @@ def _extract_total_tokens(rounds: list[dict[str, Any]]) -> int:
     for r in rounds:
         usage = r.get("usage") or {}
         if isinstance(usage, dict):
-            if "total_tokens" in usage:
+            if usage.get("total_tokens") is not None:
                 total += int(usage.get("total_tokens") or 0)
-            else:
+            elif "input_tokens" in usage or "output_tokens" in usage:
                 total += int(usage.get("input_tokens") or 0) + int(usage.get("output_tokens") or 0)
+            else:
+                total += int(usage.get("prompt_tokens") or 0) + int(usage.get("completion_tokens") or 0)
     return total
+
+
+def _resolve_entry_proxy(entry: dict[str, Any], global_proxy: str | None) -> str | None:
+    """解析单条模型配置的代理策略：空字符串代表强制直连，非空代表显式代理，None 为默认。"""
+    explicit = entry.get("proxy")
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
+
+    use_proxy = entry.get("use_proxy")
+    if use_proxy is False:
+        return ""
+    if use_proxy is True:
+        if global_proxy and global_proxy.strip():
+            return global_proxy.strip()
+        env_proxy = (
+            os.environ.get("HTTPS_PROXY")
+            or os.environ.get("https_proxy")
+            or os.environ.get("HTTP_PROXY")
+            or os.environ.get("http_proxy")
+        )
+        return env_proxy.strip() if isinstance(env_proxy, str) and env_proxy.strip() else None
+
+    if global_proxy and global_proxy.strip():
+        return global_proxy.strip()
+    return None
+
+
+def _proxy_mode_label(effective_proxy: str | None) -> str:
+    if effective_proxy == "":
+        return "direct"
+    if isinstance(effective_proxy, str) and effective_proxy.strip():
+        return "proxy"
+    return "default"
+
+
+def _resolve_entry_env_key(entry: dict[str, Any], api_key_env_override: str | None) -> str:
+    if api_key_env_override and api_key_env_override.strip():
+        return api_key_env_override.strip()
+    return str(entry.get("api_key_env") or entry.get("env_key") or "OPENAI_API_KEY")
+
+
+def _compute_aggregates(models: list[dict[str, Any]]) -> dict[str, Any]:
+    tier_summary: dict[str, dict[str, int]] = {}
+    evaluated_vendors: list[str] = []
+    passed_vendors: list[str] = []
+
+    for row in models:
+        if row.get("status") != "evaluated":
+            continue
+        vendor = str(row.get("vendor") or row.get("id") or "").strip()
+        if vendor and vendor not in evaluated_vendors:
+            evaluated_vendors.append(vendor)
+        if vendor and row.get("passed_final") and row.get("c_syntax_ok") and vendor not in passed_vendors:
+            passed_vendors.append(vendor)
+
+        t = str(row.get("tier") or "economy")
+        bucket = tier_summary.setdefault(t, {"evaluated": 0, "pass_at_1": 0, "passed_final": 0, "c_syntax_ok": 0})
+        bucket["evaluated"] += 1
+        bucket["pass_at_1"] += 1 if row.get("pass_at_1") else 0
+        bucket["passed_final"] += 1 if row.get("passed_final") else 0
+        bucket["c_syntax_ok"] += 1 if row.get("c_syntax_ok") else 0
+
+    return {
+        "tier_summary": tier_summary,
+        "evaluated_vendors": evaluated_vendors,
+        "evaluated_vendor_count": len(evaluated_vendors),
+        "passed_vendors": passed_vendors,
+        "passed_vendor_count": len(passed_vendors),
+    }
+
+
+def _merge_model_rows(existing_rows: list[dict[str, Any]], new_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    merged: list[dict[str, Any]] = [dict(r) for r in existing_rows if isinstance(r, dict) and r.get("id")]
+    idx_by_id: dict[str, int] = {str(r["id"]): i for i, r in enumerate(merged)}
+
+    for row in new_rows:
+        rid = str(row.get("id") or "")
+        if not rid:
+            continue
+        if rid in idx_by_id:
+            prev = merged[idx_by_id[rid]]
+            if prev.get("status") == "evaluated" and row.get("status") == "skipped":
+                continue
+            merged[idx_by_id[rid]] = row
+        else:
+            idx_by_id[rid] = len(merged)
+            merged.append(row)
+    return merged
 
 
 def run_offline_examples_baseline(examples_root: Path) -> dict[str, Any]:
@@ -112,31 +266,46 @@ def _evaluate_single_model(
     client_factory: Callable[[dict[str, Any]], Callable[[list[dict[str, str]]], dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     entry_id = str(entry["id"])
+    vendor = str(entry.get("vendor") or entry_id)
+    platform = str(entry.get("platform") or "官方直连")
     tier = str(entry.get("tier") or "economy")
     model_name = str(entry["model"])
-    env_key = api_key_env_override or str(entry.get("env_key") or "OPENAI_API_KEY")
+    env_key = _resolve_entry_env_key(entry, api_key_env_override)
     base_url = base_url_override or str(entry.get("base_url") or "")
+    effective_proxy = _resolve_entry_proxy(entry, proxy_url)
+    proxy_mode = _proxy_mode_label(effective_proxy)
 
     try:
         if client_factory is not None:
-            client_fn = client_factory(entry)
+            resolved_entry = {
+                **entry,
+                "_resolved_proxy": effective_proxy,
+                "_resolved_stream": False,
+                "_resolved_base_url": base_url,
+                "_resolved_env_key": env_key,
+            }
+            client_fn = client_factory(resolved_entry)
         else:
             api_key = os.environ.get(env_key, "")
             if not api_key:
                 return {
                     "id": entry_id,
-                    "vendor": entry.get("vendor", entry_id),
+                    "vendor": vendor,
+                    "platform": platform,
                     "tier": tier,
                     "model": model_name,
+                    "proxy_mode": proxy_mode,
                     "status": "skipped",
                     "reason": f"未设置环境变量 {env_key}",
                 }
             if api_key.strip().startswith("sk-sp-") or is_subscription_endpoint(base_url):
                 return {
                     "id": entry_id,
-                    "vendor": entry.get("vendor", entry_id),
+                    "vendor": vendor,
+                    "platform": platform,
                     "tier": tier,
                     "model": model_name,
+                    "proxy_mode": proxy_mode,
                     "status": "blocked_policy",
                     "reason": "合规拦截：严禁使用 Token Plan / Coding Plan 订阅密钥或专属端点执行自动化跑分压测",
                 }
@@ -145,7 +314,8 @@ def _evaluate_single_model(
                 api_key=api_key,
                 model=model_name,
                 base_url=base_url,
-                proxy_url=proxy_url,
+                proxy_url=effective_proxy,
+                stream=False,
             )
 
         loop_res = enhance_with_verification_loop(analysis, client_fn, max_retries=max_retries)
@@ -163,19 +333,24 @@ def _evaluate_single_model(
                 c_file = tmp_path / "bringup_test.c"
                 h_file.write_text(loop_res["header_code"], encoding="utf-8")
                 c_file.write_text(render_bringup_test_c(analysis), encoding="utf-8")
-                syntax_res = check_c_syntax(h_file, c_file)
+                raw_syntax = check_c_syntax(h_file, c_file)
+                syntax_res = _sanitize_obj_paths(raw_syntax, extra_roots=[tmp_path])
 
+        sanitized_trace = _sanitize_obj_paths(trace)
         trace_payload = {
             "benchmark_id": entry_id,
-            "vendor": entry.get("vendor", entry_id),
+            "vendor": vendor,
+            "platform": platform,
             "tier": tier,
             "model": model_name,
+            "proxy_mode": proxy_mode,
             "raw_esch_chars": raw_esch_chars,
-            "trace": trace,
+            "trace": sanitized_trace,
             "syntax_check": syntax_res,
             "evaluated_at": datetime.now(timezone.utc).isoformat(),
         }
         traces_dir.mkdir(parents=True, exist_ok=True)
+        rel_trace_file = f"traces/{entry_id}_trace.json"
         trace_path = traces_dir / f"{entry_id}_trace.json"
         trace_path.write_text(json.dumps(trace_payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -185,9 +360,11 @@ def _evaluate_single_model(
 
         return {
             "id": entry_id,
-            "vendor": entry.get("vendor", entry_id),
+            "vendor": vendor,
+            "platform": platform,
             "tier": tier,
             "model": model_name,
+            "proxy_mode": proxy_mode,
             "status": "evaluated",
             "pass_at_1": pass_at_1,
             "passed_final": passed_final,
@@ -201,26 +378,32 @@ def _evaluate_single_model(
             "total_tokens": _extract_total_tokens(rounds),
             "prompt_chars": prompt_chars,
             "compression_reduction_pct": reduction_pct,
-            "trace_file": str(trace_path),
+            "trace_file": rel_trace_file,
         }
     except Exception as exc:  # noqa: BLE001
         return {
             "id": entry_id,
-            "vendor": entry.get("vendor", entry_id),
+            "vendor": vendor,
+            "platform": platform,
             "tier": tier,
             "model": model_name,
+            "proxy_mode": proxy_mode,
             "status": "error",
-            "error": str(exc),
+            "error": _sanitize_text_paths(str(exc)),
         }
 
 
 def render_benchmark_markdown(summary: dict[str, Any]) -> str:
     baseline = summary.get("baseline") or {}
     b01 = baseline.get("01_normal_stm32_board") or {}
+    target_project = summary.get("target_project") or "NormalStm32Board"
+    passed_vendors = summary.get("passed_vendors") or []
+    passed_vendor_count = int(summary.get("passed_vendor_count") or len(passed_vendors))
+
     lines = [
         "# PinBridge-EDA 多厂商全球大模型横向评测报告",
         "",
-        f"> 生成时间（UTC）：{summary.get('generated_at')} ｜ 模式：`{'dry-run（离线基线）' if summary.get('dry_run') else 'live（真实模型推理）'}`",
+        f"> 生成时间（UTC）：{summary.get('generated_at')} ｜ 模式：`{'dry-run（离线基线）' if summary.get('dry_run') else 'live（真实模型推理）'}` ｜ 评测工程：`{target_project}`",
         "> 合规说明：本跑分脚本仅支持标准按量 API Key，系统会自动拦截 Token Plan / Coding Plan（含 `sk-sp-` 密钥与订阅专属端点），严禁将个人编程订阅用于自动化批量压测。",
         "",
         "## 1. 公开测试样例基线与本地拓扑压缩率",
@@ -233,11 +416,12 @@ def render_benchmark_markdown(summary: dict[str, Any]) -> str:
         "",
         "## 2. 旗舰模型 vs 平价/轻量模型横向对比表",
         "",
-        "| 厂商 | 模型 | 层级 | 状态 | 首轮通过 (Pass@1) | 门禁自修复后通过 | 信号覆盖 | C 编译核验 | 总耗时 (ms) | 总 Token |",
-        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+        "| 研发厂商 | 接入渠道 | 模型 | 层级 | 状态 | 首轮通过 (Pass@1) | 门禁自修复后通过 | 信号覆盖 | C 编译核验 | 总耗时 (ms) | 总 Token |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
     ]
 
     for row in summary.get("models") or []:
+        platform = row.get("platform") or "官方直连"
         if row.get("status") == "evaluated":
             p1 = "✅" if row.get("pass_at_1") else "❌"
             pf = "✅" if row.get("passed_final") else "❌"
@@ -252,19 +436,22 @@ def render_benchmark_markdown(summary: dict[str, Any]) -> str:
             p1 = pf = cov = csyn = lat = tok = "-"
             st = row.get("reason") or row.get("error") or row.get("status")
         lines.append(
-            f"| {row.get('vendor')} | `{row.get('model')}` | `{row.get('tier')}` | {st} | {p1} | {pf} | {cov} | {csyn} | {lat} | {tok} |"
+            f"| {row.get('vendor')} | {platform} | `{row.get('model')}` | `{row.get('tier')}` | {st} | {p1} | {pf} | {cov} | {csyn} | {lat} | {tok} |"
         )
 
     lines.append("")
+    lines.extend(["## 3. G5 多厂商通过率汇总（旗舰 vs 平价模型）", ""])
+    vendor_list_str = "、".join(passed_vendors) if passed_vendors else "暂无"
+    lines.append(f"- **已全量通过厂商数**：`{passed_vendor_count}` 家（G5 目标 ≥ 6 家） ｜ 通过厂商：{vendor_list_str}")
+
     tier_stats = summary.get("tier_summary") or {}
     if tier_stats:
-        lines.extend(["## 3. 分层通过率汇总（旗舰 vs 平价模型）", ""])
         for tier_name, st in tier_stats.items():
             lines.append(
                 f"- **`{tier_name}` 层级**：已实测 `{st['evaluated']}` 项 ｜ 首轮通过 `{st['pass_at_1']}` ｜ "
                 f"门禁自修复后总通过 `{st['passed_final']}` ｜ C 编译通过 `{st['c_syntax_ok']}`"
             )
-        lines.append("")
+    lines.append("")
 
     return "\n".join(lines)
 
@@ -274,6 +461,7 @@ def run_benchmark_suite(
     config_path: Path,
     examples_root: Path,
     out_dir: Path,
+    project_path: Path | None = None,
     provider_filter: set[str] | None = None,
     tier_filter: set[str] | None = None,
     base_url_override: str | None = None,
@@ -281,15 +469,18 @@ def run_benchmark_suite(
     max_retries: int = 1,
     proxy_url: str | None = None,
     dry_run: bool = False,
+    merge: bool = False,
     client_factory: Callable[[dict[str, Any]], Callable[[list[dict[str, str]]], dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     config = json.loads(config_path.read_text(encoding="utf-8"))
     entries = config.get("models") or []
 
     baseline = run_offline_examples_baseline(examples_root)
-    ex01 = examples_root / "01_normal_stm32_board"
-    analysis = analyze_project(ex01)
-    raw_esch_chars = _measure_raw_esch_chars(ex01)
+    target_path = Path(project_path) if project_path is not None else (examples_root / "01_normal_stm32_board")
+    analysis = analyze_project(target_path)
+    raw_name = str(analysis.get("project_name") or (target_path.stem if target_path.is_file() else target_path.name) or "unknown_project")
+    target_project = raw_name.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    raw_esch_chars = _measure_raw_esch_chars(target_path)
 
     selected: list[dict[str, Any]] = []
     for item in entries:
@@ -304,16 +495,32 @@ def run_benchmark_suite(
 
     for entry in selected:
         if dry_run:
-            env_name = api_key_env_override or str(entry.get("env_key") or "OPENAI_API_KEY")
-            model_results.append(
-                {
-                    "id": entry["id"],
-                    "vendor": entry.get("vendor", entry["id"]),
-                    "tier": entry.get("tier", "economy"),
-                    "model": entry["model"],
-                    "status": "ready" if os.environ.get(env_name) else f"待配置 {env_name}",
-                }
-            )
+            env_name = _resolve_entry_env_key(entry, api_key_env_override)
+            base_url = base_url_override or str(entry.get("base_url") or "")
+            effective_proxy = _resolve_entry_proxy(entry, proxy_url)
+            proxy_mode = _proxy_mode_label(effective_proxy)
+            api_key = os.environ.get(env_name, "").strip()
+            if api_key.startswith("sk-sp-") or is_subscription_endpoint(base_url):
+                status = "blocked_policy"
+                reason = "合规拦截：检测到 sk-sp- 订阅密钥或订阅专属端点，严禁用于自动化跑分"
+            elif api_key:
+                status = "ready"
+                reason = ""
+            else:
+                status = f"待配置 {env_name}"
+                reason = ""
+            row: dict[str, Any] = {
+                "id": entry["id"],
+                "vendor": entry.get("vendor", entry["id"]),
+                "platform": entry.get("platform") or "官方直连",
+                "tier": entry.get("tier", "economy"),
+                "model": entry["model"],
+                "proxy_mode": proxy_mode,
+                "status": status,
+            }
+            if reason:
+                row["reason"] = reason
+            model_results.append(row)
         else:
             res = _evaluate_single_model(
                 entry,
@@ -328,27 +535,29 @@ def run_benchmark_suite(
             )
             model_results.append(res)
 
-    tier_summary: dict[str, dict[str, int]] = {}
-    for row in model_results:
-        if row.get("status") != "evaluated":
-            continue
-        t = str(row.get("tier") or "economy")
-        bucket = tier_summary.setdefault(t, {"evaluated": 0, "pass_at_1": 0, "passed_final": 0, "c_syntax_ok": 0})
-        bucket["evaluated"] += 1
-        bucket["pass_at_1"] += 1 if row.get("pass_at_1") else 0
-        bucket["passed_final"] += 1 if row.get("passed_final") else 0
-        bucket["c_syntax_ok"] += 1 if row.get("c_syntax_ok") else 0
+    summary_path = out_dir / "benchmark_summary.json"
+    if merge and summary_path.is_file():
+        try:
+            prev_summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            prev_summary = {}
+        prev_models = prev_summary.get("models") or []
+        if isinstance(prev_models, list):
+            model_results = _merge_model_rows(prev_models, model_results)
+
+    aggregates = _compute_aggregates(model_results)
 
     summary: dict[str, Any] = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "dry_run": dry_run,
+        "target_project": target_project,
+        "target_raw_esch_chars": raw_esch_chars,
         "baseline": baseline,
-        "tier_summary": tier_summary,
+        **aggregates,
         "models": model_results,
     }
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    summary_path = out_dir / "benchmark_summary.json"
     report_path = out_dir / "benchmark_report.md"
     summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     report_path.write_text(render_benchmark_markdown(summary), encoding="utf-8")
@@ -364,14 +573,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--config", default=str(_REPO_ROOT / "benchmarks" / "models_matrix.example.json"), help="模型矩阵配置文件")
     parser.add_argument("--examples-root", default=str(_REPO_ROOT / "examples"), help="公开样例根目录")
+    parser.add_argument("--project", help="可选目标 .eprj3 工程目录或索引路径（默认 examples/01_normal_stm32_board）")
     parser.add_argument("--out-dir", default=str(_REPO_ROOT / "benchmarks" / "results"), help="评测结果与 trace 输出目录")
     parser.add_argument("--providers", help="逗号分隔的模型 ID 或 provider_id 过滤列表")
     parser.add_argument("--tiers", help="逗号分隔的层级过滤（flagship,economy）")
     parser.add_argument("--base-url-override", help="可选统一兼容网关 Base URL（如聚合 API 网关）")
     parser.add_argument("--api-key-env-override", help="可选统一环境变量名（配合 --base-url-override 使用）")
     parser.add_argument("--max-retries", type=int, default=1, help="网表一致性门禁自修复最大重试次数")
-    parser.add_argument("--proxy", help="可选 HTTP/HTTPS 代理，如 http://127.0.0.1:8080")
-    parser.add_argument("--dry-run", action="store_true", help="离线基线验证 + 拓扑压缩率测算（不发起外部网络请求）")
+    parser.add_argument("--proxy", help="可选 HTTP/HTTPS 代理，如 http://127.0.0.1:7897（仅对启用代理或未禁用的条目生效）")
+    parser.add_argument("--merge", action="store_true", help="按模型 ID 增量合并既有 benchmark_summary.json，避免分批跑分覆写")
+    parser.add_argument("--dry-run", action="store_true", help="离线基线验证 + 订阅合规预检 + 拓扑压缩率测算（不发起外部网络请求）")
     parser.add_argument("--json", action="store_true", help="输出结构化 JSON")
     args = parser.parse_args(argv)
 
@@ -382,6 +593,7 @@ def main(argv: list[str] | None = None) -> int:
         config_path=Path(args.config),
         examples_root=Path(args.examples_root),
         out_dir=Path(args.out_dir),
+        project_path=Path(args.project) if args.project else None,
         provider_filter=prov_filter,
         tier_filter=tier_filter,
         base_url_override=args.base_url_override,
@@ -389,6 +601,7 @@ def main(argv: list[str] | None = None) -> int:
         max_retries=args.max_retries,
         proxy_url=args.proxy,
         dry_run=args.dry_run,
+        merge=args.merge,
     )
 
     if args.json:
@@ -398,7 +611,8 @@ def main(argv: list[str] | None = None) -> int:
         b01 = b["01_normal_stm32_board"]
         print(
             f"基线验收: ex01={b01['ok']} (压缩率 {b01['compression_reduction_pct']}%, compiler={b01.get('compiler') or 'static'}) | "
-            f"ex02={b['02_faulty_diagnostics_board']['ok']} | ex03={b['03_revision_v1_v2']['ok']}"
+            f"ex02={b['02_faulty_diagnostics_board']['ok']} | ex03={b['03_revision_v1_v2']['ok']} | "
+            f"target={summary.get('target_project')} | 通过厂商={summary.get('passed_vendor_count', 0)}"
         )
         print(f"已写出报告: {summary['files']['report']}")
     return 0

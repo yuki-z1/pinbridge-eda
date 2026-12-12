@@ -179,7 +179,7 @@ class WebServerTest(unittest.TestCase):
             ROOT / "AGENTS.md",
             ROOT / "start_workbench.bat",
         ]
-        for sub_dir in ("skills", "setup_tools", "docs", "src"):
+        for sub_dir in ("skills", "setup_tools", "docs", "src", "examples", "benchmarks"):
             base = ROOT / sub_dir
             if not base.exists():
                 continue

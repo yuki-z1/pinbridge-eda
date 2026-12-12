@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
+import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
 from pinbridge_eda.diff_engine import diff_projects
 from pinbridge_eda.firmware_gen import generate_firmware_bundle, render_board_pins_h
+from pinbridge_eda.llm_client import chat_completion
 from pinbridge_eda.topology_engine import analyze_project
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -20,6 +23,8 @@ if str(_BENCH_DIR) not in sys.path:
     sys.path.insert(0, str(_BENCH_DIR))
 
 import run_benchmark  # noqa: E402
+
+_ABS_WIN_PATH_RE = re.compile(r"[A-Za-z]:[\\/]")
 
 
 class TestExamplesAndBenchmark(unittest.TestCase):
@@ -101,6 +106,7 @@ class TestExamplesAndBenchmark(unittest.TestCase):
             b01 = dry_summary["baseline"]["01_normal_stm32_board"]
             self.assertTrue(b01["ok"])
             self.assertGreater(b01["compression_reduction_pct"], 50.0)
+            self.assertEqual(dry_summary["target_project"], "NormalStm32Board")
             self.assertTrue((dry_out / "benchmark_report.md").is_file())
 
             # 2. 分层 Mock 评测：模拟旗舰模型首轮过 + 平价模型裁判自修复后 100% 通过
@@ -140,8 +146,12 @@ class TestExamplesAndBenchmark(unittest.TestCase):
             self.assertTrue(rows["deepseek_economy"]["passed_final"])
             self.assertTrue(rows["deepseek_economy"]["repaired_on_retry"])
             self.assertTrue(rows["deepseek_economy"]["c_syntax_ok"])
+            self.assertEqual(live_summary["passed_vendor_count"], 2)
 
-            trace_file = Path(rows["deepseek_economy"]["trace_file"])
+            rel_trace = rows["deepseek_economy"]["trace_file"]
+            self.assertEqual(rel_trace, "traces/deepseek_economy_trace.json")
+            self.assertFalse(Path(rel_trace).is_absolute())
+            trace_file = live_out / rel_trace
             self.assertTrue(trace_file.is_file())
             trace_data = json.loads(trace_file.read_text(encoding="utf-8"))
             self.assertEqual(len(trace_data["trace"]["rounds"]), 2)
@@ -176,6 +186,237 @@ class TestExamplesAndBenchmark(unittest.TestCase):
                     dry_run=False,
                 )
             self.assertEqual(sub_url_summary["models"][0]["status"], "blocked_policy")
+
+    def test_benchmark_redacts_local_paths_and_compiler_temp_paths(self) -> None:
+        config_path = _REPO_ROOT / "benchmarks" / "models_matrix.example.json"
+        examples_root = _REPO_ROOT / "examples"
+        ex01 = examples_root / "01_normal_stm32_board"
+        valid_header = render_board_pins_h(analyze_project(ex01))
+
+        def _mock_factory(entry):
+            def _client(_messages):
+                return {
+                    "content": f"```c\n{valid_header}\n```",
+                    "model": entry["model"],
+                    "usage": {"prompt_tokens": 120, "completion_tokens": 80},
+                    "latency_ms": 15.0,
+                }
+
+            return _client
+
+        fake_syntax = {
+            "ok": True,
+            "verification_level": "compiled",
+            "compiler": "sdcc",
+            "compiler_checked": True,
+            "compiler_output": r"C:\Users\FakeUser\AppData\Local\Temp\tmp9999\bringup_test.c:12: warning 85: unused",
+            "errors": [r"mock path C:\Users\FakeUser\secret\board_pins.h"],
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "redaction_res"
+            with patch.object(run_benchmark, "check_c_syntax", return_value=fake_syntax):
+                summary = run_benchmark.run_benchmark_suite(
+                    config_path=config_path,
+                    examples_root=examples_root,
+                    out_dir=out_dir,
+                    provider_filter={"deepseek_economy"},
+                    dry_run=False,
+                    client_factory=_mock_factory,
+                )
+
+            self.assertEqual(summary["models"][0]["total_tokens"], 200)
+            self.assertEqual(summary["models"][0]["trace_file"], "traces/deepseek_economy_trace.json")
+
+            summary_raw = (out_dir / "benchmark_summary.json").read_text(encoding="utf-8")
+            report_raw = (out_dir / "benchmark_report.md").read_text(encoding="utf-8")
+            trace_raw = (out_dir / "traces" / "deepseek_economy_trace.json").read_text(encoding="utf-8")
+
+            for payload_name, text in (
+                ("benchmark_summary.json", summary_raw),
+                ("benchmark_report.md", report_raw),
+                ("deepseek_economy_trace.json", trace_raw),
+            ):
+                self.assertIsNone(
+                    _ABS_WIN_PATH_RE.search(text),
+                    f"{payload_name} 不应包含任何盘符绝对路径: {text[:300]}",
+                )
+                self.assertNotIn("FakeUser", text, f"{payload_name} 不应泄露用户名")
+
+            trace_obj = json.loads(trace_raw)
+            self.assertIn("<tmp>/bringup_test.c", trace_obj["syntax_check"]["compiler_output"])
+
+    def test_benchmark_merge_mode_and_vendor_dedupe_and_project_override(self) -> None:
+        config_path = _REPO_ROOT / "benchmarks" / "models_matrix.example.json"
+        examples_root = _REPO_ROOT / "examples"
+        ex03_v2 = examples_root / "03_revision_v1_v2" / "v2"
+        valid_header_v2 = render_board_pins_h(analyze_project(ex03_v2))
+
+        def _mock_factory(entry):
+            def _client(_messages):
+                return {
+                    "content": f"```c\n{valid_header_v2}\n```",
+                    "model": entry["model"],
+                    "usage": {"total_tokens": 300},
+                    "latency_ms": 10.0,
+                }
+
+            return _client
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "merge_res"
+            # 第一批：阿里云旗舰 + DeepSeek
+            first = run_benchmark.run_benchmark_suite(
+                config_path=config_path,
+                examples_root=examples_root,
+                out_dir=out_dir,
+                project_path=ex03_v2,
+                provider_filter={"aliyun_qwen_flagship", "deepseek_economy"},
+                dry_run=False,
+                client_factory=_mock_factory,
+            )
+            self.assertEqual(first["target_project"], "RevBoard")
+            self.assertEqual(first["passed_vendor_count"], 2)
+
+            # 第二批：--merge 增量合并阿里云轻量 + Google 双档
+            second = run_benchmark.run_benchmark_suite(
+                config_path=config_path,
+                examples_root=examples_root,
+                out_dir=out_dir,
+                project_path=ex03_v2,
+                provider_filter={"aliyun_qwen_economy", "google_gemini_flagship", "google_gemini_economy"},
+                proxy_url="http://127.0.0.1:7897",
+                dry_run=False,
+                merge=True,
+                client_factory=_mock_factory,
+            )
+            ids = [r["id"] for r in second["models"]]
+            self.assertEqual(
+                ids,
+                [
+                    "aliyun_qwen_flagship",
+                    "deepseek_economy",
+                    "google_gemini_flagship",
+                    "google_gemini_economy",
+                    "aliyun_qwen_economy",
+                ],
+            )
+            # 阿里云(2条) + DeepSeek(1条) + Google(2条) -> 去重后恰好 3 家厂商
+            self.assertEqual(second["passed_vendor_count"], 3)
+            self.assertEqual(
+                second["passed_vendors"],
+                ["阿里云（通义千问）", "DeepSeek（深度求索）", "Google（Gemini）"],
+            )
+            report_md = (out_dir / "benchmark_report.md").read_text(encoding="utf-8")
+            self.assertIn("已全量通过厂商数**：`3` 家", report_md)
+            self.assertIn("RevBoard", report_md)
+
+    def test_benchmark_dry_run_blocks_subscription_keys_and_endpoints(self) -> None:
+        config_path = _REPO_ROOT / "benchmarks" / "models_matrix.example.json"
+        examples_root = _REPO_ROOT / "examples"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "dry_policy"
+            with patch.dict(os.environ, {"DASHSCOPE_API_KEY": "sk-sp-test-sub-key"}, clear=False):
+                dry_res = run_benchmark.run_benchmark_suite(
+                    config_path=config_path,
+                    examples_root=examples_root,
+                    out_dir=out_dir,
+                    provider_filter={"aliyun_qwen_flagship"},
+                    dry_run=True,
+                )
+            self.assertEqual(dry_res["models"][0]["status"], "blocked_policy")
+
+            with patch.dict(os.environ, {"TEST_ARK_KEY": "normal-ark-key"}, clear=False):
+                dry_ark_sub = run_benchmark.run_benchmark_suite(
+                    config_path=config_path,
+                    examples_root=examples_root,
+                    out_dir=out_dir,
+                    provider_filter={"bytedance_doubao_flagship"},
+                    base_url_override="https://ark.cn-beijing.volces.com/api/coding/v3",
+                    api_key_env_override="TEST_ARK_KEY",
+                    dry_run=True,
+                )
+            self.assertEqual(dry_ark_sub["models"][0]["status"], "blocked_policy")
+
+    def test_benchmark_per_entry_proxy_isolation_and_direct_client(self) -> None:
+        config_path = _REPO_ROOT / "benchmarks" / "models_matrix.example.json"
+        examples_root = _REPO_ROOT / "examples"
+        ex01 = examples_root / "01_normal_stm32_board"
+        valid_header = render_board_pins_h(analyze_project(ex01))
+
+        captured_entries: dict[str, dict[str, object]] = {}
+
+        def _mock_factory(entry):
+            captured_entries[entry["id"]] = dict(entry)
+
+            def _client(_messages):
+                return {
+                    "content": f"```c\n{valid_header}\n```",
+                    "model": entry["model"],
+                    "usage": {"total_tokens": 111},
+                    "latency_ms": 5.0,
+                }
+
+            return _client
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "proxy_iso"
+            summary = run_benchmark.run_benchmark_suite(
+                config_path=config_path,
+                examples_root=examples_root,
+                out_dir=out_dir,
+                provider_filter={"deepseek_economy", "google_gemini_flagship"},
+                proxy_url="http://127.0.0.1:7897",
+                dry_run=False,
+                client_factory=_mock_factory,
+            )
+
+        self.assertEqual(captured_entries["deepseek_economy"]["_resolved_proxy"], "")
+        self.assertFalse(captured_entries["deepseek_economy"]["_resolved_stream"])
+        self.assertEqual(captured_entries["google_gemini_flagship"]["_resolved_proxy"], "http://127.0.0.1:7897")
+        self.assertFalse(captured_entries["google_gemini_flagship"]["_resolved_stream"])
+        rows = {r["id"]: r for r in summary["models"]}
+        self.assertEqual(rows["deepseek_economy"]["proxy_mode"], "direct")
+        self.assertEqual(rows["google_gemini_flagship"]["proxy_mode"], "proxy")
+
+        # 验证 llm_client.chat_completion 在 proxy_url="" 时显式传入空 ProxyHandler({}) 绕过系统代理
+        class _FakeResp:
+            headers = {"Content-Type": "application/json"}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return json.dumps(
+                    {"model": "deepseek-chat", "choices": [{"message": {"content": "ok"}}], "usage": {"total_tokens": 10}}
+                ).encode("utf-8")
+
+        built_handlers = []
+
+        class _FakeOpener:
+            def open(self, req, timeout=120):
+                return _FakeResp()
+
+        def _fake_build_opener(*handlers):
+            built_handlers.extend(handlers)
+            return _FakeOpener()
+
+        with patch.object(urllib.request, "build_opener", side_effect=_fake_build_opener):
+            chat_completion(
+                base_url="https://api.deepseek.com/v1",
+                api_key="test-key",
+                model="deepseek-chat",
+                messages=[{"role": "user", "content": "hi"}],
+                proxy_url="",
+                stream=False,
+            )
+        self.assertEqual(len(built_handlers), 1)
+        self.assertIsInstance(built_handlers[0], urllib.request.ProxyHandler)
+        self.assertEqual(built_handlers[0].proxies, {})
 
 
 if __name__ == "__main__":

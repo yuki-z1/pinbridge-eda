@@ -512,8 +512,11 @@ def chat_completion(
         }
 
     handlers: list[Any] = []
-    if proxy_url:
-        handlers.append(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
+    if proxy_url is not None:
+        if proxy_url.strip():
+            handlers.append(urllib.request.ProxyHandler({"http": proxy_url.strip(), "https": proxy_url.strip()}))
+        else:
+            handlers.append(urllib.request.ProxyHandler({}))
     opener = urllib.request.build_opener(*handlers)
 
     policy = (retry_policy or "default").strip().lower()

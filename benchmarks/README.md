@@ -19,32 +19,33 @@ python benchmarks/run_benchmark.py --dry-run
 
 ## 2. 运行真实模型横向对比
 
-按您已配置的环境变量自动筛选并跑分（未设置 Key 的条目会安全跳过，**严禁将任何 Key 写入配置文件或仓库**）：
+按您已配置的环境变量自动筛选并跑分（未设置 Key 的条目会安全跳过，**严禁将任何 Key 写入配置文件或仓库**；脚本固定使用 `stream=False` 以稳定统计 `usage` Token 消耗）：
 
 ```powershell
-# 示例：设置您要实测的模型环境变量后直接开跑
+# 示例 1：先直连跑国内按量模型（use_proxy=false 的条目强制直连，不吃代理）
 $env:DASHSCOPE_API_KEY = "<your-key>"
-$env:ARK_API_KEY = "<your-key>"
-python benchmarks/run_benchmark.py --providers aliyun_qwen_flagship,aliyun_qwen_economy,bytedance_doubao_flagship
+$env:DEEPSEEK_API_KEY = "<your-key>"
+python benchmarks/run_benchmark.py --providers aliyun_qwen_flagship,aliyun_qwen_economy,deepseek_economy
+
+# 示例 2：再用 --merge --proxy 增量合并 Google 官方 Gemini 批（避免覆盖前批成绩）
+$env:GEMINI_API_KEY = "<your-key>"
+python benchmarks/run_benchmark.py --providers google_gemini_flagship,google_gemini_economy --proxy http://127.0.0.1:7897 --merge
 ```
 
-如果使用统一的 OpenAI 兼容聚合网关测试多个厂商模型，可通过覆盖参数一次性批量执行：
+若要使用独立的聚合配置或指定外部工程目录（如本地四层板），可通过 `--config` 与 `--project` 参数指定：
 
 ```powershell
-python benchmarks/run_benchmark.py `
-  --base-url-override https://dashscope.aliyuncs.com/compatible-mode/v1 `
-  --api-key-env-override DASHSCOPE_API_KEY `
-  --providers aliyun_qwen_flagship,aliyun_qwen_economy,deepseek_economy,moonshot_kimi_flagship,zhipu_glm_flagship
+python benchmarks/run_benchmark.py --config <your_matrix.json> --project <project_dir> --proxy http://127.0.0.1:7897
 ```
 
 ---
 
 ## 3. 输出与可追溯轨迹
 
-跑分完成后将在 `benchmarks/results/` 下生成：
-- `benchmark_report.md`：包含「旗舰模型 vs 平价/轻量模型」的首轮通过率（Pass@1）、门禁自修复后总通过率、信号覆盖率、C 编译器实测结果、耗时与 Token 消耗对比表；
-- `benchmark_summary.json`：完整结构化汇总数据；
-- `traces/<id>_trace.json`：脱敏后的全过程决策与自修复审计轨迹（保留紧凑输入、大模型首轮输出、确定性门禁拦截错误原因、重试修复结果与编译器校验状态）。
+跑分完成后将在 `benchmarks/results/` 下生成（均已做本机盘符/临时目录路径脱敏）：
+- `benchmark_report.md`：包含「研发厂商 / 接入渠道 / 旗舰 vs 平价模型」首轮通过率（Pass@1）、门禁自修复后总通过率、信号覆盖率、C 编译器实测结果、耗时、Token 消耗及按 `vendor` 去重统计的 `passed_vendor_count`；
+- `benchmark_summary.json`：完整结构化汇总数据（含 `target_project`、`passed_vendors`、`passed_vendor_count` 与相对 `trace_file` 路径）；
+- `traces/<id>_trace.json`：脱敏后的全过程决策与自修复审计轨迹（保留紧凑输入、大模型首轮输出、确定性门禁拦截错误原因、重试修复结果与脱敏后编译器校验状态）。
 
 ---
 
