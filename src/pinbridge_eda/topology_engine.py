@@ -41,8 +41,14 @@ _PAIRED_TOKEN_SWAPS = {
     frozenset({"D+", "D-"}),
     frozenset({"SDA", "SCL"}),
     frozenset({"MOSI", "MISO"}),
+    frozenset({"CK", "CS"}),
+    frozenset({"CLK", "CS"}),
+    frozenset({"D", "Q"}),
+    frozenset({"DI", "DO"}),
     frozenset({"IN", "OUT"}),
     frozenset({"EN", "CS"}),
+    frozenset({"A", "K"}),
+    frozenset({"ANODE", "CATHODE"}),
     frozenset({"P", "N"}),
     frozenset({"L", "R"}),
     frozenset({"A", "B"}),
@@ -167,10 +173,18 @@ def _damerau_levenshtein_le1(a: str, b: str) -> bool:
 
 
 def _is_paired_or_indexed_variant(a: str, b: str) -> bool:
-    """过滤如 SCL1/SCL2、ROW0/ROW1、USB_DP/USB_DM 等合法成对或编号差异。"""
+    """过滤如 SCL1/SCL2、ROW0/ROW1、FLASH_CK/FLASH_CS、LED_A/LED_K 等合法成对或编号差异。"""
     if _DIGITS_RE.sub("#", a) == _DIGITS_RE.sub("#", b):
         return True
     ua, ub = a.upper(), b.upper()
+    toks_a = [t for t in re.split(r"[^A-Z0-9]+", ua) if t]
+    toks_b = [t for t in re.split(r"[^A-Z0-9]+", ub) if t]
+    if len(toks_a) == len(toks_b) and len(toks_a) >= 2:
+        tok_diffs = [i for i in range(len(toks_a)) if toks_a[i] != toks_b[i]]
+        if len(tok_diffs) == 1:
+            idx_t = tok_diffs[0]
+            if frozenset({toks_a[idx_t], toks_b[idx_t]}) in _PAIRED_TOKEN_SWAPS:
+                return True
     if len(ua) == len(ub):
         diffs = [i for i in range(len(ua)) if ua[i] != ub[i]]
         if len(diffs) == 1:
@@ -555,17 +569,48 @@ def _is_crystal_peer(peer: dict[str, Any]) -> bool:
     return _has_hw_token(pname, ("OSC", "OSC1", "OSC2", "XTAL", "XI", "XO", "XIN", "XOUT"))
 
 
-def _is_debug_header_peer(peer: dict[str, Any]) -> bool:
+def _is_debug_header_peer(peer: dict[str, Any], allow_generic_header: bool = False) -> bool:
+    """判断对端器件是否为调试接口/下载排针，避免仅凭 J* 位号前缀误伤屏幕/触摸 FPC 插座。"""
     des = str(peer.get("designator") or "").strip().upper()
     name = str(peer.get("name") or "").strip().upper()
     pname = str(peer.get("pin_name") or "").strip().upper()
-    if any(k in name for k in ("LED", "KEY", "BUTTON", "SENSOR", "IMU", "OLED", "LCD")):
+    if any(
+        k in name
+        for k in (
+            "LED",
+            "KEY",
+            "BUTTON",
+            "SENSOR",
+            "IMU",
+            "OLED",
+            "LCD",
+            "TOUCH",
+            "DISPLAY",
+            "PANEL",
+            "FPC",
+            "FFC",
+            "CAM",
+            "USB",
+            "TYPE-C",
+            "UART",
+            "SHW",
+            "FH26",
+            "AFC01",
+        )
+    ):
         return False
-    return (
-        des.startswith(("J", "P", "CN", "HDR", "CON", "SWD", "DBG"))
-        or any(k in name for k in ("SWD", "JTAG", "DEBUG", "STLINK", "DAP", "HEADER", "HDR", "CONN", "PZ2.54", "PINHEADER"))
-        or _has_hw_token(pname, ("SWDIO", "SWCLK", "SWD", "JTAG", "TMS", "TCK", "TDI", "TDO"))
-    )
+    if des.startswith(("SWD", "DBG", "JTAG")):
+        return True
+    if any(k in name for k in ("SWD", "JTAG", "DEBUG", "STLINK", "ST-LINK", "DAP", "CMSIS", "ISP", "PROG")):
+        return True
+    if _has_hw_token(pname, ("SWDIO", "SWCLK", "SWD", "JTAG", "TMS", "TCK", "TDI", "TDO", "TRST")):
+        return True
+    if allow_generic_header and (
+        des.startswith(("J", "P", "CN", "HDR", "CON"))
+        or any(k in name for k in ("HEADER", "HDR", "CONN", "PZ2.54", "PINHEADER"))
+    ):
+        return True
+    return False
 
 
 def _is_software_gpio(
@@ -610,7 +655,9 @@ def _is_software_gpio(
     if has_debug_alias:
         is_dbg_net = _has_hw_token(net_str, _DEBUG_HW_TOKENS + ("SWD", "DBG", "DEBUG"))
         is_periph_net = _has_hw_token(net_str, _PERIPH_NET_TOKENS)
-        if is_dbg_net or (any(_is_debug_header_peer(p) for p in peers_list) and not is_periph_net):
+        if is_dbg_net or (
+            any(_is_debug_header_peer(p, allow_generic_header=True) for p in peers_list) and not is_periph_net
+        ):
             return False
         return True
 
@@ -669,7 +716,11 @@ def _classify_signal_role(
     if has_alias:
         is_dbg_net = _has_hw_token(net_name, _DEBUG_HW_TOKENS + ("SWD", "DBG", "DEBUG"))
         is_periph_net = _has_hw_token(net_name, _PERIPH_NET_TOKENS)
-        if is_dbg_net or (any(_is_debug_header_peer(p) for p in peers_list) and not is_periph_net):
+        pin_has_dbg_alias = _has_hw_token(pin_name, _DEBUG_HW_TOKENS)
+        if is_dbg_net or (
+            any(_is_debug_header_peer(p, allow_generic_header=pin_has_dbg_alias) for p in peers_list)
+            and not is_periph_net
+        ):
             return "SWD"
     elif any(k in combined for k in ("SWDIO", "SWCLK", "SWD", "JTAG", "TMS", "TCK")):
         return "SWD"
@@ -1197,20 +1248,65 @@ def extract_mcu_pinmap(
         merged_pins = [p for c in selected_comps for p in (c.get("pins") or [])]
         merged_ids = {c["id"] for c in selected_comps}
     else:
-        best_score = -1
-        best_comp = None
+        grouped_auto: dict[str, dict[str, Any]] = {}
+        fallback_list: list[list[dict[str, Any]]] = []
         for comp in components.values():
-            pins = comp.get("pins") or []
+            des = str(comp.get("designator") or "").strip()
+            if not des:
+                fallback_list.append([comp])
+                continue
+            key = des.upper()
+            bucket = grouped_auto.get(key)
+            if bucket is None:
+                grouped_auto[key] = {
+                    "designator": des,
+                    "name": str(comp.get("name") or "").strip(),
+                    "footprint": str(comp.get("footprint") or "").strip(),
+                    "lcsc_id": str(comp.get("lcsc_id") or "").strip(),
+                    "attributes": dict(comp.get("attributes") or {}),
+                    "pins": list(comp.get("pins") or []),
+                    "comps": [comp],
+                }
+            else:
+                for field in ("name", "footprint", "lcsc_id"):
+                    if not bucket[field] and comp.get(field):
+                        bucket[field] = str(comp.get(field) or "").strip()
+                for ak, av in (comp.get("attributes") or {}).items():
+                    if ak not in bucket["attributes"] or not bucket["attributes"][ak]:
+                        bucket["attributes"][ak] = av
+                bucket["pins"].extend(comp.get("pins") or [])
+                bucket["comps"].append(comp)
+
+        candidate_groups: list[dict[str, Any]] = list(grouped_auto.values())
+        for grp in fallback_list:
+            c0 = grp[0]
+            candidate_groups.append(
+                {
+                    "designator": c0.get("designator") or "",
+                    "name": c0.get("name") or "",
+                    "footprint": c0.get("footprint") or "",
+                    "lcsc_id": c0.get("lcsc_id") or "",
+                    "attributes": dict(c0.get("attributes") or {}),
+                    "pins": list(c0.get("pins") or []),
+                    "comps": grp,
+                }
+            )
+
+        best_score = -1
+        best_group: dict[str, Any] | None = None
+        for grp in candidate_groups:
+            pins = grp.get("pins") or []
             if len(pins) < 8:
                 continue
-            score = _score_mcu_component(comp)
+            score = _score_mcu_component(grp)
             if score > best_score:
                 best_score = score
-                best_comp = comp
-        if best_comp is None or best_score < 20:
+                best_group = grp
+        if best_group is None or best_score < 20:
             return None
-        merged_pins = list(best_comp.get("pins") or [])
-        merged_ids = {best_comp["id"]}
+        best_comp = best_group
+        merged_pins = list(best_group.get("pins") or [])
+        merged_ids = {c["id"] for c in best_group["comps"]}
 
     mcu_des = best_comp["designator"]
     pin_mappings: list[dict[str, Any]] = []

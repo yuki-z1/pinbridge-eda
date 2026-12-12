@@ -238,7 +238,7 @@ def _is_pin_software_gpio(pin: dict[str, Any]) -> bool:
 
 
 def _parse_gpio_port_bit(pin_name: str) -> tuple[str, int] | None:
-    """从芯片引脚名（如 PA0、PA0/WKUP/ADC0、PB2/BOOT1）提取 GPIO 端口与位号。"""
+    """从芯片引脚名（如 PA0、PA0/WKUP/ADC0、PB2/BOOT1、GPIO7、GPIO37）提取 GPIO 端口与位号。"""
     for seg in re.split(r"[/\\,\s]+", str(pin_name or "")):
         token = seg.strip().upper()
         match = re.fullmatch(r"P([A-K])(\d{1,2})", token)
@@ -246,6 +246,11 @@ def _parse_gpio_port_bit(pin_name: str) -> tuple[str, int] | None:
             bit = int(match.group(2))
             if 0 <= bit <= 31:
                 return (f"GPIO{match.group(1)}", bit)
+        esp_match = re.fullmatch(r"GPIO(\d{1,2})", token)
+        if esp_match:
+            bit = int(esp_match.group(1))
+            if 0 <= bit <= 63:
+                return ("GPIO", bit)
     return None
 
 
@@ -460,7 +465,8 @@ def render_board_pins_h(analysis: dict[str, Any]) -> str:
                 gpio_port, gpio_bit = gpio_info
                 lines.append(f"#define {prefix}_GPIO_PORT {_c_string_literal(gpio_port)}")
                 lines.append(f"#define {prefix}_GPIO_BIT {gpio_bit}U")
-                lines.append(f"#define {prefix}_GPIO_MASK (1U << {gpio_bit})")
+                mask_expr = f"(1ULL << {gpio_bit})" if gpio_bit >= 32 else f"(1U << {gpio_bit})"
+                lines.append(f"#define {prefix}_GPIO_MASK {mask_expr}")
         lines.append(f"#define {prefix}_NET {_c_string_literal(net)}")
         lines.append(f"#define {prefix}_MCU_PIN {_c_string_literal(pin_name)}")
         lines.append("")

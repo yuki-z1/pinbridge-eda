@@ -1032,6 +1032,128 @@ class TestTopologyEngine(unittest.TestCase):
             self.assertTrue(res["pcb_consistency"]["ok"], res["pcb_consistency"])
             self.assertEqual(res["pcb_consistency"]["matched_pins"], 2)
 
+    def test_auto_mcu_aggregates_multi_unit_parts_and_tightens_swd_and_typo_rules(self) -> None:
+        """验证跨页多子部件自动聚合、FPC 插座不误判 SWD 以及合法总线对豁免拼写误报。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "multi_unit_and_fpc"
+            (root / "sch" / "Main").mkdir(parents=True, exist_ok=True)
+            (root / "MultiUnit.eprj3").write_text(json.dumps({"name": "MultiUnit"}), encoding="utf-8")
+
+            sym_mcu_hdr = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_u1_multi"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"docType":2}|',
+            ]
+            # Unit 1: pins 1..4; Unit 2: pins 5..10 (跨两页放置)
+            u1_pins = [
+                ("1", "GPIO4", "U1.1", -20, 30),
+                ("2", "GPIO6", "U1.1", -20, 20),
+                ("3", "VCC", "U1.1", -20, 10),
+                ("4", "GND", "U1.1", -20, 0),
+                ("5", "GPIO10", "U1.2", 20, 50),
+                ("6", "GPIO11", "U1.2", 20, 40),
+                ("7", "GPIO12", "U1.2", 20, 30),
+                ("8", "GPIO13", "U1.2", 20, 20),
+                ("9", "GPIO14", "U1.2", 20, 10),
+                ("10", "GPIO15", "U1.2", 20, 0),
+            ]
+            for idx, (pnum, pname, part_id, px, py) in enumerate(u1_pins, start=1):
+                sym_mcu_hdr.extend([
+                    f'{{"type":"PIN","ticket":{10 + idx * 3},"id":"up{idx}"}}||{{"x":{px},"y":{py},"partId":"{part_id}"}}|',
+                    f'{{"type":"ATTR","ticket":{11 + idx * 3},"id":"ua{idx}n"}}||{{"parentId":"up{idx}","key":"Pin Number","value":"{pnum}"}}|',
+                    f'{{"type":"ATTR","ticket":{12 + idx * 3},"id":"ua{idx}m"}}||{{"parentId":"up{idx}","key":"Pin Name","value":"{pname}"}}|',
+                ])
+
+            sym_2p = [
+                '{"type":"DOCHEAD","ticket":100}||{"docType":"SYMBOL","uuid":"sym_2p"}|',
+                '{"type":"META","ticket":101,"id":"META"}||{"docType":2}|',
+                '{"type":"PIN","ticket":102,"id":"sp1"}||{"x":-20,"y":0}|',
+                '{"type":"ATTR","ticket":103,"id":"sa1"}||{"parentId":"sp1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":104,"id":"sa2"}||{"parentId":"sp1","key":"Pin Name","value":"1"}|',
+                '{"type":"PIN","ticket":105,"id":"sp2"}||{"x":20,"y":0}|',
+                '{"type":"ATTR","ticket":106,"id":"sa3"}||{"parentId":"sp2","key":"Pin Number","value":"2"}|',
+                '{"type":"ATTR","ticket":107,"id":"sa4"}||{"parentId":"sp2","key":"Pin Name","value":"2"}|',
+            ]
+
+            p1 = sym_mcu_hdr + sym_2p + [
+                '{"type":"DOCHEAD","ticket":200}||{"docType":"SCH_PAGE","uuid":"p1"}|',
+                '{"type":"META","ticket":201,"id":"META"}||{"title":"Sheet1"}|',
+                '{"type":"COMPONENT","ticket":202,"id":"c_u1a"}||{"x":100,"y":100,"partId":"U1.1"}|',
+                '{"type":"ATTR","ticket":203,"id":"u1a1"}||{"parentId":"c_u1a","key":"Designator","value":"U1"}|',
+                '{"type":"ATTR","ticket":204,"id":"u1a2"}||{"parentId":"c_u1a","key":"Manufacturer Part","value":"ESP32-P4NRW32X"}|',
+                '{"type":"ATTR","ticket":205,"id":"u1a3"}||{"parentId":"c_u1a","key":"Symbol","value":"sym_u1_multi"}|',
+                '{"type":"ATTR","ticket":206,"id":"u1a4"}||{"parentId":"c_u1a","key":"Supplier Footprint","value":"QFN-104"}|',
+                # FPC 连接器 J201（不得误判为 SWD）
+                '{"type":"COMPONENT","ticket":210,"id":"c_j201"}||{"x":20,"y":125}|',
+                '{"type":"ATTR","ticket":211,"id":"j1"}||{"parentId":"c_j201","key":"Designator","value":"J201"}|',
+                '{"type":"ATTR","ticket":212,"id":"j2"}||{"parentId":"c_j201","key":"Name","value":"FH26W-31S-0.3SHW(60)"}|',
+                '{"type":"ATTR","ticket":213,"id":"j3"}||{"parentId":"c_j201","key":"Symbol","value":"sym_2p"}|',
+                '{"type":"ATTR","ticket":214,"id":"j4"}||{"parentId":"c_j201","key":"Supplier Footprint","value":"FPC-2"}|',
+                '{"type":"WIRE","ticket":220,"id":"w_lcd"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":221,"id":"l_lcd"}||{"startX":40,"startY":125,"endX":80,"endY":130,"lineGroup":"w_lcd"}|',
+                '{"type":"ATTR","ticket":222,"id":"wa_lcd"}||{"parentId":"w_lcd","key":"NET","value":"LCD_RESET_N"}|',
+                '{"type":"WIRE","ticket":223,"id":"w_tp"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":224,"id":"l_tp"}||{"startX":0,"startY":125,"endX":80,"endY":120,"lineGroup":"w_tp"}|',
+                '{"type":"ATTR","ticket":225,"id":"wa_tp"}||{"parentId":"w_tp","key":"NET","value":"TP_INT"}|',
+            ]
+            p2 = sym_mcu_hdr + sym_2p + [
+                '{"type":"DOCHEAD","ticket":300}||{"docType":"SCH_PAGE","uuid":"p2"}|',
+                '{"type":"META","ticket":301,"id":"META"}||{"title":"Sheet2"}|',
+                '{"type":"COMPONENT","ticket":302,"id":"c_u1b"}||{"x":100,"y":100,"partId":"U1.2"}|',
+                '{"type":"ATTR","ticket":303,"id":"u1b1"}||{"parentId":"c_u1b","key":"Designator","value":"U1"}|',
+                '{"type":"ATTR","ticket":304,"id":"u1b2"}||{"parentId":"c_u1b","key":"Manufacturer Part","value":"ESP32-P4NRW32X"}|',
+                '{"type":"ATTR","ticket":305,"id":"u1b3"}||{"parentId":"c_u1b","key":"Symbol","value":"sym_u1_multi"}|',
+                '{"type":"ATTR","ticket":306,"id":"u1b4"}||{"parentId":"c_u1b","key":"Supplier Footprint","value":"QFN-104"}|',
+                # 合法成对总线 FLASH_CK/FLASH_CS, FLASH_D/FLASH_Q, LED_A/LED_K 与真实拼写错误 UART_TX/URAT_TX
+                '{"type":"WIRE","ticket":310,"id":"wf1"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":311,"id":"lf1"}||{"startX":120,"startY":150,"endX":150,"endY":150,"lineGroup":"wf1"}|',
+                '{"type":"ATTR","ticket":312,"id":"waf1"}||{"parentId":"wf1","key":"NET","value":"FLASH_CK"}|',
+                '{"type":"WIRE","ticket":313,"id":"wf2"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":314,"id":"lf2"}||{"startX":120,"startY":140,"endX":150,"endY":140,"lineGroup":"wf2"}|',
+                '{"type":"ATTR","ticket":315,"id":"waf2"}||{"parentId":"wf2","key":"NET","value":"FLASH_CS"}|',
+                '{"type":"WIRE","ticket":316,"id":"wf3"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":317,"id":"lf3"}||{"startX":120,"startY":130,"endX":150,"endY":130,"lineGroup":"wf3"}|',
+                '{"type":"ATTR","ticket":318,"id":"waf3"}||{"parentId":"wf3","key":"NET","value":"FLASH_D"}|',
+                '{"type":"WIRE","ticket":319,"id":"wf4"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":320,"id":"lf4"}||{"startX":120,"startY":120,"endX":150,"endY":120,"lineGroup":"wf4"}|',
+                '{"type":"ATTR","ticket":321,"id":"waf4"}||{"parentId":"wf4","key":"NET","value":"FLASH_Q"}|',
+                '{"type":"WIRE","ticket":322,"id":"wf5"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":323,"id":"lf5"}||{"startX":120,"startY":110,"endX":150,"endY":110,"lineGroup":"wf5"}|',
+                '{"type":"ATTR","ticket":324,"id":"waf5"}||{"parentId":"wf5","key":"NET","value":"LED_A"}|',
+                '{"type":"WIRE","ticket":325,"id":"wf6"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":326,"id":"lf6"}||{"startX":120,"startY":100,"endX":150,"endY":100,"lineGroup":"wf6"}|',
+                '{"type":"ATTR","ticket":327,"id":"waf6"}||{"parentId":"wf6","key":"NET","value":"LED_K"}|',
+                # 在两个电阻之间放 UART_TX 与 URAT_TX 确认真错仍能被捕获
+                '{"type":"COMPONENT","ticket":330,"id":"c_r1"}||{"x":220,"y":200}|',
+                '{"type":"ATTR","ticket":331,"id":"r1a"}||{"parentId":"c_r1","key":"Designator","value":"R1"}|',
+                '{"type":"ATTR","ticket":332,"id":"r1b"}||{"parentId":"c_r1","key":"Symbol","value":"sym_2p"}|',
+                '{"type":"ATTR","ticket":333,"id":"r1c"}||{"parentId":"c_r1","key":"Supplier Footprint","value":"0603"}|',
+                '{"type":"WIRE","ticket":334,"id":"wu1"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":335,"id":"lu1"}||{"startX":200,"startY":200,"endX":180,"endY":200,"lineGroup":"wu1"}|',
+                '{"type":"ATTR","ticket":336,"id":"wau1"}||{"parentId":"wu1","key":"NET","value":"UART_TX"}|',
+                '{"type":"WIRE","ticket":337,"id":"wu2"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":338,"id":"lu2"}||{"startX":240,"startY":200,"endX":260,"endY":200,"lineGroup":"wu2"}|',
+                '{"type":"ATTR","ticket":339,"id":"wau2"}||{"parentId":"wu2","key":"NET","value":"URAT_TX"}|',
+            ]
+            (root / "sch" / "Main" / "Sheet1.esch2").write_text("\n".join(p1) + "\n", encoding="utf-8")
+            (root / "sch" / "Main" / "Sheet2.esch2").write_text("\n".join(p2) + "\n", encoding="utf-8")
+
+            # 不传 mcu_designator，自动选主控应跨页完整聚合 U1.1 (4脚) + U1.2 (6脚) = 10 脚
+            res = analyze_project(root, include_layout_preview=False)
+            mcu = res["mcu"]
+            self.assertEqual(mcu["designator"], "U1")
+            self.assertEqual(mcu["total_pins"], 10)
+            self.assertEqual(mcu["connected_pins"], 8)
+
+            pins = {p["pin_name"]: p for p in mcu["pins"]}
+            self.assertNotEqual(pins["GPIO4"]["role"], "SWD")
+            self.assertTrue(pins["GPIO4"]["software_gpio"])
+            self.assertNotEqual(pins["GPIO6"]["role"], "SWD")
+            self.assertTrue(pins["GPIO6"]["software_gpio"])
+
+            typos = [i for i in res["diagnostics"]["issues"] if i["code"] == "NET_TYPO_SUSPECT"]
+            self.assertEqual(len(typos), 1)
+            self.assertEqual(set(typos[0]["targets"]), {"UART_TX", "URAT_TX"})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -261,6 +261,69 @@ class TestEprj3Parser(unittest.TestCase):
             self.assertEqual(u1["part_class"], "Extended Part")
             self.assertEqual(u1["y_axis_direction"], "down")
 
+    def test_board_binding_filters_unbound_empty_sheets_and_keeps_legacy_fallback(self) -> None:
+        """验证有 board 绑定时过滤未绑定空页/空板，无 board 绑定时回退原逻辑。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "multi_board_filter"
+            (root / "sch" / "MainSch").mkdir(parents=True, exist_ok=True)
+            (root / "sch" / "EmptyUnbound").mkdir(parents=True, exist_ok=True)
+            (root / "pcb").mkdir(parents=True, exist_ok=True)
+
+            index_with_board = {
+                "name": "BoundFilter",
+                "format": "folder",
+                "profile": {
+                    "boards": {"b1": {"uuid": "b1", "title": "Board1_1"}},
+                    "schematics": {
+                        "s1": {"uuid": "s1", "name": "MainSch", "board": "b1"},
+                        "s2": {"uuid": "s2", "name": "EmptyUnbound", "board": ""},
+                    },
+                    "pcbs": {
+                        "p1": {"uuid": "p1", "title": "MainPCB", "board": "b1"},
+                        "p2": {"uuid": "p2", "title": "EmptyPCB", "board": ""},
+                    },
+                },
+            }
+            (root / "BoundFilter.eprj3").write_text(json.dumps(index_with_board), encoding="utf-8")
+
+            main_sch = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SCH_PAGE","uuid":"pg1"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"title":"01_Main"}|',
+                '{"type":"COMPONENT","ticket":3,"id":"e1"}||{"x":10,"y":10}|',
+                '{"type":"ATTR","ticket":4,"id":"a1"}||{"parentId":"e1","key":"Designator","value":"R1"}|',
+            ]
+            empty_sch = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SCH_PAGE","uuid":"pg2"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"title":"P1"}|',
+            ]
+            (root / "sch" / "MainSch" / "01_Main.esch2").write_text("\n".join(main_sch) + "\n", encoding="utf-8")
+            (root / "sch" / "EmptyUnbound" / "P1.esch2").write_text("\n".join(empty_sch) + "\n", encoding="utf-8")
+
+            main_pcb = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"PCB","uuid":"p1"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"title":"MainPCB"}|',
+                '{"type":"COMPONENT","ticket":3,"id":"c1"}||{"x":1,"y":1}|',
+                '{"type":"ATTR","ticket":4,"id":"a1"}||{"parentId":"c1","key":"Designator","value":"R1"}|',
+            ]
+            empty_pcb = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"PCB","uuid":"p2"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"title":"EmptyPCB"}|',
+            ]
+            (root / "pcb" / "MainPCB.epcb2").write_text("\n".join(main_pcb) + "\n", encoding="utf-8")
+            (root / "pcb" / "EmptyPCB.epcb2").write_text("\n".join(empty_pcb) + "\n", encoding="utf-8")
+
+            res = parse_eprj3_project(root)
+            self.assertEqual(len(res["schematics"]), 1)
+            self.assertEqual(res["schematics"][0]["title"], "01_Main")
+            self.assertEqual(len(res["pcbs"]), 1)
+            self.assertEqual(res["pcbs"][0]["title"], "MainPCB")
+
+            # 无 profile.boards 时安全回退保留全部文件
+            (root / "BoundFilter.eprj3").write_text(json.dumps({"name": "BoundFilter", "format": "folder"}), encoding="utf-8")
+            fallback_res = parse_eprj3_project(root)
+            self.assertEqual(len(fallback_res["schematics"]), 2)
+            self.assertEqual(len(fallback_res["pcbs"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

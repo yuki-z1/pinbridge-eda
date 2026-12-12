@@ -941,6 +941,22 @@ def parse_eprj3_project(project_path: str | Path) -> dict[str, Any]:
                 )
             )
 
+    profile = project_meta.get("profile") if isinstance(project_meta.get("profile"), dict) else {}
+    valid_boards = set((profile.get("boards") or {}).keys()) if isinstance(profile.get("boards"), dict) else set()
+    sch_profile = profile.get("schematics") if isinstance(profile.get("schematics"), dict) else {}
+    pcb_profile = profile.get("pcbs") if isinstance(profile.get("pcbs"), dict) else {}
+
+    bound_sch_titles = {
+        str(item.get("name") or "").strip()
+        for item in sch_profile.values()
+        if isinstance(item, dict) and item.get("board") in valid_boards and str(item.get("name") or "").strip()
+    }
+    bound_pcb_titles = {
+        str(item.get("title") or "").strip()
+        for item in pcb_profile.values()
+        if isinstance(item, dict) and item.get("board") in valid_boards and str(item.get("title") or "").strip()
+    }
+
     schematics: list[dict[str, Any]] = []
     pcbs: list[dict[str, Any]] = []
     panels: list[dict[str, Any]] = []
@@ -948,14 +964,24 @@ def parse_eprj3_project(project_path: str | Path) -> dict[str, Any]:
     for esch_file in esch_files:
         parsed = parse_log_document(esch_file)
         warnings.extend(asdict(w) for w in parsed.warnings)
-        if not parsed.deleted:
-            schematics.append({"schematic": esch_file.parent.name, **parsed.to_dict()})
+        if parsed.deleted:
+            continue
+        sch_dir_name = esch_file.parent.name
+        if bound_sch_titles and sch_dir_name not in bound_sch_titles and not parsed.components:
+            continue
+        schematics.append({"schematic": sch_dir_name, **parsed.to_dict()})
 
     for epcb_file in epcb_files:
         parsed = parse_log_document(epcb_file)
         warnings.extend(asdict(w) for w in parsed.warnings)
-        if not parsed.deleted:
-            pcbs.append(parsed.to_dict())
+        if parsed.deleted:
+            continue
+        has_pad_nets = any(rec.get("type") == "PAD_NET" for rec in parsed.records.values())
+        pcb_title = str(parsed.title or "").strip()
+        is_bound_pcb = epcb_file.stem in bound_pcb_titles or (pcb_title and pcb_title in bound_pcb_titles)
+        if bound_pcb_titles and not is_bound_pcb and not parsed.components and not has_pad_nets:
+            continue
+        pcbs.append(parsed.to_dict())
 
     for epan_file in epan_files:
         parsed = parse_log_document(epan_file)

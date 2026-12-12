@@ -8,7 +8,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from pinbridge_eda.firmware_gen import generate_firmware_bundle, render_bringup_test_c, translate_drc_violations
+from pinbridge_eda.firmware_gen import (
+    generate_firmware_bundle,
+    render_board_pins_h,
+    render_bringup_test_c,
+    translate_drc_violations,
+)
 from pinbridge_eda.llm_client import (
     _is_native_anthropic_endpoint,
     chat_completion,
@@ -713,6 +718,42 @@ class TestFirmwareGenAndVerifier(unittest.TestCase):
         self.assertTrue(res["ok"], res)
         self.assertEqual(res["checked_pins"], 2)
         self.assertEqual(res["signal_coverage"], 1.0)
+
+    def test_esp32_gpio_port_bit_macro_extraction_and_64bit_mask(self) -> None:
+        """验证 ESP32 系列 GPIO<n> 宏字段提取与 >=32 位引脚的 1ULL 掩码。"""
+        fake_analysis = {
+            "project_name": "esp32_p4_test",
+            "mcu": {
+                "designator": "U1",
+                "name": "ESP32-P4NRW32X",
+                "footprint": "QFN-104",
+                "pins": [
+                    {
+                        "pin_num": "7",
+                        "pin_name": "GPIO7",
+                        "net": "TP_SDA",
+                        "role": "I2C",
+                        "software_gpio": True,
+                        "peers": [],
+                    },
+                    {
+                        "pin_num": "69",
+                        "pin_name": "GPIO37",
+                        "net": "UART0_TX",
+                        "role": "UART",
+                        "software_gpio": True,
+                        "peers": [],
+                    },
+                ],
+            },
+        }
+        hdr = render_board_pins_h(fake_analysis)
+        self.assertIn('#define PIN_TP_SDA_GPIO_PORT "GPIO"', hdr)
+        self.assertIn("#define PIN_TP_SDA_GPIO_BIT 7U", hdr)
+        self.assertIn("#define PIN_TP_SDA_GPIO_MASK (1U << 7)", hdr)
+        self.assertIn('#define PIN_UART0_TX_GPIO_PORT "GPIO"', hdr)
+        self.assertIn("#define PIN_UART0_TX_GPIO_BIT 37U", hdr)
+        self.assertIn("#define PIN_UART0_TX_GPIO_MASK (1ULL << 37)", hdr)
 
 
 if __name__ == "__main__":
