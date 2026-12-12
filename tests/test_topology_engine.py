@@ -883,6 +883,155 @@ class TestTopologyEngine(unittest.TestCase):
             self.assertEqual(len(pcb_issues), 1)
             self.assertEqual(pcb_issues[0]["severity"], "warning")
 
+    def test_cross_sheet_local_comp_id_and_multi_pcb_isolation(self) -> None:
+        """验证跨页同局部 comp_id 与多 PCB 同局部 ID 互不覆盖。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "multi_sheet_collision"
+            (root / "sch" / "Main").mkdir(parents=True, exist_ok=True)
+            (root / "pcb").mkdir(parents=True, exist_ok=True)
+            (root / "MultiSheet.eprj3").write_text(json.dumps({"name": "MultiSheet"}), encoding="utf-8")
+
+            sym_mcu = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_mcu"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"docType":2}|',
+            ]
+            for idx in range(1, 9):
+                pname = f"GPIO{idx}" if idx <= 6 else ("VCC" if idx == 7 else "GND")
+                sym_mcu.extend([
+                    f'{{"type":"PIN","ticket":{10 + idx * 3},"id":"mp{idx}"}}||{{"x":-20,"y":{idx * 10}}}|',
+                    f'{{"type":"ATTR","ticket":{11 + idx * 3},"id":"ma{idx}n"}}||{{"parentId":"mp{idx}","key":"Pin Number","value":"{idx}"}}|',
+                    f'{{"type":"ATTR","ticket":{12 + idx * 3},"id":"ma{idx}m"}}||{{"parentId":"mp{idx}","key":"Pin Name","value":"{pname}"}}|',
+                ])
+            sym_res = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_2p"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"docType":2}|',
+                '{"type":"PIN","ticket":3,"id":"rp1"}||{"x":-15,"y":0}|',
+                '{"type":"ATTR","ticket":4,"id":"ra1"}||{"parentId":"rp1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":5,"id":"ra2"}||{"parentId":"rp1","key":"Pin Name","value":"1"}|',
+                '{"type":"PIN","ticket":6,"id":"rp2"}||{"x":15,"y":0}|',
+                '{"type":"ATTR","ticket":7,"id":"ra3"}||{"parentId":"rp2","key":"Pin Number","value":"2"}|',
+                '{"type":"ATTR","ticket":8,"id":"ra4"}||{"parentId":"rp2","key":"Pin Name","value":"2"}|',
+            ]
+
+            # 第 1 页：U1 使用局部 id=e37
+            p1_lines = sym_mcu + [
+                '{"type":"DOCHEAD","ticket":50}||{"docType":"SCH_PAGE","uuid":"p1"}|',
+                '{"type":"META","ticket":51,"id":"META"}||{"title":"01_MCU"}|',
+                '{"type":"COMPONENT","ticket":52,"id":"e37"}||{"x":100,"y":100}|',
+                '{"type":"ATTR","ticket":53,"id":"a1"}||{"parentId":"e37","key":"Designator","value":"U1"}|',
+                '{"type":"ATTR","ticket":54,"id":"a2"}||{"parentId":"e37","key":"Name","value":"ESP32-P4"}|',
+                '{"type":"ATTR","ticket":55,"id":"a3"}||{"parentId":"e37","key":"Symbol","value":"sym_mcu"}|',
+                '{"type":"ATTR","ticket":56,"id":"a4"}||{"parentId":"e37","key":"Supplier Footprint","value":"QFN-16"}|',
+                '{"type":"ATTR","ticket":57,"id":"a5"}||{"parentId":"e37","key":"Supplier Part","value":"C1001"}|',
+                '{"type":"WIRE","ticket":60,"id":"w1"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":61,"id":"l1"}||{"startX":60,"startY":110,"endX":80,"endY":110,"lineGroup":"w1"}|',
+                '{"type":"ATTR","ticket":62,"id":"wa1"}||{"parentId":"w1","key":"NET","value":"LED_SIG"}|',
+            ]
+            # 第 2 页：R1 同样使用局部 id=e37（曾导致跨页覆盖掉 U1 或污染 U1 引脚）
+            p2_lines = sym_res + [
+                '{"type":"DOCHEAD","ticket":50}||{"docType":"SCH_PAGE","uuid":"p2"}|',
+                '{"type":"META","ticket":51,"id":"META"}||{"title":"02_LED"}|',
+                '{"type":"COMPONENT","ticket":52,"id":"e37"}||{"x":200,"y":100}|',
+                '{"type":"ATTR","ticket":53,"id":"a1"}||{"parentId":"e37","key":"Designator","value":"R1"}|',
+                '{"type":"ATTR","ticket":54,"id":"a2"}||{"parentId":"e37","key":"Name","value":"1k"}|',
+                '{"type":"ATTR","ticket":55,"id":"a3"}||{"parentId":"e37","key":"Symbol","value":"sym_2p"}|',
+                '{"type":"ATTR","ticket":56,"id":"a4"}||{"parentId":"e37","key":"Supplier Footprint","value":"0603"}|',
+                '{"type":"ATTR","ticket":57,"id":"a5"}||{"parentId":"e37","key":"Supplier Part","value":"C2002"}|',
+                '{"type":"WIRE","ticket":60,"id":"w1"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":61,"id":"l1"}||{"startX":160,"startY":100,"endX":185,"endY":100,"lineGroup":"w1"}|',
+                '{"type":"ATTR","ticket":62,"id":"wa1"}||{"parentId":"w1","key":"NET","value":"LED_SIG"}|',
+                '{"type":"WIRE","ticket":63,"id":"w2"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":64,"id":"l2"}||{"startX":215,"startY":100,"endX":240,"endY":100,"lineGroup":"w2"}|',
+                '{"type":"ATTR","ticket":65,"id":"wa2"}||{"parentId":"w2","key":"NET","value":"GND"}|',
+            ]
+            (root / "sch" / "Main" / "01_MCU.esch2").write_text("\n".join(p1_lines) + "\n", encoding="utf-8")
+            (root / "sch" / "Main" / "02_LED.esch2").write_text("\n".join(p2_lines) + "\n", encoding="utf-8")
+
+            # 两张 PCB 也各自使用相同局部 id=e37
+            pcb1 = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"PCB"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"title":"PCB_A"}|',
+                '{"type":"COMPONENT","ticket":3,"id":"e37"}||{"x":10,"y":10}|',
+                '{"type":"ATTR","ticket":4,"id":"pa1"}||{"parentId":"e37","key":"Designator","value":"U1"}|',
+                '{"type":"PAD_NET","ticket":5,"id":["PAD_NET","e37","1","p1"]}||{"padNet":"LED_SIG"}|',
+            ]
+            pcb2 = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"PCB"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"title":"PCB_B"}|',
+                '{"type":"COMPONENT","ticket":3,"id":"e37"}||{"x":20,"y":20}|',
+                '{"type":"ATTR","ticket":4,"id":"pa1"}||{"parentId":"e37","key":"Designator","value":"R1"}|',
+                '{"type":"PAD_NET","ticket":5,"id":["PAD_NET","e37","1","p1"]}||{"padNet":"LED_SIG"}|',
+                '{"type":"PAD_NET","ticket":6,"id":["PAD_NET","e37","2","p2"]}||{"padNet":"GND"}|',
+            ]
+            (root / "pcb" / "PCB_A.epcb2").write_text("\n".join(pcb1) + "\n", encoding="utf-8")
+            (root / "pcb" / "PCB_B.epcb2").write_text("\n".join(pcb2) + "\n", encoding="utf-8")
+
+            res = analyze_project(root, include_layout_preview=True)
+            self.assertEqual(res["component_count"], 2)
+            self.assertEqual(res["mcu"]["designator"], "U1")
+            self.assertEqual(res["mcu"]["total_pins"], 8)
+            self.assertEqual(res["mcu"]["connected_pins"], 1)
+            self.assertTrue(res["pcb_consistency"]["ok"])
+            self.assertEqual(res["pcb_consistency"]["matched_pins"], 3)
+            # 封装标称 16 脚但符号仅 8 脚，应恢复触发 PIN_COUNT_MISMATCH
+            codes = {item["code"] for item in res["diagnostics"]["issues"]}
+            self.assertIn("PIN_COUNT_MISMATCH", codes)
+
+    def test_pin_transform_y_axis_down_and_mirror_rotations(self) -> None:
+        """验证 Y-down 坐标系 0/90/180/270 与镜像组合及 270 度无源器件连线准确。"""
+        # Y-up 与 Y-down 的 90/270 方向应准确区分，0/180 保持对称
+        self.assertEqual(transform_pin_tip(15, 0, 100, -100, 90, False, "up"), (100.0, -85.0))
+        self.assertEqual(transform_pin_tip(15, 0, 100, -100, 90, False, "down"), (100.0, -115.0))
+        self.assertEqual(transform_pin_tip(15, 0, 100, -100, 270, False, "down"), (100.0, -85.0))
+        self.assertEqual(transform_pin_tip(15, 0, 100, -100, 270, True, "down"), (100.0, -115.0))
+        self.assertEqual(transform_pin_tip(15, 5, 100, -100, 180, True, "down"), (115.0, -105.0))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "ydown_rot_270"
+            (root / "sch" / "Main").mkdir(parents=True, exist_ok=True)
+            (root / "pcb").mkdir(parents=True, exist_ok=True)
+            (root / "YDown.eprj3").write_text(json.dumps({"name": "YDown"}), encoding="utf-8")
+
+            # 复现真实 Y-down 电容 C1（rotation=270, 1 脚在 (-15,0)->(135,-685)->+3V3, 2 脚在 (+15,0)->(135,-655)->GND）
+            sch_lines = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_cap"}|',
+                '{"type":"CANVAS","ticket":2,"id":"CANVAS"}||{"originX":0,"originY":0}|',
+                '{"type":"META","ticket":3,"id":"META"}||{"docType":2}|',
+                '{"type":"PIN","ticket":4,"id":"p1"}||{"x":-15,"y":0}|',
+                '{"type":"ATTR","ticket":5,"id":"a1"}||{"parentId":"p1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":6,"id":"a2"}||{"parentId":"p1","key":"Pin Name","value":"1"}|',
+                '{"type":"PIN","ticket":7,"id":"p2"}||{"x":15,"y":0}|',
+                '{"type":"ATTR","ticket":8,"id":"a3"}||{"parentId":"p2","key":"Pin Number","value":"2"}|',
+                '{"type":"ATTR","ticket":9,"id":"a4"}||{"parentId":"p2","key":"Pin Name","value":"2"}|',
+                '{"type":"DOCHEAD","ticket":10}||{"docType":"SCH_PAGE","uuid":"sp1"}|',
+                '{"type":"CANVAS","ticket":11,"id":"CANVAS"}||{"originX":0,"originY":0}|',
+                '{"type":"META","ticket":12,"id":"META"}||{"title":"P1"}|',
+                '{"type":"COMPONENT","ticket":13,"id":"c1"}||{"x":135,"y":-670,"rotation":270,"isMirror":false}|',
+                '{"type":"ATTR","ticket":14,"id":"ca1"}||{"parentId":"c1","key":"Designator","value":"C1"}|',
+                '{"type":"ATTR","ticket":15,"id":"ca2"}||{"parentId":"c1","key":"Symbol","value":"sym_cap"}|',
+                '{"type":"ATTR","ticket":16,"id":"ca3"}||{"parentId":"c1","key":"Supplier Footprint","value":"0805"}|',
+                '{"type":"WIRE","ticket":20,"id":"wg"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":21,"id":"lg"}||{"startX":135,"startY":-655,"endX":135,"endY":-640,"lineGroup":"wg"}|',
+                '{"type":"ATTR","ticket":22,"id":"wag"}||{"parentId":"wg","key":"NET","value":"GND"}|',
+                '{"type":"WIRE","ticket":23,"id":"wv"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":24,"id":"lv"}||{"startX":135,"startY":-685,"endX":200,"endY":-685,"lineGroup":"wv"}|',
+                '{"type":"ATTR","ticket":25,"id":"wav"}||{"parentId":"wv","key":"NET","value":"+3V3"}|',
+            ]
+            pcb_lines = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"PCB"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"title":"PCB1"}|',
+                '{"type":"COMPONENT","ticket":3,"id":"pc1"}||{"x":10,"y":10}|',
+                '{"type":"ATTR","ticket":4,"id":"pa1"}||{"parentId":"pc1","key":"Designator","value":"C1"}|',
+                '{"type":"PAD_NET","ticket":5,"id":["PAD_NET","pc1","1","x1"]}||{"padNet":"+3V3"}|',
+                '{"type":"PAD_NET","ticket":6,"id":["PAD_NET","pc1","2","x2"]}||{"padNet":"GND"}|',
+            ]
+            (root / "sch" / "Main" / "P1.esch2").write_text("\n".join(sch_lines) + "\n", encoding="utf-8")
+            (root / "pcb" / "PCB1.epcb2").write_text("\n".join(pcb_lines) + "\n", encoding="utf-8")
+
+            res = analyze_project(root, include_layout_preview=False)
+            self.assertTrue(res["pcb_consistency"]["ok"], res["pcb_consistency"])
+            self.assertEqual(res["pcb_consistency"]["matched_pins"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

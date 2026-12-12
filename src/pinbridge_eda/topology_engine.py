@@ -94,22 +94,29 @@ def transform_pin_tip(
     origin_y: float,
     rotation_deg: float = 0.0,
     is_mirror: bool = False,
+    y_axis_direction: str = "up",
 ) -> tuple[float, float]:
-    """将符号局部坐标系中的引脚连接点转换为原理图图页绝对坐标。"""
+    """将符号局部坐标系中的引脚连接点转换为原理图图页绝对坐标。
+
+    依据嘉立创EDA TYAxisDirection 规范：
+    - y_axis_direction == "up"（本地 .eprj3 笛卡尔坐标系）：CCW 为正角，90° -> (-y, x)
+    - y_axis_direction == "down"（云端/默认屏幕坐标系）：仅 Y 翻向且不翻 rotation，90° -> (y, -x)
+    """
     px = -pin_x if is_mirror else pin_x
     py = pin_y
     deg = rotation_deg % 360.0
+    is_up = str(y_axis_direction or "up").lower() == "up"
 
     if abs(deg) < 1e-6:
         rx, ry = px, py
     elif abs(deg - 90.0) < 1e-6:
-        rx, ry = -py, px
+        rx, ry = (-py, px) if is_up else (py, -px)
     elif abs(deg - 180.0) < 1e-6:
         rx, ry = -px, -py
     elif abs(deg - 270.0) < 1e-6:
-        rx, ry = py, -px
+        rx, ry = (py, -px) if is_up else (-py, px)
     else:
-        rad = math.radians(deg)
+        rad = math.radians(deg if is_up else -deg)
         c, s = math.cos(rad), math.sin(rad)
         rx = px * c - py * s
         ry = px * s + py * c
@@ -247,14 +254,22 @@ def extract_sheet_netlist(sheet: dict[str, Any]) -> dict[str, Any]:
             if filtered:
                 pins_raw = filtered
 
+        comp_y_dir = str(comp.get("y_axis_direction") or sheet.get("y_axis_direction") or "down")
+        sym_y_dir = str(sym.get("y_axis_direction") or comp_y_dir)
         for pin in pins_raw:
+            pin_y_dir = str(pin.get("y_axis_direction") or sym_y_dir)
+            local_px = float(pin["x"])
+            local_py = float(pin["y"])
+            if pin_y_dir != comp_y_dir:
+                local_py = -local_py
             wx, wy = transform_pin_tip(
-                float(pin["x"]),
-                float(pin["y"]),
+                local_px,
+                local_py,
                 float(comp.get("x", 0.0)),
                 float(comp.get("y", 0.0)),
                 float(comp.get("rotation", 0.0)),
                 bool(comp.get("is_mirror", False)),
+                y_axis_direction=comp_y_dir,
             )
             pk = _pt_key(wx, wy)
             pin_info = {
@@ -342,20 +357,29 @@ def build_project_topology(parsed_project: dict[str, Any]) -> dict[str, Any]:
     all_unconnected: list[dict[str, Any]] = []
     global_net_set: set[str] = set()
 
-    for sch in parsed_project.get("schematics") or []:
+    for sch_idx, sch in enumerate(parsed_project.get("schematics") or []):
+        scope_prefix = f"s{sch_idx}:"
         s_res = extract_sheet_netlist(sch)
         sheet_results.append(s_res)
         global_net_set.update(s_res["global_nets"])
         all_unconnected.extend(
-            {"sheet": s_res["sheet"], **pin} for pin in s_res["unconnected_pins"]
+            {
+                "sheet": s_res["sheet"],
+                **pin,
+                "comp_id": f"{scope_prefix}{pin['comp_id']}",
+                "raw_comp_id": pin["comp_id"],
+            }
+            for pin in s_res["unconnected_pins"]
         )
 
-        # 建立器件基础索引（含无引脚或仅部分连接的器件，保留真实坐标供工作台定位预览）
+        # 建立器件基础索引（按图页索引加命名空间前缀防止跨页局部 ID 碰撞覆盖）
         for comp in sch.get("components") or []:
-            cid = comp["id"]
-            if cid not in comp_index:
-                comp_index[cid] = {
-                    "id": cid,
+            raw_cid = str(comp["id"])
+            scoped_cid = f"{scope_prefix}{raw_cid}"
+            if scoped_cid not in comp_index:
+                comp_index[scoped_cid] = {
+                    "id": scoped_cid,
+                    "raw_id": raw_cid,
                     "designator": comp.get("designator") or "",
                     "name": comp.get("name") or "",
                     "footprint": comp.get("footprint") or "",
@@ -384,10 +408,17 @@ def build_project_topology(parsed_project: dict[str, Any]) -> dict[str, Any]:
                 },
             )
             for pin in net_entry["pins"]:
-                pin_rec = {"sheet": s_res["sheet"], **pin}
+                raw_cid = str(pin["comp_id"])
+                scoped_cid = f"{scope_prefix}{raw_cid}"
+                pin_rec = {
+                    "sheet": s_res["sheet"],
+                    **pin,
+                    "comp_id": scoped_cid,
+                    "raw_comp_id": raw_cid,
+                }
                 bucket["pins"].append(pin_rec)
-                if pin["comp_id"] in comp_index:
-                    comp_index[pin["comp_id"]]["pins"].append(
+                if scoped_cid in comp_index:
+                    comp_index[scoped_cid]["pins"].append(
                         {
                             "pin_num": pin["pin_num"],
                             "pin_name": pin["pin_name"],
@@ -397,8 +428,9 @@ def build_project_topology(parsed_project: dict[str, Any]) -> dict[str, Any]:
                     )
 
         for pin in s_res["unconnected_pins"]:
-            if pin["comp_id"] in comp_index:
-                comp_index[pin["comp_id"]]["pins"].append(
+            scoped_cid = f"{scope_prefix}{pin['comp_id']}"
+            if scoped_cid in comp_index:
+                comp_index[scoped_cid]["pins"].append(
                     {
                         "pin_num": pin["pin_num"],
                         "pin_name": pin["pin_name"],
@@ -1589,11 +1621,11 @@ def _check_pcb_net_consistency(
     if not pcbs:
         return None
 
-    pcb_id_to_des: dict[str, str] = {}
     pcb_all_designators: set[str] = set()
     pcb_pads_by_des: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
 
     for pcb in pcbs:
+        pcb_id_to_des: dict[str, str] = {}
         for comp in pcb.get("components") or []:
             des = str(comp.get("designator") or "").strip()
             cid = str(comp.get("id") or "").strip()

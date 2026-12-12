@@ -43,12 +43,12 @@ def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None)
     if not _ENDIF_RE.search(header_text):
         errors.append("缺少匹配的 #endif")
 
-    # 2. 建立真实主控引脚真值索引
-    truth_pins: dict[str, dict[str, Any]] = {}
+    # 2. 建立真实主控引脚真值索引（保留同编号多记录，避免跨页/重复脚号静默覆盖）
+    truth_pins_multi: dict[str, list[dict[str, Any]]] = {}
     expected_signal_pins: set[str] = set()
     for p in mcu_pinmap["pins"]:
         pnum = str(p["pin_num"])
-        truth_pins[pnum] = p
+        truth_pins_multi.setdefault(pnum, []).append(p)
         if p.get("net") is not None and p.get("role") != "POWER":
             expected_signal_pins.add(pnum)
 
@@ -73,15 +73,16 @@ def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None)
             claimed_pin = tag_m.group(1).strip()
             claimed_net = tag_m.group(2).strip()
 
-            truth = truth_pins.get(claimed_pin)
-            if truth is None:
+            truth_list = truth_pins_multi.get(claimed_pin)
+            if not truth_list:
                 errors.append(f"HALLUCINATED_PIN: 第 {line_no} 行引脚 {claimed_pin} 不存在于主控真实引脚列表")
                 continue
 
-            truth_net = truth.get("net")
-            if truth_net != claimed_net:
+            truth_nets = [t.get("net") for t in truth_list]
+            if claimed_net not in truth_nets:
+                shown_truth = truth_nets[0] if len(truth_nets) == 1 else ", ".join(str(x) for x in truth_nets)
                 errors.append(
-                    f"NET_MISMATCH: 第 {line_no} 行引脚 {claimed_pin} 声称网络 '{claimed_net}'，真实网表为 '{truth_net}'"
+                    f"NET_MISMATCH: 第 {line_no} 行引脚 {claimed_pin} 声称网络 '{claimed_net}'，真实网表为 '{shown_truth}'"
                 )
                 continue
 

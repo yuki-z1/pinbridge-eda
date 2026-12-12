@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 _TEMPLATE_RE = re.compile(r"^=\{(.+?)\}$")
+_HEX16_RE = re.compile(r"^[0-9a-f]{16}$", re.IGNORECASE)
 _SKIP_SCAN_DIRS = frozenset(
     {
         ".git",
@@ -213,6 +214,7 @@ class ComponentSummary:
     is_mirror: bool = False
     symbol_uuid: str = ""
     part_id: str = ""
+    y_axis_direction: str = "down"
     attributes: dict[str, Any] = field(default_factory=dict)
     raw: dict[str, Any] = field(default_factory=dict)
 
@@ -227,12 +229,15 @@ class ParsedLogDocument:
     deleted: bool = False
     embedded_doc_count: int = 0
     raw_component_count: int = 0
+    y_axis_direction: str = "down"
     records: dict[str, dict[str, Any]] = field(default_factory=dict)
     components: list[ComponentSummary] = field(default_factory=list)
     net_labels: list[str] = field(default_factory=list)
     ports: list[str] = field(default_factory=list)
     wire_count: int = 0
     embedded_symbols: dict[str, Any] = field(default_factory=dict)
+    embedded_devices: dict[str, Any] = field(default_factory=dict)
+    embedded_footprints: dict[str, Any] = field(default_factory=dict)
     wire_segments: list[dict[str, Any]] = field(default_factory=list)
     floating_net_labels: list[dict[str, Any]] = field(default_factory=list)
     net_flag_nodes: list[dict[str, Any]] = field(default_factory=list)
@@ -373,6 +378,8 @@ def _parse_embedded_symbol(rows: list[tuple[dict[str, Any], Any]]) -> tuple[str,
     sym_uuid = str(head_data["uuid"])
     meta_list = records_by_type.get("META", [])
     meta_doc_type = meta_list[0][1].get("docType") if meta_list else None
+    canvas_list = records_by_type.get("CANVAS", [])
+    sym_y_dir = "up" if (canvas_list and canvas_list[0][1].get("yAxisDirection") == "up") else "down"
     attr_map = _extract_attr_map(records_by_type)
 
     pins: list[dict[str, Any]] = []
@@ -385,6 +392,8 @@ def _parse_embedded_symbol(rows: list[tuple[dict[str, Any], Any]]) -> tuple[str,
         part_id = str(pin_data.get("partId") or "")
         if part_id:
             part_ids.add(part_id)
+        pin_raw_ydir = pin_data.get("yAxisDirection")
+        pin_y_dir = pin_raw_ydir if pin_raw_ydir in ("up", "down") else sym_y_dir
 
         # 兼容 x/y 与 dotX/dotY 两种坐标键名；Power(18)/Port(19) 符号以原点为连接点
         if meta_doc_type in (18, 19):
@@ -403,6 +412,7 @@ def _parse_embedded_symbol(rows: list[tuple[dict[str, Any], Any]]) -> tuple[str,
                 "x": px,
                 "y": py,
                 "part_id": part_id,
+                "y_axis_direction": pin_y_dir,
             }
         )
 
@@ -410,7 +420,67 @@ def _parse_embedded_symbol(rows: list[tuple[dict[str, Any], Any]]) -> tuple[str,
         "uuid": sym_uuid,
         "meta_doc_type": meta_doc_type,
         "multipart": len(part_ids) > 1,
+        "y_axis_direction": sym_y_dir,
         "pins": pins,
+    }
+
+
+def _parse_embedded_device(rows: list[tuple[dict[str, Any], Any]]) -> tuple[str, dict[str, Any]] | None:
+    """从内嵌 DEVICE 子文档提取 UUID、标题与标准器件属性（封装、立创 C 码、物料分类等）。"""
+    deleted, latest_state = _merge_subdoc_records(rows)
+    if deleted:
+        return None
+
+    head_data: dict[str, Any] = {}
+    meta_data: dict[str, Any] = {}
+    for (rec_type, _), (_, _, inner) in latest_state.items():
+        if not isinstance(inner, dict):
+            continue
+        if rec_type == "DOCHEAD":
+            head_data = inner
+        elif rec_type == "META":
+            meta_data = inner
+
+    if head_data.get("docType") != "DEVICE" or not head_data.get("uuid"):
+        return None
+
+    dev_uuid = str(head_data["uuid"])
+    raw_attrs = meta_data.get("attributes")
+    attrs = dict(raw_attrs) if isinstance(raw_attrs, dict) else {}
+    return dev_uuid, {
+        "uuid": dev_uuid,
+        "title": str(meta_data.get("title") or "").strip(),
+        "attributes": attrs,
+    }
+
+
+def _parse_embedded_footprint(rows: list[tuple[dict[str, Any], Any]]) -> tuple[str, dict[str, Any]] | None:
+    """从内嵌 FOOTPRINT 子文档提取 UUID、封装名与焊盘总数。"""
+    deleted, latest_state = _merge_subdoc_records(rows)
+    if deleted:
+        return None
+
+    head_data: dict[str, Any] = {}
+    meta_data: dict[str, Any] = {}
+    pad_count = 0
+    for (rec_type, _), (_, _, inner) in latest_state.items():
+        if not isinstance(inner, dict):
+            continue
+        if rec_type == "DOCHEAD":
+            head_data = inner
+        elif rec_type == "META":
+            meta_data = inner
+        elif rec_type == "PAD":
+            pad_count += 1
+
+    if head_data.get("docType") != "FOOTPRINT" or not head_data.get("uuid"):
+        return None
+
+    fp_uuid = str(head_data["uuid"])
+    return fp_uuid, {
+        "uuid": fp_uuid,
+        "title": str(meta_data.get("title") or "").strip(),
+        "pad_count": pad_count,
     }
 
 
@@ -487,6 +557,16 @@ def parse_log_document(path: str | Path) -> ParsedLogDocument:
         if sym_entry:
             sym_uuid, sym_info = sym_entry
             doc.embedded_symbols[sym_uuid] = sym_info
+            continue
+        dev_entry = _parse_embedded_device(sub_rows)
+        if dev_entry:
+            dev_uuid, dev_info = dev_entry
+            doc.embedded_devices[dev_uuid] = dev_info
+            continue
+        fp_entry = _parse_embedded_footprint(sub_rows)
+        if fp_entry:
+            fp_uuid, fp_info = fp_entry
+            doc.embedded_footprints[fp_uuid] = fp_info
 
     # 最后一个子文档为该容器的主文档（如 SCH_PAGE / PCB / PANEL）
     main_deleted, latest_state = _merge_subdoc_records(sub_docs[-1])
@@ -510,6 +590,8 @@ def parse_log_document(path: str | Path) -> ParsedLogDocument:
         doc.doc_type = str(head_data.get("docType", doc.doc_type))
     for _, meta_data in records_by_type.get("META", []):
         doc.title = str(meta_data.get("title", doc.title))
+    canvas_list = records_by_type.get("CANVAS", [])
+    doc.y_axis_direction = "up" if (canvas_list and canvas_list[0][1].get("yAxisDirection") == "up") else "down"
 
     attr_map = _extract_attr_map(records_by_type)
     raw_comps = records_by_type.get("COMPONENT", [])
@@ -517,16 +599,28 @@ def parse_log_document(path: str | Path) -> ParsedLogDocument:
 
     global_net_ports: list[str] = []
     for comp_id, comp_data in raw_comps:
+        inline_attrs = comp_data.get("attrs") if isinstance(comp_data.get("attrs"), dict) else {}
+        comp_attr_rows = attr_map.get(comp_id, {})
+        dev_uuid = str(comp_attr_rows.get("Device") or inline_attrs.get("Device") or "").strip()
+        dev_info = doc.embedded_devices.get(dev_uuid) if dev_uuid else None
+
         merged_attrs: dict[str, Any] = {}
-        inline_attrs = comp_data.get("attrs")
-        if isinstance(inline_attrs, dict):
-            merged_attrs.update(inline_attrs)
-        merged_attrs.update(attr_map.get(comp_id, {}))
+        if dev_info and isinstance(dev_info.get("attributes"), dict):
+            merged_attrs.update(dev_info["attributes"])
+        for src_attrs in (inline_attrs, comp_attr_rows):
+            for ak, av in src_attrs.items():
+                if av is None:
+                    continue
+                if isinstance(av, str) and not av.strip() and ak in merged_attrs and str(merged_attrs[ak] or "").strip():
+                    continue
+                merged_attrs[ak] = av
 
         cx = _to_float(comp_data.get("x"))
         cy = _to_float(comp_data.get("y"))
         rot = _to_float(comp_data.get("rotation"))
         is_mirror = bool(comp_data.get("isMirror", False))
+        comp_raw_ydir = comp_data.get("yAxisDirection")
+        comp_y_dir = comp_raw_ydir if comp_raw_ydir in ("up", "down") else doc.y_axis_direction
         sym_uuid = str(merged_attrs.get("Symbol") or "")
         part_id = str(comp_data.get("partId") or "")
 
@@ -546,19 +640,36 @@ def parse_log_document(path: str | Path) -> ParsedLogDocument:
 
         raw_name = comp_data.get("name") or merged_attrs.get("Name") or merged_attrs.get("Device")
         name = _resolve_template(raw_name, merged_attrs)
-        if not name or _TEMPLATE_RE.match(name):
+        if not name or _TEMPLATE_RE.match(name) or _HEX16_RE.match(name):
             name = (
                 str(merged_attrs.get("Manufacturer Part") or "").strip()
                 or str(merged_attrs.get("Value") or "").strip()
                 or device_name
+                or (dev_info.get("title") if dev_info else "")
             )
 
-        footprint = str(
-            comp_data.get("footprint")
-            or merged_attrs.get("Footprint")
-            or merged_attrs.get("Supplier Footprint")
-            or ""
-        ).strip()
+        raw_fp_candidates = (
+            comp_data.get("footprint"),
+            merged_attrs.get("Footprint"),
+            merged_attrs.get("Supplier Footprint"),
+            merged_attrs.get("FootprintName"),
+        )
+        footprint = ""
+        resolved_fp_from_uuid = ""
+        for cand in raw_fp_candidates:
+            c_str = str(cand or "").strip()
+            if not c_str:
+                continue
+            if _HEX16_RE.match(c_str):
+                if not resolved_fp_from_uuid and c_str in doc.embedded_footprints:
+                    resolved_fp_from_uuid = str(doc.embedded_footprints[c_str].get("title") or "").strip()
+                continue
+            footprint = c_str
+            break
+        if not footprint:
+            footprint = resolved_fp_from_uuid or str(
+                comp_data.get("footprint") or merged_attrs.get("Footprint") or merged_attrs.get("Supplier Footprint") or ""
+            ).strip()
         lcsc_id = str(
             comp_data.get("lcscId")
             or merged_attrs.get("Supplier Part")
@@ -583,6 +694,7 @@ def parse_log_document(path: str | Path) -> ParsedLogDocument:
                 is_mirror=is_mirror,
                 symbol_uuid=sym_uuid,
                 part_id=part_id,
+                y_axis_direction=comp_y_dir,
                 attributes=merged_attrs,
                 raw=comp_data,
             )

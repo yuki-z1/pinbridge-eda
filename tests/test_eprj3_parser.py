@@ -220,6 +220,47 @@ class TestEprj3Parser(unittest.TestCase):
             lonely_res = parse_eprj3_project(lonely_idx)
             self.assertTrue(lonely_res["project_health"]["is_orphan_index"])
 
+    def test_embedded_device_and_footprint_backfill_when_component_attrs_are_null(self) -> None:
+        """验证 V4.1.117+ 前置 DEVICE/FOOTPRINT 子文档元数据可无损回填至器件。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "v4_device_meta_board"
+            (root / "sch" / "MainSch").mkdir(parents=True, exist_ok=True)
+            (root / "DemoV4.eprj3").write_text(json.dumps({"name": "DemoV4", "format": "folder"}), encoding="utf-8")
+            fp_uuid = "102823d33ac2af66"
+            dev_uuid = "afcfbf03331f7373"
+            sym_uuid = "12f54c0ee5dfa338"
+            lines = [
+                f'{{"type":"DOCHEAD","ticket":1}}||{{"docType":"FOOTPRINT","uuid":"{fp_uuid}"}}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"title":"QFN-104(10x10)"}|',
+                '{"type":"PAD","ticket":3,"id":"p1"}||{"padNum":"1"}|',
+                f'{{"type":"DOCHEAD","ticket":4}}||{{"docType":"SYMBOL","uuid":"{sym_uuid}"}}|',
+                '{"type":"META","ticket":5,"id":"META"}||{"docType":2}|',
+                '{"type":"PIN","ticket":6,"id":"sp1"}||{"x":-20,"y":0}|',
+                '{"type":"ATTR","ticket":7,"id":"sa1"}||{"parentId":"sp1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":8,"id":"sa2"}||{"parentId":"sp1","key":"Pin Name","value":"GPIO1"}|',
+                f'{{"type":"DOCHEAD","ticket":9}}||{{"docType":"DEVICE","uuid":"{dev_uuid}"}}|',
+                f'{{"type":"META","ticket":10,"id":"META"}}||{{"title":"ESP32-P4NRW32X","attributes":{{"Symbol":"{sym_uuid}","Footprint":"{fp_uuid}","Name":"={{Manufacturer Part}}","Manufacturer Part":"ESP32-P4NRW32X","Supplier Part":"C54540373","Supplier Footprint":"QFN-104(10x10)","JLCPCB Part Class":"Extended Part"}}}}|',
+                '{"type":"DOCHEAD","ticket":20}||{"docType":"SCH_PAGE","uuid":"page_1"}|',
+                '{"type":"META","ticket":21,"id":"META"}||{"title":"MCU"}|',
+                '{"type":"COMPONENT","ticket":22,"id":"e37"}||{"x":100,"y":-100,"rotation":270,"isMirror":false}|',
+                '{"type":"ATTR","ticket":23,"id":"a1"}||{"parentId":"e37","key":"Designator","value":"U1"}|',
+                f'{{"type":"ATTR","ticket":24,"id":"a2"}}||{{"parentId":"e37","key":"Device","value":"{dev_uuid}"}}|',
+                f'{{"type":"ATTR","ticket":25,"id":"a3"}}||{{"parentId":"e37","key":"Symbol","value":"{sym_uuid}"}}|',
+                '{"type":"ATTR","ticket":26,"id":"a4"}||{"parentId":"e37","key":"Footprint","value":null}|',
+            ]
+            (root / "sch" / "MainSch" / "MCU.esch2").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            parsed = parse_eprj3_project(root)
+            comps = parsed["schematics"][0]["components"]
+            self.assertEqual(len(comps), 1)
+            u1 = comps[0]
+            self.assertEqual(u1["designator"], "U1")
+            self.assertEqual(u1["name"], "ESP32-P4NRW32X")
+            self.assertEqual(u1["footprint"], "QFN-104(10x10)")
+            self.assertEqual(u1["lcsc_id"], "C54540373")
+            self.assertEqual(u1["part_class"], "Extended Part")
+            self.assertEqual(u1["y_axis_direction"], "down")
+
 
 if __name__ == "__main__":
     unittest.main()

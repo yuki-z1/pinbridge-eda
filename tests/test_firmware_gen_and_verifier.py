@@ -691,6 +691,29 @@ class TestFirmwareGenAndVerifier(unittest.TestCase):
             self.assertFalse(fail_syn["ok"])
             self.assertEqual(fail_syn["verification_level"], "failed")
 
+    def test_verify_generated_header_preserves_duplicate_pin_numbers_without_overwrite(self) -> None:
+        """验证主控出现重号引脚记录时，truth_pins_multi 保留全部候选而不静默覆盖。"""
+        mcu_pinmap = {
+            "designator": "U1",
+            "pins": [
+                {"pin_num": "1", "pin_name": "GPIO1", "net": "SIG_A", "role": "GPIO"},
+                {"pin_num": "1", "pin_name": "ALT1", "net": "SIG_B", "role": "GPIO"},
+            ],
+        }
+        hdr = "\n".join(
+            [
+                "#ifndef T_DUP_H",
+                "#define T_DUP_H",
+                "#define PIN_SIG_A_NUM 1 /* @pinbridge pin=1 net=SIG_A */",
+                "#define PIN_SIG_B_NUM 1 /* @pinbridge pin=1 net=SIG_B */",
+                "#endif",
+            ]
+        )
+        res = verify_generated_header(hdr, mcu_pinmap)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["checked_pins"], 2)
+        self.assertEqual(res["signal_coverage"], 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()
