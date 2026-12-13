@@ -566,6 +566,16 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertEqual(c2, 2)
             self.assertFalse(json.loads(o2)["ok"])
 
+            # 旧版 .epro 文件返回 exit code 2 与明确指引
+            legacy_epro = root / "legacy_v2.epro"
+            legacy_epro.write_bytes(b"PK\x03\x04legacy")
+            c_leg, o_leg, _ = _run_cli(["analyze", str(legacy_epro), "--json"])
+            self.assertEqual(c_leg, 2)
+            leg_json = json.loads(o_leg)
+            self.assertFalse(leg_json["ok"])
+            self.assertEqual(leg_json["code"], "LEGACY_EPRO_UNSUPPORTED")
+            self.assertIn(".epro2", leg_json["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

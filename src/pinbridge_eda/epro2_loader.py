@@ -43,6 +43,11 @@ def is_epro2_path(path: str | Path) -> bool:
     return Path(path).suffix.lower() in {".epro2", ".epru"}
 
 
+def is_legacy_epro_path(path: str | Path) -> bool:
+    """判断路径后缀是否为旧版 V2 单文件 .epro（不区分大小写）。"""
+    return Path(path).suffix.lower() == ".epro"
+
+
 def _validate_zip_entry_name(name: str) -> None:
     """校验 ZIP 条目名称是否存在路径穿越（Zip Slip）、绝对路径或空字节风险。"""
     raw = str(name or "")

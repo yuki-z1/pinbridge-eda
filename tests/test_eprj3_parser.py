@@ -492,6 +492,36 @@ class TestEprj3Parser(unittest.TestCase):
                     parse_eprj3_project(big_zip)
                 self.assertEqual(ctx_big.exception.code, "EPRO2_TOO_LARGE")
 
+    def test_legacy_epro_rejected_and_uuid32_footprint_resolved(self) -> None:
+        """验证旧版 .epro 文件显式返回 LEGACY_EPRO_UNSUPPORTED，且 32 位 hex UUID 封装名可从 FOOTPRINT 回填。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            legacy_file = work / "legacy_v2.epro"
+            legacy_file.write_bytes(b"PK\x03\x04dummy")
+            with self.assertRaises(Epro2FormatError) as ctx_leg:
+                parse_eprj3_project(legacy_file)
+            self.assertEqual(ctx_leg.exception.code, "LEGACY_EPRO_UNSUPPORTED")
+            self.assertIn(".epro2", str(ctx_leg.exception))
+
+            proj = work / "uuid32_proj"
+            (proj / "sch" / "Main").mkdir(parents=True, exist_ok=True)
+            (proj / "Uuid32.eprj3").write_text(json.dumps({"name": "Uuid32"}), encoding="utf-8")
+            fp32 = "9585d853cf5e41308dac5cdc93dc3094"
+            sch_lines = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"FOOTPRINT","uuid":"' + fp32 + '"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"title":"QFN-48_L7.0-W7.0-P0.5"}|',
+                '{"type":"DOCHEAD","ticket":10}||{"docType":"SCH_PAGE"}|',
+                '{"type":"META","ticket":11,"id":"META"}||{"title":"P1"}|',
+                '{"type":"COMPONENT","ticket":12,"id":"c1"}||{"x":100,"y":100}|',
+                '{"type":"ATTR","ticket":13,"id":"a1"}||{"parentId":"c1","key":"Designator","value":"U1"}|',
+                '{"type":"ATTR","ticket":14,"id":"a2"}||{"parentId":"c1","key":"Name","value":"R7FA6E2BB3CNE#BA0"}|',
+                '{"type":"ATTR","ticket":15,"id":"a3"}||{"parentId":"c1","key":"Footprint","value":"' + fp32 + '"}|',
+            ]
+            (proj / "sch" / "Main" / "P1.esch2").write_text("\n".join(sch_lines) + "\n", encoding="utf-8")
+            parsed = parse_eprj3_project(proj)
+            comp = parsed["schematics"][0]["components"][0]
+            self.assertEqual(comp["footprint"], "QFN-48_L7.0-W7.0-P0.5")
+
 
 if __name__ == "__main__":
     unittest.main()

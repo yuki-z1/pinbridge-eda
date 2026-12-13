@@ -21,18 +21,75 @@ _MCU_KEYWORDS = (
     "ESP32",
     "RP2040",
     "RP2350",
+    "R7FA",
+    "F280",
+    "F283",
+    "TMS320",
     "STC",
     "ATMEGA",
     "NRF52",
     "GD32",
     "AT32",
     "HK32",
+    "APM32",
+    "MM32",
+    "CW32",
+    "PY32",
+    "N32G",
+    "SAMD",
+    "ATSAM",
+    "S32K",
+    "MIMX",
     "LPC",
     "MSP430",
     "PIC1",
     "PIC2",
     "PIC3",
 )
+_NON_MCU_IC_KEYWORDS = (
+    "A3967",
+    "DRV88",
+    "TMC22",
+    "TB6612",
+    "L298",
+    "ULN2003",
+    "AMS1117",
+    "LM2596",
+    "MP1584",
+    "MP23",
+    "TPS54",
+    "TPS63",
+    "TPS61",
+    "BQ24",
+    "IP53",
+    "AXP",
+    "ME6211",
+    "LM358",
+    "NE555",
+    "TL07",
+    "OPA",
+    "INA2",
+    "CH340",
+    "CP210",
+    "FT232",
+    "W25Q",
+    "AT24C",
+    "ES83",
+    "MAX98357",
+    "74HC",
+    "CD40",
+    "TYPE-C",
+    "HEADER",
+    "CONN",
+    "BTB-",
+    "FPC-",
+    "PZ2.54",
+)
+_MCU_PIN_PORT_RE = re.compile(
+    r"^(?:P[A-K]\d{1,2}|GPIO\d{1,3}|IO\d{1,2}|GP[A-Z]\d+|P\d\.\d|P\d{3})$",
+    re.IGNORECASE,
+)
+_MCU_DEBUG_PIN_TOKENS = ("SWDIO", "SWCLK", "SWO", "JTAG", "JTMS", "JTCK", "JTDI", "JTDO", "NRST", "MCLR")
 # 常见成对总线/差分/方向信号对，避免在拼写相似度检查中被误报为假连接
 _PAIRED_TOKEN_SWAPS = {
     frozenset({"TX", "RX"}),
@@ -54,7 +111,13 @@ _PAIRED_TOKEN_SWAPS = {
     frozenset({"A", "B"}),
     frozenset({"H", "L"}),
     frozenset({"X", "Y"}),
+    frozenset({"HSYNC", "VSYNC"}),
 }
+_PAIRED_TOKEN_GROUPS = (
+    frozenset({"HSYNC", "VSYNC"}),
+    frozenset({"MCLK", "PCLK", "SCLK", "CCLK", "BCLK", "LRCLK", "LRCK", "WCLK"}),
+    frozenset({"PWROK", "PWRON", "PWREN"}),
+)
 
 
 class _UnionFind:
@@ -183,7 +246,8 @@ def _is_paired_or_indexed_variant(a: str, b: str) -> bool:
         tok_diffs = [i for i in range(len(toks_a)) if toks_a[i] != toks_b[i]]
         if len(tok_diffs) == 1:
             idx_t = tok_diffs[0]
-            if frozenset({toks_a[idx_t], toks_b[idx_t]}) in _PAIRED_TOKEN_SWAPS:
+            pair_tok = frozenset({toks_a[idx_t], toks_b[idx_t]})
+            if pair_tok in _PAIRED_TOKEN_SWAPS or any(pair_tok.issubset(grp) for grp in _PAIRED_TOKEN_GROUPS):
                 return True
     if len(ua) == len(ub):
         diffs = [i for i in range(len(ua)) if ua[i] != ub[i]]
@@ -746,20 +810,63 @@ def _classify_signal_role(
     return "GPIO"
 
 
+def _has_mcu_pin_evidence(comp: dict[str, Any]) -> bool:
+    """检查器件引脚是否包含典型 MCU GPIO 端口或片上调试/复位脚特征。"""
+    pins = comp.get("pins") or []
+    port_hits = 0
+    for p in pins:
+        pname = str(p.get("pin_name") or "").strip().upper()
+        if not pname:
+            continue
+        segs = [s.strip() for s in re.split(r"[/\\,\s]+", pname) if s.strip()]
+        if any(_MCU_PIN_PORT_RE.match(seg) for seg in segs):
+            port_hits += 1
+        if any(tok in segs for tok in _MCU_DEBUG_PIN_TOKENS):
+            return True
+        if port_hits >= 2:
+            return True
+    return False
+
+
+def _is_explicit_non_mcu_ic(comp: dict[str, Any]) -> bool:
+    """判断器件名称或描述是否明显属于电机驱动、电源转换、运放、桥接或接插件等非 MCU 器件。"""
+    attrs = comp.get("attributes") or {}
+    text = " ".join(
+        str(x or "")
+        for x in (
+            comp.get("name"),
+            attrs.get("LCSC Part Name"),
+            attrs.get("Description"),
+            attrs.get("Manufacturer Part"),
+        )
+    ).upper()
+    return any(kw in text for kw in _NON_MCU_IC_KEYWORDS)
+
+
 def _score_mcu_component(comp: dict[str, Any]) -> int:
     """为主控候选器件计算启发式得分。"""
     pins = comp.get("pins") or []
     attrs = comp.get("attributes") or {}
     name_upper = str(comp.get("name") or "").upper()
     desc_upper = str(attrs.get("LCSC Part Name") or attrs.get("Description") or "").upper()
+    des_upper = str(comp.get("designator") or "").strip().upper()
+
+    has_cpu_attrs = any(k in attrs for k in ("CPU Core", "Program Storage Size", "Program Memory Type"))
+    has_mcu_kw = any(kw in name_upper or kw in desc_upper for kw in _MCU_KEYWORDS)
+    has_pin_evidence = _has_mcu_pin_evidence(comp)
+    is_non_mcu = _is_explicit_non_mcu_ic(comp) and not has_cpu_attrs and not has_mcu_kw
 
     score = min(len(pins), 64)
-    if any(k in attrs for k in ("CPU Core", "Program Storage Size", "Program Memory Type")):
+    if has_cpu_attrs:
         score += 60
-    if any(kw in name_upper or kw in desc_upper for kw in _MCU_KEYWORDS):
+    if has_mcu_kw:
         score += 45
-    if str(comp.get("designator") or "").startswith("U"):
+    if has_pin_evidence:
+        score += 25
+    if des_upper.startswith(("U", "IC")):
         score += 10
+    if is_non_mcu:
+        score -= 50
     return score
 
 
@@ -1297,6 +1404,19 @@ def extract_mcu_pinmap(
         for grp in candidate_groups:
             pins = grp.get("pins") or []
             if len(pins) < 8:
+                continue
+            des_upper = str(grp.get("designator") or "").strip().upper()
+            attrs = grp.get("attributes") or {}
+            name_upper = str(grp.get("name") or "").upper()
+            desc_upper = str(attrs.get("LCSC Part Name") or attrs.get("Description") or "").upper()
+            has_cpu_attrs = any(k in attrs for k in ("CPU Core", "Program Storage Size", "Program Memory Type"))
+            has_mcu_kw = any(kw in name_upper or kw in desc_upper for kw in _MCU_KEYWORDS)
+            is_ic_des = not des_upper or des_upper.startswith(("U", "IC"))
+            if not (
+                has_cpu_attrs
+                or has_mcu_kw
+                or (is_ic_des and not _is_explicit_non_mcu_ic(grp) and _has_mcu_pin_evidence(grp))
+            ):
                 continue
             score = _score_mcu_component(grp)
             if score > best_score:

@@ -1275,6 +1275,70 @@ class TestTopologyEngine(unittest.TestCase):
             with self.assertRaises(ValueError):
                 analyze_project(root, board="NonExistBoard")
 
+    def test_non_mcu_driver_rejected_and_av_clock_power_pairs_exempted(self) -> None:
+        """验证 24 脚电机驱动芯片不误判为主控，且音视频/电源时序信号对不误报拼写错误而真错仍检出。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "driver_and_pairs"
+            (root / "sch" / "Main").mkdir(parents=True, exist_ok=True)
+            (root / "DriverDemo.eprj3").write_text(json.dumps({"name": "DriverDemo"}), encoding="utf-8")
+
+            sym_drv = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_drv"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"docType":2}|',
+            ]
+            drv_pins = ["REF", "RC2", "SLEEP#", "OUT2B", "LOAD1", "GND", "SENSE2", "OUT2A", "STEP", "DIR", "MS1", "VDD"] * 2
+            for idx, pname in enumerate(drv_pins, start=1):
+                sym_drv.extend([
+                    f'{{"type":"PIN","ticket":{10 + idx * 3},"id":"dp{idx}"}}||{{"x":-20,"y":{idx * 10}}}|',
+                    f'{{"type":"ATTR","ticket":{11 + idx * 3},"id":"da{idx}n"}}||{{"parentId":"dp{idx}","key":"Pin Number","value":"{idx}"}}|',
+                    f'{{"type":"ATTR","ticket":{12 + idx * 3},"id":"da{idx}m"}}||{{"parentId":"dp{idx}","key":"Pin Name","value":"{pname}"}}|',
+                ])
+            sym_2p = [
+                '{"type":"DOCHEAD","ticket":200}||{"docType":"SYMBOL","uuid":"sym_2p"}|',
+                '{"type":"META","ticket":201,"id":"META"}||{"docType":2}|',
+                '{"type":"PIN","ticket":202,"id":"sp1"}||{"x":-20,"y":0}|',
+                '{"type":"ATTR","ticket":203,"id":"sa1"}||{"parentId":"sp1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":204,"id":"sa2"}||{"parentId":"sp1","key":"Pin Name","value":"1"}|',
+                '{"type":"PIN","ticket":205,"id":"sp2"}||{"x":20,"y":0}|',
+                '{"type":"ATTR","ticket":206,"id":"sa3"}||{"parentId":"sp2","key":"Pin Number","value":"2"}|',
+                '{"type":"ATTR","ticket":207,"id":"sa4"}||{"parentId":"sp2","key":"Pin Name","value":"2"}|',
+            ]
+            pairs = [
+                "CAM_HSYNC", "CAM_VSYNC",
+                "CAM_MCLK", "CAM_PCLK",
+                "ES_CCLK", "ES_MCLK", "ES_SCLK",
+                "PMIC_PWROK", "PMIC_PWRON",
+                "UART_TX", "URAT_TX",
+            ]
+            wires = []
+            for idx, net_name in enumerate(pairs, start=1):
+                y = idx * 20
+                cx = 100
+                wires.extend([
+                    f'{{"type":"COMPONENT","ticket":{290 + idx * 5},"id":"cr{idx}"}}||{{"x":{cx},"y":{y}}}|',
+                    f'{{"type":"ATTR","ticket":{291 + idx * 5},"id":"cra{idx}"}}||{{"parentId":"cr{idx}","key":"Designator","value":"R{idx}"}}|',
+                    f'{{"type":"ATTR","ticket":{292 + idx * 5},"id":"crb{idx}"}}||{{"parentId":"cr{idx}","key":"Symbol","value":"sym_2p"}}|',
+                    f'{{"type":"WIRE","ticket":{300 + idx * 5},"id":"w{idx}"}}||{{"zIndex":1}}|',
+                    f'{{"type":"LINE","ticket":{301 + idx * 5},"id":"l{idx}"}}||{{"startX":120,"startY":{y},"endX":160,"endY":{y},"lineGroup":"w{idx}"}}|',
+                    f'{{"type":"ATTR","ticket":{302 + idx * 5},"id":"wa{idx}"}}||{{"parentId":"w{idx}","key":"NET","value":"{net_name}"}}|',
+                ])
+            sch_lines = sym_drv + sym_2p + [
+                '{"type":"DOCHEAD","ticket":250}||{"docType":"SCH_PAGE"}|',
+                '{"type":"META","ticket":251,"id":"META"}||{"title":"P1"}|',
+                '{"type":"COMPONENT","ticket":252,"id":"c_u1"}||{"x":0,"y":0}|',
+                '{"type":"ATTR","ticket":253,"id":"cu1a"}||{"parentId":"c_u1","key":"Designator","value":"U1"}|',
+                '{"type":"ATTR","ticket":254,"id":"cu1b"}||{"parentId":"c_u1","key":"Manufacturer Part","value":"A3967SLBTR-T"}|',
+                '{"type":"ATTR","ticket":255,"id":"cu1c"}||{"parentId":"c_u1","key":"Symbol","value":"sym_drv"}|',
+            ] + wires
+            (root / "sch" / "Main" / "P1.esch2").write_text("\n".join(sch_lines) + "\n", encoding="utf-8")
+
+            res = analyze_project(root, include_layout_preview=False)
+            self.assertIsNone(res["mcu"])
+            self.assertGreaterEqual(res["net_count"], len(pairs))
+            typos = [i for i in res["diagnostics"]["issues"] if i["code"] == "NET_TYPO_SUSPECT"]
+            self.assertEqual(len(typos), 1)
+            self.assertEqual(set(typos[0]["targets"]), {"UART_TX", "URAT_TX"})
+
 
 if __name__ == "__main__":
     unittest.main()

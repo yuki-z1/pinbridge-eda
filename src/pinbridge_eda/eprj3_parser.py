@@ -16,10 +16,10 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from pinbridge_eda.epro2_loader import is_epro2_path, open_epro2_as_eprj3_dir
+from pinbridge_eda.epro2_loader import Epro2FormatError, is_epro2_path, is_legacy_epro_path, open_epro2_as_eprj3_dir
 
 _TEMPLATE_RE = re.compile(r"^=\{(.+?)\}$")
-_HEX16_RE = re.compile(r"^[0-9a-f]{16}$", re.IGNORECASE)
+_HEX16_RE = re.compile(r"^(?:[0-9a-f]{16}|[0-9a-f]{32})$", re.IGNORECASE)
 _SKIP_SCAN_DIRS = frozenset(
     {
         ".git",
@@ -1193,6 +1193,12 @@ def _parse_eprj3_directory(
 def parse_eprj3_project(project_path: str | Path, board: str | None = None) -> dict[str, Any]:
     """扫描并解析 .eprj3 文件夹工程或原生 .epro2 / .epru 归档，返回结构化工程摘要、文件清单与告警。"""
     target = Path(project_path)
+    if is_legacy_epro_path(target):
+        raise Epro2FormatError(
+            "检测到旧版嘉立创专业版 V2 .epro 文件，当前仅支持 V3/V4 .eprj3 文件夹与 .epro2 工程包，"
+            "请在嘉立创 EDA 专业版中另存为 .epro2 或 .eprj3 后重试。",
+            code="LEGACY_EPRO_UNSUPPORTED",
+        )
     if is_epro2_path(target):
         if not target.exists() or not target.is_file():
             raise FileNotFoundError(f"工程文件不存在: {target}")
