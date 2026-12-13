@@ -522,6 +522,125 @@ class TestEprj3Parser(unittest.TestCase):
             comp = parsed["schematics"][0]["components"][0]
             self.assertEqual(comp["footprint"], "QFN-48_L7.0-W7.0-P0.5")
 
+    def test_power_port_symbol_fallback_without_global_net_name(self) -> None:
+        """验证缺少 Global Net Name 的 docType:18/19 电源网络符回退入 net_flag_nodes 且不报缺封装。"""
+        from pinbridge_eda.topology_engine import analyze_project
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "legacy_power_flag"
+            (proj / "sch" / "Main").mkdir(parents=True, exist_ok=True)
+            (proj / "LegacyPower.eprj3").write_text(json.dumps({"name": "LegacyPower"}), encoding="utf-8")
+
+            sch_lines = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_gnd18"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"docType":18}|',
+                '{"type":"DOCHEAD","ticket":3}||{"docType":"SYMBOL","uuid":"sym_port19"}|',
+                '{"type":"META","ticket":4,"id":"META"}||{"docType":19}|',
+                '{"type":"DOCHEAD","ticket":5}||{"docType":"DEVICE","uuid":"dev_port19"}|',
+                '{"type":"META","ticket":6,"id":"META"}||{"title":"Ground-GND","attributes":{}}|',
+                '{"type":"DOCHEAD","ticket":10}||{"docType":"SCH_PAGE"}|',
+                '{"type":"META","ticket":11,"id":"META"}||{"title":"P1"}|',
+                # 场景 1: docType=18 无 Global Net Name，仅 Name="GND"
+                '{"type":"COMPONENT","ticket":12,"id":"pf1"}||{"x":100,"y":200}|',
+                '{"type":"ATTR","ticket":13,"id":"a1"}||{"parentId":"pf1","key":"Symbol","value":"sym_gnd18"}|',
+                '{"type":"ATTR","ticket":14,"id":"a2"}||{"parentId":"pf1","key":"Name","value":"GND"}|',
+                # 场景 2: docType=19 无 Name，回退到 DEVICE.title="Ground-GND"
+                '{"type":"COMPONENT","ticket":15,"id":"pf2"}||{"x":200,"y":200}|',
+                '{"type":"ATTR","ticket":16,"id":"a3"}||{"parentId":"pf2","key":"Symbol","value":"sym_port19"}|',
+                '{"type":"ATTR","ticket":17,"id":"a4"}||{"parentId":"pf2","key":"Device","value":"dev_port19"}|',
+            ]
+            (proj / "sch" / "Main" / "P1.esch2").write_text("\n".join(sch_lines) + "\n", encoding="utf-8")
+
+            parsed = parse_eprj3_project(proj)
+            sch = parsed["schematics"][0]
+            self.assertEqual(sch["components"], [])
+            flags = {(f["id"], f["net"]) for f in sch["net_flag_nodes"]}
+            self.assertEqual(flags, {("pf1", "GND"), ("pf2", "Ground-GND")})
+
+            res = analyze_project(proj, include_layout_preview=False)
+            self.assertEqual(res["component_count"], 0)
+            codes = {i["code"] for i in res["diagnostics"]["issues"]}
+            self.assertNotIn("MISSING_FOOTPRINT", codes)
+
+    def test_rf_band_value_falls_back_to_manufacturer_part_without_affecting_crystals(self) -> None:
+        """验证无线频段 Value 展开后回退真实芯片型号，且普通晶振 MHz 参数不受影响。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "rf_band_fallback"
+            (proj / "sch" / "Main").mkdir(parents=True, exist_ok=True)
+            (proj / "RfFallback.eprj3").write_text(json.dumps({"name": "RfFallback"}), encoding="utf-8")
+
+            sch_lines = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SCH_PAGE"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"title":"P1"}|',
+                # U1: Name="={Value}" -> "2.4GHz"，应回退至 Manufacturer Part
+                '{"type":"COMPONENT","ticket":10,"id":"c1"}||{"x":0,"y":0}|',
+                '{"type":"ATTR","ticket":11,"id":"c1a1"}||{"parentId":"c1","key":"Designator","value":"U1"}|',
+                '{"type":"ATTR","ticket":12,"id":"c1a2"}||{"parentId":"c1","key":"Name","value":"={Value}"}|',
+                '{"type":"ATTR","ticket":13,"id":"c1a3"}||{"parentId":"c1","key":"Value","value":"2.4GHz"}|',
+                '{"type":"ATTR","ticket":14,"id":"c1a4"}||{"parentId":"c1","key":"Manufacturer Part","value":"ESP32-S3-MOD-DEMO"}|',
+                # U2: Value="5GHz" 无 Manufacturer Part 时回退至 DeviceName
+                '{"type":"COMPONENT","ticket":20,"id":"c2"}||{"x":100,"y":0}|',
+                '{"type":"ATTR","ticket":21,"id":"c2a1"}||{"parentId":"c2","key":"Designator","value":"U2"}|',
+                '{"type":"ATTR","ticket":22,"id":"c2a2"}||{"parentId":"c2","key":"Name","value":"={Value}"}|',
+                '{"type":"ATTR","ticket":23,"id":"c2a3"}||{"parentId":"c2","key":"Value","value":"5GHz"}|',
+                '{"type":"ATTR","ticket":24,"id":"c2a4"}||{"parentId":"c2","key":"DeviceName","value":"{\\"name\\":\\"RF-DEMO-5G\\"}"}|',
+                # U3: Value="2.4G" 无更佳型号候选时保留原值
+                '{"type":"COMPONENT","ticket":30,"id":"c3"}||{"x":200,"y":0}|',
+                '{"type":"ATTR","ticket":31,"id":"c3a1"}||{"parentId":"c3","key":"Designator","value":"U3"}|',
+                '{"type":"ATTR","ticket":32,"id":"c3a2"}||{"parentId":"c3","key":"Name","value":"={Value}"}|',
+                '{"type":"ATTR","ticket":33,"id":"c3a3"}||{"parentId":"c3","key":"Value","value":"2.4G"}|',
+                # Y1: 晶振 Value="8MHz"，不应被当作频段替换
+                '{"type":"COMPONENT","ticket":40,"id":"c4"}||{"x":300,"y":0}|',
+                '{"type":"ATTR","ticket":41,"id":"c4a1"}||{"parentId":"c4","key":"Designator","value":"Y1"}|',
+                '{"type":"ATTR","ticket":42,"id":"c4a2"}||{"parentId":"c4","key":"Name","value":"={Value}"}|',
+                '{"type":"ATTR","ticket":43,"id":"c4a3"}||{"parentId":"c4","key":"Value","value":"8MHz"}|',
+                '{"type":"ATTR","ticket":44,"id":"c4a4"}||{"parentId":"c4","key":"Manufacturer Part","value":"X32258MSB4SI"}|',
+            ]
+            (proj / "sch" / "Main" / "P1.esch2").write_text("\n".join(sch_lines) + "\n", encoding="utf-8")
+
+            parsed = parse_eprj3_project(proj)
+            by_des = {c["designator"]: c["name"] for c in parsed["schematics"][0]["components"]}
+            self.assertEqual(by_des["U1"], "ESP32-S3-MOD-DEMO")
+            self.assertEqual(by_des["U2"], "RF-DEMO-5G")
+            self.assertEqual(by_des["U3"], "2.4G")
+            self.assertEqual(by_des["Y1"], "8MHz")
+
+    def test_json_footprint_name_parsed_and_numeric_footprint_preserved(self) -> None:
+        """验证 JSON 格式 FootprintName 可提取可读封装名，且纯数字封装 1206/2512 不被清空。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "json_footprint_demo"
+            (proj / "sch" / "Main").mkdir(parents=True, exist_ok=True)
+            (proj / "JsonFp.eprj3").write_text(json.dumps({"name": "JsonFp"}), encoding="utf-8")
+
+            fp_uuid_inline = "1122334455667788"
+            fp_uuid_empty = "8877665544332211"
+            sch_lines = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"FOOTPRINT","uuid":"' + fp_uuid_empty + '"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"title":"SOT-23-5"}|',
+                '{"type":"DOCHEAD","ticket":10}||{"docType":"SCH_PAGE"}|',
+                '{"type":"META","ticket":11,"id":"META"}||{"title":"P1"}|',
+                # USB1: Footprint 为 UUID，FootprintName 为带 name 的 JSON
+                '{"type":"COMPONENT","ticket":20,"id":"c1"}||{"x":0,"y":0}|',
+                '{"type":"ATTR","ticket":21,"id":"a1"}||{"parentId":"c1","key":"Designator","value":"USB1"}|',
+                '{"type":"ATTR","ticket":22,"id":"a2"}||{"parentId":"c1","key":"Footprint","value":"' + fp_uuid_inline + '"}|',
+                '{"type":"ATTR","ticket":23,"id":"a3"}||{"parentId":"c1","key":"FootprintName","value":"{\\"name\\":\\"PCB Type-C\\",\\"uuid\\":\\"' + fp_uuid_inline + '\\",\\"source\\":\\"\\"}"}|',
+                # U2: FootprintName JSON 的 name 为空，应通过 JSON 中的 uuid 回填内嵌 FOOTPRINT 标题且不透出 JSON
+                '{"type":"COMPONENT","ticket":30,"id":"c2"}||{"x":100,"y":0}|',
+                '{"type":"ATTR","ticket":31,"id":"b1"}||{"parentId":"c2","key":"Designator","value":"U2"}|',
+                '{"type":"ATTR","ticket":32,"id":"b2"}||{"parentId":"c2","key":"FootprintName","value":"{\\"name\\":\\"\\",\\"uuid\\":\\"' + fp_uuid_empty + '\\",\\"source\\":\\"\\"}"}|',
+                # R1: 纯数字封装 1206 不得被 json.loads 误清空
+                '{"type":"COMPONENT","ticket":40,"id":"c3"}||{"x":200,"y":0}|',
+                '{"type":"ATTR","ticket":41,"id":"d1"}||{"parentId":"c3","key":"Designator","value":"R1"}|',
+                '{"type":"ATTR","ticket":42,"id":"d2"}||{"parentId":"c3","key":"Supplier Footprint","value":"1206"}|',
+            ]
+            (proj / "sch" / "Main" / "P1.esch2").write_text("\n".join(sch_lines) + "\n", encoding="utf-8")
+
+            parsed = parse_eprj3_project(proj)
+            by_des = {c["designator"]: c["footprint"] for c in parsed["schematics"][0]["components"]}
+            self.assertEqual(by_des["USB1"], "PCB Type-C")
+            self.assertEqual(by_des["U2"], "SOT-23-5")
+            self.assertEqual(by_des["R1"], "1206")
+
 
 if __name__ == "__main__":
     unittest.main()

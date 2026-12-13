@@ -13,7 +13,8 @@ from typing import Any
 
 from pinbridge_eda.eprj3_parser import parse_eprj3_project
 
-_EPS = 1e-2
+_EPS = 0.1
+_SNAP_GRID_SIZE = 1.0
 _DIGITS_RE = re.compile(r"\d+")
 _MCU_KEYWORDS = (
     "STM32",
@@ -118,6 +119,8 @@ _PAIRED_TOKEN_GROUPS = (
     frozenset({"MCLK", "PCLK", "SCLK", "CCLK", "BCLK", "LRCLK", "LRCK", "WCLK"}),
     frozenset({"PWROK", "PWRON", "PWREN"}),
 )
+_COMPLEMENTARY_CH_RE = re.compile(r"^CH(\d+)(N)?$", re.IGNORECASE)
+_THREE_PHASE_SUFFIX_TOKENS = frozenset({"A", "B", "C"})
 
 
 class _UnionFind:
@@ -236,19 +239,27 @@ def _damerau_levenshtein_le1(a: str, b: str) -> bool:
 
 
 def _is_paired_or_indexed_variant(a: str, b: str) -> bool:
-    """过滤如 SCL1/SCL2、ROW0/ROW1、FLASH_CK/FLASH_CS、LED_A/LED_K 等合法成对或编号差异。"""
+    """过滤如 SCL1/SCL2、ROW0/ROW1、FLASH_CK/FLASH_CS、LED_A/LED_K、TIM1_CH1/CH1N、BEMF_A/B/C 等合法成对或编号差异。"""
     if _DIGITS_RE.sub("#", a) == _DIGITS_RE.sub("#", b):
         return True
     ua, ub = a.upper(), b.upper()
     toks_a = [t for t in re.split(r"[^A-Z0-9]+", ua) if t]
     toks_b = [t for t in re.split(r"[^A-Z0-9]+", ub) if t]
-    if len(toks_a) == len(toks_b) and len(toks_a) >= 2:
+    if len(toks_a) == len(toks_b) and len(toks_a) >= 1:
         tok_diffs = [i for i in range(len(toks_a)) if toks_a[i] != toks_b[i]]
         if len(tok_diffs) == 1:
             idx_t = tok_diffs[0]
-            pair_tok = frozenset({toks_a[idx_t], toks_b[idx_t]})
-            if pair_tok in _PAIRED_TOKEN_SWAPS or any(pair_tok.issubset(grp) for grp in _PAIRED_TOKEN_GROUPS):
+            ta, tb = toks_a[idx_t], toks_b[idx_t]
+            ma = _COMPLEMENTARY_CH_RE.match(ta)
+            mb = _COMPLEMENTARY_CH_RE.match(tb)
+            if ma and mb and ma.group(1) == mb.group(1):
                 return True
+            if len(toks_a) >= 2:
+                if idx_t == len(toks_a) - 1 and {ta, tb}.issubset(_THREE_PHASE_SUFFIX_TOKENS):
+                    return True
+                pair_tok = frozenset({ta, tb})
+                if pair_tok in _PAIRED_TOKEN_SWAPS or any(pair_tok.issubset(grp) for grp in _PAIRED_TOKEN_GROUPS):
+                    return True
     if len(ua) == len(ub):
         diffs = [i for i in range(len(ua)) if ua[i] != ub[i]]
         if len(diffs) == 1:
@@ -301,16 +312,43 @@ def extract_sheet_netlist(sheet: dict[str, Any]) -> dict[str, Any]:
     root_names: dict[str, str] = {}
     net_to_nodes: dict[str, list[str]] = defaultdict(list)
 
-    # 1. 合并线段端点，记录导线网络名
+    def _grid_cell(px: float, py: float) -> tuple[int, int]:
+        return (math.floor(px / _SNAP_GRID_SIZE), math.floor(py / _SNAP_GRID_SIZE))
+
+    def _build_pt_grid(pts: dict[str, tuple[float, float]]) -> dict[tuple[int, int], list[tuple[str, float, float]]]:
+        grid: dict[tuple[int, int], list[tuple[str, float, float]]] = defaultdict(list)
+        for pkey, (px, py) in pts.items():
+            grid[_grid_cell(px, py)].append((pkey, px, py))
+        return grid
+
+    def _union_near_pts(pts: dict[str, tuple[float, float]]) -> None:
+        if len(pts) < 2:
+            return
+        grid = _build_pt_grid(pts)
+        for pkey, (px, py) in pts.items():
+            cx, cy = _grid_cell(px, py)
+            for dx_c in (-1, 0, 1):
+                for dy_c in (-1, 0, 1):
+                    for okey, ox, oy in grid.get((cx + dx_c, cy + dy_c), ()):
+                        if pkey < okey and math.hypot(px - ox, py - oy) < _EPS:
+                            uf.union(pkey, okey)
+
+    # 1. 合并线段端点，记录导线网络名，并做端点间浮点微差吸附
+    unique_wire_pts: dict[str, tuple[float, float]] = {}
     for idx, seg in enumerate(wire_segments):
-        k1 = _pt_key(float(seg["start_x"]), float(seg["start_y"]))
-        k2 = _pt_key(float(seg["end_x"]), float(seg["end_y"]))
+        sx, sy = float(seg["start_x"]), float(seg["start_y"])
+        ex, ey = float(seg["end_x"]), float(seg["end_y"])
+        k1 = _pt_key(sx, sy)
+        k2 = _pt_key(ex, ey)
         uf.union(k1, k2)
         point_to_seg_node.setdefault(k1, k1)
         point_to_seg_node.setdefault(k2, k2)
+        unique_wire_pts.setdefault(k1, (sx, sy))
+        unique_wire_pts.setdefault(k2, (ex, ey))
         net_name = str(seg.get("net") or "").strip()
         if net_name:
             net_to_nodes[net_name].append(k1)
+    _union_near_pts(unique_wire_pts)
 
     # 2. 合并落在导线上的 _NETLABEL_，未命中导线时尝试吸附到 BUSENTRY 或 BUS
     bus_entry_label_nets: dict[int, str] = {}
@@ -342,12 +380,26 @@ def extract_sheet_netlist(sheet: dict[str, Any]) -> dict[str, Any]:
                 bus_seg_label_nets[bs_idx].append(val)
                 break
 
-    # 3. 合并电源/全局端口坐标注入点
+    # 3. 合并电源/全局端口坐标注入点，并吸附微偏移导线
+    unique_flag_pts: dict[str, tuple[float, float]] = {}
     for flag in net_flag_nodes:
         net_name = str(flag.get("net") or "").strip()
-        fk = _pt_key(float(flag["x"]), float(flag["y"]))
-        if net_name:
-            net_to_nodes[net_name].append(fk)
+        if not net_name:
+            continue
+        fx, fy = float(flag["x"]), float(flag["y"])
+        fk = _pt_key(fx, fy)
+        net_to_nodes[net_name].append(fk)
+        unique_flag_pts.setdefault(fk, (fx, fy))
+        for seg in wire_segments:
+            sx, sy = float(seg["start_x"]), float(seg["start_y"])
+            ex, ey = float(seg["end_x"]), float(seg["end_y"])
+            if (
+                min(sx, ex) - _EPS <= fx <= max(sx, ex) + _EPS
+                and min(sy, ey) - _EPS <= fy <= max(sy, ey) + _EPS
+                and _point_to_segment_dist(fx, fy, sx, sy, ex, ey) < _EPS
+            ):
+                uf.union(fk, _pt_key(sx, sy))
+    flag_grid = _build_pt_grid(unique_flag_pts)
 
     # 4. 同名网络节点全部并查集合并
     for net_name, nodes in net_to_nodes.items():
@@ -409,21 +461,37 @@ def extract_sheet_netlist(sheet: dict[str, Any]) -> dict[str, Any]:
             resolved_pins.append(pin_info)
             comp_pin_buckets[pk].append(pin_info)
 
-    # 同坐标引脚直接互联
+    # 同坐标引脚及微偏移直连引脚互联
+    unique_pin_pts: dict[str, tuple[float, float]] = {}
     for pk, bucket in comp_pin_buckets.items():
         if len(bucket) > 1:
             uf.find(pk)
+        unique_pin_pts[pk] = (bucket[0]["x"], bucket[0]["y"])
+    _union_near_pts(unique_pin_pts)
 
-    # 引脚匹配导线端点或线段内部 T 型交点
+    # 引脚匹配导线端点、线段内部 T 型交点及邻近网络符
     for pin_info in resolved_pins:
         pk = pin_info["pt_key"]
+        px, py = pin_info["x"], pin_info["y"]
+        if flag_grid:
+            cx, cy = _grid_cell(px, py)
+            for dx_c in (-1, 0, 1):
+                for dy_c in (-1, 0, 1):
+                    for fk, fx, fy in flag_grid.get((cx + dx_c, cy + dy_c), ()):
+                        if math.hypot(px - fx, py - fy) < _EPS:
+                            uf.union(pk, fk)
         if pk in point_to_seg_node:
             uf.union(pk, point_to_seg_node[pk])
             continue
-        px, py = pin_info["x"], pin_info["y"]
         for seg in wire_segments:
-            if _point_to_segment_dist(px, py, seg["start_x"], seg["start_y"], seg["end_x"], seg["end_y"]) < _EPS:
-                k1 = _pt_key(float(seg["start_x"]), float(seg["start_y"]))
+            sx, sy = float(seg["start_x"]), float(seg["start_y"])
+            ex, ey = float(seg["end_x"]), float(seg["end_y"])
+            if (
+                min(sx, ex) - _EPS <= px <= max(sx, ex) + _EPS
+                and min(sy, ey) - _EPS <= py <= max(sy, ey) + _EPS
+                and _point_to_segment_dist(px, py, sx, sy, ex, ey) < _EPS
+            ):
+                k1 = _pt_key(sx, sy)
                 uf.union(pk, k1)
                 break
 

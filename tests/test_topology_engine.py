@@ -1533,6 +1533,114 @@ class TestTopologyEngine(unittest.TestCase):
             self.assertEqual(_pin_pairs("DATA1"), {("U1", "2"), ("U2", "2")})
             self.assertEqual(_pin_pairs("CLK_BUS"), {("U1", "3"), ("U2", "3")})
 
+    def test_float_epsilon_snap_for_net_flag_wire_and_pin_without_shorting_adjacent_pins(self) -> None:
+        """验证 0.05 mil 浮点微差可正确吸附 GND 符与导线/引脚，且 5 mil 间距相邻引脚不误短接。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "eps_snap_demo"
+            (root / "sch" / "Main").mkdir(parents=True, exist_ok=True)
+            (root / "pcb").mkdir(parents=True, exist_ok=True)
+            (root / "EpsSnap.eprj3").write_text(json.dumps({"name": "EpsSnap"}), encoding="utf-8")
+
+            sch_lines = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_conn3"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"docType":2}|',
+                '{"type":"PIN","ticket":3,"id":"p1"}||{"x":0,"y":0}|',
+                '{"type":"ATTR","ticket":4,"id":"a1"}||{"parentId":"p1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":5,"id":"a2"}||{"parentId":"p1","key":"Pin Name","value":"1"}|',
+                '{"type":"PIN","ticket":6,"id":"p2"}||{"x":0,"y":5}|',
+                '{"type":"ATTR","ticket":7,"id":"a3"}||{"parentId":"p2","key":"Pin Number","value":"2"}|',
+                '{"type":"ATTR","ticket":8,"id":"a4"}||{"parentId":"p2","key":"Pin Name","value":"2"}|',
+                '{"type":"PIN","ticket":9,"id":"p3"}||{"x":0,"y":10}|',
+                '{"type":"ATTR","ticket":10,"id":"a5"}||{"parentId":"p3","key":"Pin Number","value":"3"}|',
+                '{"type":"ATTR","ticket":11,"id":"a6"}||{"parentId":"p3","key":"Pin Name","value":"3"}|',
+                '{"type":"DOCHEAD","ticket":20}||{"docType":"SCH_PAGE"}|',
+                '{"type":"META","ticket":21,"id":"META"}||{"title":"P1"}|',
+                '{"type":"COMPONENT","ticket":22,"id":"cn1"}||{"x":100,"y":100}|',
+                '{"type":"ATTR","ticket":23,"id":"ca1"}||{"parentId":"cn1","key":"Designator","value":"CN1"}|',
+                '{"type":"ATTR","ticket":24,"id":"ca2"}||{"parentId":"cn1","key":"Symbol","value":"sym_conn3"}|',
+                '{"type":"ATTR","ticket":25,"id":"ca3"}||{"parentId":"cn1","key":"Supplier Footprint","value":"HDR-3P"}|',
+                # 1 脚 (100,100) 经两段带 0.05 mil 微差导线接到位于 (150, 100) 的 GND 电源符
+                '{"type":"WIRE","ticket":30,"id":"wg1"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":31,"id":"lg1"}||{"startX":100.0,"startY":100.0,"endX":125.0,"endY":100.04,"lineGroup":"wg1"}|',
+                '{"type":"WIRE","ticket":32,"id":"wg2"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":33,"id":"lg2"}||{"startX":125.0,"startY":100.0,"endX":149.95,"endY":100.0,"lineGroup":"wg2"}|',
+                '{"type":"COMPONENT","ticket":34,"id":"flg_gnd"}||{"x":150.0,"y":100.0}|',
+                '{"type":"ATTR","ticket":35,"id":"fga1"}||{"parentId":"flg_gnd","key":"Global Net Name","value":"GND"}|',
+                # 2 脚 (100,105) 与 3 脚 (100,110) 仅距 5 mil，以 0.05 mil 微偏移各自连到 SIG_2 与 SIG_3，不得相互短接
+                '{"type":"WIRE","ticket":40,"id":"ws2"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":41,"id":"ls2"}||{"startX":100.05,"startY":105.0,"endX":140.0,"endY":105.0,"lineGroup":"ws2"}|',
+                '{"type":"ATTR","ticket":42,"id":"was2"}||{"parentId":"ws2","key":"NET","value":"SIG_2"}|',
+                '{"type":"WIRE","ticket":43,"id":"ws3"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":44,"id":"ls3"}||{"startX":100.0,"startY":110.0,"endX":140.0,"endY":110.0,"lineGroup":"ws3"}|',
+                '{"type":"ATTR","ticket":45,"id":"was3"}||{"parentId":"ws3","key":"NET","value":"SIG_3"}|',
+            ]
+            pcb_lines = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"PCB"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"title":"PCB1"}|',
+                '{"type":"COMPONENT","ticket":3,"id":"pc1"}||{"x":10,"y":10}|',
+                '{"type":"ATTR","ticket":4,"id":"pa1"}||{"parentId":"pc1","key":"Designator","value":"CN1"}|',
+                '{"type":"PAD_NET","ticket":5,"id":["PAD_NET","pc1","1","e1"]}||{"padNet":"GND"}|',
+                '{"type":"PAD_NET","ticket":6,"id":["PAD_NET","pc1","2","e2"]}||{"padNet":"SIG_2"}|',
+                '{"type":"PAD_NET","ticket":7,"id":["PAD_NET","pc1","3","e3"]}||{"padNet":"SIG_3"}|',
+            ]
+            (root / "sch" / "Main" / "P1.esch2").write_text("\n".join(sch_lines) + "\n", encoding="utf-8")
+            (root / "pcb" / "PCB1.epcb2").write_text("\n".join(pcb_lines) + "\n", encoding="utf-8")
+
+            res = analyze_project(root, include_layout_preview=False)
+            self.assertEqual(res["unconnected_pin_count"], 0)
+            self.assertTrue(res["pcb_consistency"]["ok"], res["pcb_consistency"])
+            self.assertEqual(res["pcb_consistency"]["matched_pins"], 3)
+            topo = build_project_topology(parse_eprj3_project(root))
+            cn1_comp = next(c for c in topo["components"].values() if c["designator"] == "CN1")
+            cn1_pins = {p["pin_num"]: p["net"] for p in cn1_comp["pins"]}
+            self.assertEqual(cn1_pins, {"1": "GND", "2": "SIG_2", "3": "SIG_3"})
+
+    def test_complementary_pwm_and_three_phase_suffix_typo_exemptions_preserve_real_typos(self) -> None:
+        """验证 TIM1_CH1/CH1N 互补通道与 BEMF_A/B/C 三相后缀不误报，而 SD_CD/SD_CMD 与 UART_TX/URAT_TX 仍告警。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "pwm_three_phase_typo"
+            (root / "sch" / "Main").mkdir(parents=True, exist_ok=True)
+            (root / "PwmTypo.eprj3").write_text(json.dumps({"name": "PwmTypo"}), encoding="utf-8")
+
+            sch_lines = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_2p"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"docType":2}|',
+                '{"type":"PIN","ticket":3,"id":"sp1"}||{"x":-20,"y":0}|',
+                '{"type":"ATTR","ticket":4,"id":"sa1"}||{"parentId":"sp1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":5,"id":"sa2"}||{"parentId":"sp1","key":"Pin Name","value":"1"}|',
+                '{"type":"PIN","ticket":6,"id":"sp2"}||{"x":20,"y":0}|',
+                '{"type":"ATTR","ticket":7,"id":"sa3"}||{"parentId":"sp2","key":"Pin Number","value":"2"}|',
+                '{"type":"ATTR","ticket":8,"id":"sa4"}||{"parentId":"sp2","key":"Pin Name","value":"2"}|',
+                '{"type":"DOCHEAD","ticket":20}||{"docType":"SCH_PAGE"}|',
+                '{"type":"META","ticket":21,"id":"META"}||{"title":"P1"}|',
+            ]
+            nets_to_place = [
+                "TIM1_CH1", "TIM1_CH1N",
+                "TIM1_CH2", "TIM1_CH2N",
+                "CH3", "CH3N",
+                "BEMF_A", "BEMF_B", "BEMF_C",
+                "SD_CD", "SD_CMD",
+                "UART_TX", "URAT_TX",
+            ]
+            for idx, net_name in enumerate(nets_to_place, start=1):
+                y = idx * 20
+                sch_lines.extend([
+                    f'{{"type":"COMPONENT","ticket":{100 + idx * 5},"id":"r{idx}"}}||{{"x":100,"y":{y}}}|',
+                    f'{{"type":"ATTR","ticket":{101 + idx * 5},"id":"ra{idx}"}}||{{"parentId":"r{idx}","key":"Designator","value":"R{idx}"}}|',
+                    f'{{"type":"ATTR","ticket":{102 + idx * 5},"id":"rb{idx}"}}||{{"parentId":"r{idx}","key":"Symbol","value":"sym_2p"}}|',
+                    f'{{"type":"ATTR","ticket":{103 + idx * 5},"id":"rc{idx}"}}||{{"parentId":"r{idx}","key":"Supplier Footprint","value":"0603"}}|',
+                    f'{{"type":"WIRE","ticket":{200 + idx * 5},"id":"w{idx}"}}||{{"zIndex":1}}|',
+                    f'{{"type":"LINE","ticket":{201 + idx * 5},"id":"l{idx}"}}||{{"startX":120,"startY":{y},"endX":160,"endY":{y},"lineGroup":"w{idx}"}}|',
+                    f'{{"type":"ATTR","ticket":{202 + idx * 5},"id":"wa{idx}"}}||{{"parentId":"w{idx}","key":"NET","value":"{net_name}"}}|',
+                ])
+            (root / "sch" / "Main" / "P1.esch2").write_text("\n".join(sch_lines) + "\n", encoding="utf-8")
+
+            res = analyze_project(root, include_layout_preview=False)
+            typos = [frozenset(i["targets"]) for i in res["diagnostics"]["issues"] if i["code"] == "NET_TYPO_SUSPECT"]
+            self.assertEqual(len(typos), 2, res["diagnostics"]["issues"])
+            self.assertIn(frozenset({"SD_CD", "SD_CMD"}), typos)
+            self.assertIn(frozenset({"UART_TX", "URAT_TX"}), typos)
+
 
 if __name__ == "__main__":
     unittest.main()

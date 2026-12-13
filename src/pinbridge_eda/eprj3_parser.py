@@ -21,6 +21,10 @@ from pinbridge_eda.epro2_loader import Epro2FormatError, is_epro2_path, is_legac
 
 _TEMPLATE_RE = re.compile(r"^=\{(.+?)\}$")
 _HEX16_RE = re.compile(r"^(?:[0-9a-f]{16}|[0-9a-f]{32})$", re.IGNORECASE)
+_GENERIC_RF_BAND_RE = re.compile(
+    r"^(?:\d+(?:\.\d+)?\s*G(?:HZ)?(?:\s*/\s*\d+(?:\.\d+)?\s*G(?:HZ)?)*)$",
+    re.IGNORECASE,
+)
 _SKIP_SCAN_DIRS = frozenset(
     {
         ".git",
@@ -287,18 +291,22 @@ def _resolve_template(value: Any, attrs: dict[str, Any]) -> str:
 
 
 def _parse_device_name_json(raw_device_name: Any) -> str:
-    """从 COMPONENT.attrs.DeviceName JSON 字符串中提取器件名称。"""
+    """从 COMPONENT.attrs.DeviceName 或 FootprintName JSON 字符串中提取可读名称。"""
     if not raw_device_name:
         return ""
     if isinstance(raw_device_name, dict):
-        return str(raw_device_name.get("name") or "")
+        return str(raw_device_name.get("name") or "").strip()
     if isinstance(raw_device_name, str):
+        stripped = raw_device_name.strip()
+        if not stripped.startswith("{"):
+            return raw_device_name
         try:
-            obj = json.loads(raw_device_name)
+            obj = json.loads(stripped)
             if isinstance(obj, dict):
-                return str(obj.get("name") or "")
+                return str(obj.get("name") or "").strip()
         except json.JSONDecodeError:
             return raw_device_name
+        return raw_device_name
     return ""
 
 
@@ -736,13 +744,28 @@ def parse_log_document(path: str | Path) -> ParsedLogDocument:
         if _is_annotation_only_component(sym_info, merged_attrs, device_name, designator):
             continue
 
-        # 电源/全局端口符号（无位号，挂载 Global Net Name）
-        global_net = merged_attrs.get("Global Net Name")
-        if not designator and global_net:
-            net_str = str(global_net).strip()
-            global_net_ports.append(net_str)
-            doc.net_flag_nodes.append({"id": comp_id, "net": net_str, "x": cx, "y": cy})
-            continue
+        # 电源/全局端口符号（无位号，优先读取 Global Net Name，缺失时对 docType:18/19 回退名称）
+        global_net = str(merged_attrs.get("Global Net Name") or "").strip()
+        if not designator:
+            fallback_net = ""
+            if not global_net and isinstance(sym_info, dict) and sym_info.get("meta_doc_type") in (18, 19):
+                raw_flag_name = _resolve_template(
+                    comp_data.get("name") or merged_attrs.get("Name"),
+                    merged_attrs,
+                )
+                for cand_net in (
+                    raw_flag_name,
+                    device_name.strip(),
+                    str(dev_info.get("title") or "").strip() if dev_info else "",
+                ):
+                    if cand_net and not _TEMPLATE_RE.match(cand_net) and not _HEX16_RE.match(cand_net):
+                        fallback_net = cand_net
+                        break
+            net_str = global_net or fallback_net
+            if net_str:
+                global_net_ports.append(net_str)
+                doc.net_flag_nodes.append({"id": comp_id, "net": net_str, "x": cx, "y": cy})
+                continue
 
         raw_name = comp_data.get("name") or merged_attrs.get("Name") or merged_attrs.get("Device")
         name = _resolve_template(raw_name, merged_attrs)
@@ -753,6 +776,20 @@ def parse_log_document(path: str | Path) -> ParsedLogDocument:
                 or device_name
                 or (dev_info.get("title") if dev_info else "")
             )
+        elif _GENERIC_RF_BAND_RE.match(name):
+            for cand_name in (
+                str(merged_attrs.get("Manufacturer Part") or "").strip(),
+                device_name.strip(),
+                str(dev_info.get("title") or "").strip() if dev_info else "",
+            ):
+                if (
+                    cand_name
+                    and not _TEMPLATE_RE.match(cand_name)
+                    and not _HEX16_RE.match(cand_name)
+                    and not _GENERIC_RF_BAND_RE.match(cand_name)
+                ):
+                    name = cand_name
+                    break
 
         raw_fp_candidates = (
             comp_data.get("footprint"),
@@ -763,7 +800,24 @@ def parse_log_document(path: str | Path) -> ParsedLogDocument:
         footprint = ""
         resolved_fp_from_uuid = ""
         for cand in raw_fp_candidates:
-            c_str = str(cand or "").strip()
+            if isinstance(cand, dict) or str(cand or "").strip().startswith("{"):
+                c_str = _parse_device_name_json(cand).strip()
+                if not c_str or c_str.startswith("{"):
+                    raw_json_obj = cand if isinstance(cand, dict) else None
+                    if raw_json_obj is None:
+                        try:
+                            parsed_fp_obj = json.loads(str(cand).strip())
+                            if isinstance(parsed_fp_obj, dict):
+                                raw_json_obj = parsed_fp_obj
+                        except json.JSONDecodeError:
+                            raw_json_obj = None
+                    if isinstance(raw_json_obj, dict):
+                        fp_uuid = str(raw_json_obj.get("uuid") or "").strip()
+                        if fp_uuid and not resolved_fp_from_uuid and fp_uuid in doc.embedded_footprints:
+                            resolved_fp_from_uuid = str(doc.embedded_footprints[fp_uuid].get("title") or "").strip()
+                    continue
+            else:
+                c_str = str(cand or "").strip()
             if not c_str:
                 continue
             if _HEX16_RE.match(c_str):
@@ -773,9 +827,14 @@ def parse_log_document(path: str | Path) -> ParsedLogDocument:
             footprint = c_str
             break
         if not footprint:
-            footprint = resolved_fp_from_uuid or str(
+            fallback_fp = resolved_fp_from_uuid or str(
                 comp_data.get("footprint") or merged_attrs.get("Footprint") or merged_attrs.get("Supplier Footprint") or ""
             ).strip()
+            if fallback_fp.startswith("{"):
+                fallback_fp = _parse_device_name_json(fallback_fp).strip()
+                if fallback_fp.startswith("{"):
+                    fallback_fp = ""
+            footprint = fallback_fp
         lcsc_id = str(
             comp_data.get("lcscId")
             or merged_attrs.get("Supplier Part")
