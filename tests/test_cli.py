@@ -8,11 +8,13 @@ import json
 import os
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
 from pinbridge_eda.cli import main
 from test_diff_engine import _write_eprj3_variant
+from test_eprj3_parser import TestEprj3Parser
 from test_topology_engine import _build_synthetic_board
 
 
@@ -446,6 +448,70 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertTrue(ro_data["report_only"])
             self.assertNotIn("patch", ro_data["files"])
             self.assertFalse((ro_out / "board_pins.patch").exists())
+
+    def test_cli_full_pipeline_with_epro2_archive_and_error_handling(self) -> None:
+        helper = TestEprj3Parser()
+        v1_epru = helper._build_synthetic_epru_text("CliEpro2")
+        v2_epru = v1_epru.replace('"value":"PA0"', '"value":"PA1"').replace('"value":"LED_STATUS"', '"value":"LED_V2"')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            v1_epro2 = root / "CliEpro2_v1.epro2"
+            v2_epro2 = root / "CliEpro2_v2.epro2"
+            with zipfile.ZipFile(v1_epro2, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("project2.json", json.dumps({"title": "CliEpro2"}))
+                zf.writestr("CliEpro2.epru", v1_epru)
+            with zipfile.ZipFile(v2_epro2, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("project2.json", json.dumps({"title": "CliEpro2"}))
+                zf.writestr("CliEpro2.epru", v2_epru)
+
+            # analyze --compact / --review
+            c_cmp, out_cmp, _ = _run_cli(["analyze", str(v1_epro2), "--compact", "--json"])
+            self.assertEqual(c_cmp, 0, out_cmp)
+            cmp_data = json.loads(out_cmp)
+            self.assertEqual(cmp_data["component_count"], 2)
+            self.assertEqual(cmp_data["mcu"]["designator"], "U1")
+
+            c_rev, out_rev, _ = _run_cli(["analyze", str(v1_epro2), "--review", "--json"])
+            self.assertEqual(c_rev, 0, out_rev)
+            self.assertTrue(json.loads(out_rev)["review_mode"])
+
+            # generate + verify
+            out_dir = root / "gen_out"
+            c_gen, out_gen, _ = _run_cli(["generate", str(v1_epro2), "--out", str(out_dir), "--json"])
+            self.assertEqual(c_gen, 0, out_gen)
+            gen_data = json.loads(out_gen)
+            self.assertTrue(gen_data["ok"])
+            self.assertEqual(gen_data["verification"]["signal_coverage"], 1.0)
+
+            c_ver, out_ver, _ = _run_cli(
+                [
+                    "verify",
+                    str(v1_epro2),
+                    "--header",
+                    str(out_dir / "board_pins.h"),
+                    "--source",
+                    str(out_dir / "bringup_test.c"),
+                    "--json",
+                ]
+            )
+            self.assertEqual(c_ver, 0, out_ver)
+            self.assertTrue(json.loads(out_ver)["ok"])
+
+            # diff 两个 .epro2 文件
+            c_diff, out_diff, _ = _run_cli(["diff", str(v1_epro2), str(v2_epro2), "--json"])
+            self.assertEqual(c_diff, 0, out_diff)
+            diff_data = json.loads(out_diff)
+            self.assertTrue(diff_data["has_semantic_changes"])
+
+            # 损坏 .epro2 返回 exit code 2 与结构化中文错误，不抛裸 traceback
+            bad_epro2 = root / "bad.epro2"
+            bad_epro2.write_bytes(b"corrupted")
+            c_bad, out_bad, _ = _run_cli(["analyze", str(bad_epro2), "--json"])
+            self.assertEqual(c_bad, 2)
+            bad_json = json.loads(out_bad)
+            self.assertFalse(bad_json["ok"])
+            self.assertEqual(bad_json["code"], "EPRO2_CORRUPTED")
 
 
 if __name__ == "__main__":

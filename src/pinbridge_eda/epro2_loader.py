@@ -1,0 +1,619 @@
+"""嘉立创EDA专业版 .epro2 / .epru 工程压缩包原生安全加载与无损展开器。
+
+格式说明：
+- .epro2 为标准 ZIP 归档，内部通常包含 <project>.epru（V3/V4 多文档日志流）与 project2.json（工程元信息）；
+- 本模块在系统临时目录中将 .epru 无损展开为标准 .eprj3 目录结构并在上下文退出时自动清理，
+  全程不污染当前工作目录或原工程所在目录；
+- 内置 Zip Slip 路径穿越校验、ZIP 炸弹/超大文件拦截、加密包拦截与损坏格式结构化中文提示。
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import re
+import tempfile
+import zipfile
+import zlib
+from pathlib import Path
+from typing import Any, Iterator
+
+MAX_EPRO2_ARCHIVE_BYTES = 120 * 1024 * 1024
+MAX_EPRO2_ENTRIES = 2000
+MAX_EPRO2_TOTAL_UNCOMPRESSED_BYTES = 256 * 1024 * 1024
+MAX_EPRO2_SINGLE_FILE_BYTES = 128 * 1024 * 1024
+MAX_EPRO2_COMPRESSION_RATIO = 100.0
+_RATIO_CHECK_MIN_UNCOMPRESSED_BYTES = 10 * 1024 * 1024
+_READ_CHUNK_BYTES = 1024 * 1024
+
+_WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+_INVALID_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
+
+
+class Epro2FormatError(ValueError):
+    """读取或解包 .epro2 / .epru 工程失败时抛出的结构化中文异常。"""
+
+    def __init__(self, message: str, code: str = "EPRO2_CORRUPTED") -> None:
+        self.code = str(code or "EPRO2_CORRUPTED")
+        super().__init__(message)
+
+
+def is_epro2_path(path: str | Path) -> bool:
+    """判断路径后缀是否为 .epro2 或 .epru（不区分大小写）。"""
+    return Path(path).suffix.lower() in {".epro2", ".epru"}
+
+
+def _validate_zip_entry_name(name: str) -> None:
+    """校验 ZIP 条目名称是否存在路径穿越（Zip Slip）、绝对路径或空字节风险。"""
+    raw = str(name or "")
+    if not raw or "\x00" in raw:
+        raise Epro2FormatError(
+            "检测到非法的 .epro2 归档条目名称（含空名称或空字节），已拒绝读取。",
+            code="EPRO2_ZIP_SLIP",
+        )
+    if raw.startswith(("/", "\\")) or _WIN_DRIVE_RE.match(raw):
+        raise Epro2FormatError(
+            f"检测到 .epro2 归档包含绝对路径条目（{raw}），已触发安全拦截。",
+            code="EPRO2_ZIP_SLIP",
+        )
+    parts = re.split(r"[/\\]+", raw)
+    if any(part == ".." for part in parts):
+        raise Epro2FormatError(
+            f"检测到 .epro2 归档包含路径穿越条目（{raw}），已触发 Zip Slip 安全拦截。",
+            code="EPRO2_ZIP_SLIP",
+        )
+
+
+def _read_zip_member_bounded(zf: zipfile.ZipFile, info: zipfile.ZipInfo, max_bytes: int) -> bytes:
+    """分块流式读取 ZIP 条目并严格限制解压上限，拦截加密与损坏数据流。"""
+    if info.flag_bits & 0x1:
+        raise Epro2FormatError(
+            "该 .epro2 工程压缩包已设置密码加密，暂不支持直接解析；请在嘉立创EDA专业版中导出无密码的 .epro2 或 .eprj3 文件夹工程。",
+            code="EPRO2_ENCRYPTED",
+        )
+
+    chunks: list[bytes] = []
+    total_read = 0
+    try:
+        with zf.open(info, "r") as stream:
+            while True:
+                chunk = stream.read(_READ_CHUNK_BYTES)
+                if not chunk:
+                    break
+                total_read += len(chunk)
+                if total_read > max_bytes:
+                    limit_mb = max_bytes // (1024 * 1024)
+                    raise Epro2FormatError(
+                        f".epro2 内部文件 {info.filename} 实际解压体积超过安全上限（>{limit_mb} MB），已中止读取。",
+                        code="EPRO2_TOO_LARGE",
+                    )
+                chunks.append(chunk)
+    except Epro2FormatError:
+        raise
+    except RuntimeError as exc:
+        msg_low = str(exc).lower()
+        if "encrypt" in msg_low or "password" in msg_low:
+            raise Epro2FormatError(
+                "该 .epro2 工程压缩包已设置密码加密，暂不支持直接解析；请在嘉立创EDA专业版中导出无密码的 .epro2 或 .eprj3 文件夹工程。",
+                code="EPRO2_ENCRYPTED",
+            ) from exc
+        raise Epro2FormatError(
+            f".epro2 压缩包内容损坏或压缩方式不受支持（{info.filename}）：{exc}",
+            code="EPRO2_CORRUPTED",
+        ) from exc
+    except (zipfile.BadZipFile, zlib.error, EOFError, OSError) as exc:
+        raise Epro2FormatError(
+            f".epro2 压缩包数据损坏（{info.filename}），无法正常解压：{exc}",
+            code="EPRO2_CORRUPTED",
+        ) from exc
+
+    return b"".join(chunks)
+
+
+def _validate_epro2_archive(zf: zipfile.ZipFile) -> tuple[zipfile.ZipInfo, zipfile.ZipInfo | None]:
+    """整包扫描并校验 ZIP 安全边界，返回主 .epru 条目与可选 project2.json 条目。"""
+    infos = zf.infolist()
+    if len(infos) > MAX_EPRO2_ENTRIES:
+        raise Epro2FormatError(
+            f".epro2 压缩包条目数过多（{len(infos)} > {MAX_EPRO2_ENTRIES}），已触发安全上限拦截。",
+            code="EPRO2_TOO_LARGE",
+        )
+
+    total_uncompressed = 0
+    epru_candidates: list[tuple[int, str, zipfile.ZipInfo]] = []
+    project2_info: zipfile.ZipInfo | None = None
+
+    for info in infos:
+        _validate_zip_entry_name(info.filename)
+        if info.flag_bits & 0x1:
+            raise Epro2FormatError(
+                "该 .epro2 工程压缩包已设置密码加密，暂不支持直接解析；请在嘉立创EDA专业版中导出无密码的 .epro2 或 .eprj3 文件夹工程。",
+                code="EPRO2_ENCRYPTED",
+            )
+        if info.is_dir():
+            continue
+
+        uncompressed = int(info.file_size or 0)
+        compressed = int(info.compress_size or 0)
+        if uncompressed > MAX_EPRO2_SINGLE_FILE_BYTES:
+            limit_mb = MAX_EPRO2_SINGLE_FILE_BYTES // (1024 * 1024)
+            raise Epro2FormatError(
+                f".epro2 内部文件 {info.filename} 体积超过单文件安全上限（>{limit_mb} MB），已拒绝解包。",
+                code="EPRO2_TOO_LARGE",
+            )
+        total_uncompressed += uncompressed
+        if total_uncompressed > MAX_EPRO2_TOTAL_UNCOMPRESSED_BYTES:
+            limit_mb = MAX_EPRO2_TOTAL_UNCOMPRESSED_BYTES // (1024 * 1024)
+            raise Epro2FormatError(
+                f".epro2 归档总解压体积超过安全上限（>{limit_mb} MB），已拒绝解包。",
+                code="EPRO2_TOO_LARGE",
+            )
+        if uncompressed >= _RATIO_CHECK_MIN_UNCOMPRESSED_BYTES:
+            if compressed <= 0 or (uncompressed / float(compressed)) > MAX_EPRO2_COMPRESSION_RATIO:
+                raise Epro2FormatError(
+                    f"检测到 .epro2 归档条目 {info.filename} 压缩比异常，已触发防解压炸弹拦截。",
+                    code="EPRO2_TOO_LARGE",
+                )
+
+        norm_name = info.filename.replace("\\", "/").lstrip("./")
+        low_name = norm_name.lower()
+        if low_name.startswith("__macosx/"):
+            continue
+        if low_name.endswith(".epru"):
+            depth = norm_name.count("/")
+            epru_candidates.append((depth, low_name, info))
+        elif low_name == "project2.json" or (project2_info is None and low_name.endswith("/project2.json")):
+            project2_info = info
+
+    if not epru_candidates:
+        raise Epro2FormatError(
+            "该 .epro2 压缩包中未找到有效的 .epru 工程数据流，请确认其为嘉立创EDA专业版导出的工程归档文件。",
+            code="EPRO2_MISSING_EPRU",
+        )
+
+    epru_candidates.sort(key=lambda item: (item[0], item[1]))
+    return epru_candidates[0][2], project2_info
+
+
+def _sanitize_rel_name(raw: str, fallback: str) -> str:
+    """清洗文档或目录名称，确保不越界且可用于跨平台文件系统。"""
+    cleaned = _INVALID_FILENAME_RE.sub("_", str(raw or "").strip())
+    cleaned = cleaned.strip(" .")
+    if not cleaned or cleaned in {".", ".."}:
+        return fallback
+    return cleaned[:100]
+
+
+def _alloc_unique_name(raw: str, fallback: str, used: set[str]) -> str:
+    base = _sanitize_rel_name(raw, fallback)
+    candidate = base
+    suffix = 2
+    while candidate.lower() in used:
+        candidate = f"{base}_{suffix}"
+        suffix += 1
+    used.add(candidate.lower())
+    return candidate
+
+
+def _parse_epru_line(line: str) -> tuple[dict[str, Any], Any] | None:
+    if "||" not in line:
+        return None
+    outer_raw, inner_raw = line.split("||", 1)
+    try:
+        outer = json.loads(outer_raw)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(outer, dict) or "type" not in outer:
+        return None
+    inner_clean = inner_raw.strip()
+    if inner_clean.endswith("|"):
+        inner_clean = inner_clean[:-1].rstrip()
+    if not inner_clean:
+        return outer, ""
+    try:
+        inner = json.loads(inner_clean)
+    except json.JSONDecodeError:
+        return None
+    return outer, inner
+
+
+def unpack_epru_text_to_eprj3_dir(
+    epru_text: str,
+    out_dir: Path,
+    project_meta_override: dict[str, Any] | None = None,
+    default_name: str = "Project",
+) -> Path:
+    """将 .epru 文本流无损展开为标准 .eprj3 目录结构，返回生成的主索引文件路径。"""
+    docs: list[dict[str, Any]] = []
+    cur: dict[str, Any] | None = None
+
+    for raw in epru_text.splitlines():
+        stripped = raw.strip()
+        if not stripped or "||" not in stripped:
+            continue
+        parsed_row = _parse_epru_line(stripped)
+        if parsed_row is None:
+            if cur is not None:
+                cur["lines"].append(stripped)
+            continue
+        outer, inner = parsed_row
+        if outer.get("type") == "DOCHEAD" and isinstance(inner, dict):
+            cur = {
+                "docType": inner.get("docType"),
+                "uuid": inner.get("uuid"),
+                "head": inner,
+                "lines": [stripped],
+                "meta": {},
+                "records": [(outer, inner)],
+            }
+            docs.append(cur)
+        elif cur is not None:
+            cur["lines"].append(stripped)
+            cur["records"].append((outer, inner))
+            if outer.get("type") == "META" and isinstance(inner, dict):
+                cur["meta"] = inner
+
+    if not docs:
+        raise Epro2FormatError(
+            "未在 .epro2 / .epru 数据流中解析到任何有效 DOCHEAD 文档，文件可能已损坏或格式不受支持。",
+            code="EPRO2_CORRUPTED",
+        )
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    project2 = project_meta_override if isinstance(project_meta_override, dict) else {}
+
+    by_type_uuid: dict[tuple[str, str], dict[str, Any]] = {}
+    by_type: dict[str, list[dict[str, Any]]] = {}
+    for d in docs:
+        dt = str(d.get("docType") or "")
+        uid = str(d.get("uuid") or "")
+        if dt and uid:
+            by_type_uuid[(dt, uid)] = d
+        by_type.setdefault(dt, []).append(d)
+
+    device_deps: dict[str, tuple[str | None, str | None]] = {}
+    for dev in by_type.get("DEVICE", []):
+        attrs = (dev.get("meta") or {}).get("attributes") or {}
+        if isinstance(attrs, dict):
+            sym_u = attrs.get("Symbol")
+            fp_u = attrs.get("Footprint")
+            device_deps[str(dev.get("uuid") or "")] = (
+                str(sym_u) if sym_u else None,
+                str(fp_u) if fp_u else None,
+            )
+
+    blob_doc = by_type.get("BLOB", [None])[0]
+    blob_ids: set[str] = set()
+    if blob_doc:
+        for outer, _inner in blob_doc["records"]:
+            if outer.get("type") == "BLOB":
+                bid = str(outer.get("id") or "")
+                if bid:
+                    blob_ids.add(bid)
+
+    def collect_doc_deps(doc: dict[str, Any]) -> tuple[list[str], list[str], list[str], bool]:
+        sym_uuids: list[str] = []
+        fp_uuids: list[str] = []
+        dev_uuids: list[str] = []
+        seen_sym: set[str] = set()
+        seen_fp: set[str] = set()
+        seen_dev: set[str] = set()
+        needs_blob = False
+
+        def add_sym(u: str | None) -> None:
+            if u and u not in seen_sym and ("SYMBOL", u) in by_type_uuid:
+                seen_sym.add(u)
+                sym_uuids.append(u)
+
+        def add_fp(u: str | None) -> None:
+            if u and u not in seen_fp and ("FOOTPRINT", u) in by_type_uuid:
+                seen_fp.add(u)
+                fp_uuids.append(u)
+
+        def add_dev(u: str | None) -> None:
+            if u and u not in seen_dev and ("DEVICE", u) in by_type_uuid:
+                seen_dev.add(u)
+                dev_uuids.append(u)
+                dsym, dfp = device_deps.get(u, (None, None))
+                add_sym(dsym)
+                add_fp(dfp)
+
+        for outer, inner in doc["records"]:
+            rtype = outer.get("type")
+            if rtype == "ATTR" and isinstance(inner, dict):
+                k = inner.get("key")
+                v = inner.get("value")
+                if isinstance(v, str) and v:
+                    if k == "Device":
+                        add_dev(v)
+                    elif k == "Symbol":
+                        add_sym(v)
+                    elif k == "Footprint":
+                        add_fp(v)
+            elif rtype == "COMPONENT" and isinstance(inner, dict):
+                attrs = inner.get("attrs")
+                if isinstance(attrs, dict):
+                    for k, fn in (("Device", add_dev), ("Symbol", add_sym), ("Footprint", add_fp)):
+                        val = attrs.get(k)
+                        if isinstance(val, str) and val:
+                            fn(val)
+            elif rtype == "IMAGE" and isinstance(inner, dict):
+                if blob_doc is not None:
+                    needs_blob = True
+
+        if blob_ids and not needs_blob:
+            chunks = ["\n".join(doc["lines"])]
+            for u in sym_uuids:
+                chunks.append("\n".join(by_type_uuid[("SYMBOL", u)]["lines"]))
+            for u in fp_uuids:
+                chunks.append("\n".join(by_type_uuid[("FOOTPRINT", u)]["lines"]))
+            joined = "\n".join(chunks)
+            for bid in blob_ids:
+                if bid and bid in joined:
+                    needs_blob = True
+                    break
+
+        return sym_uuids, fp_uuids, dev_uuids, needs_blob
+
+    boards_profile: dict[str, Any] = {}
+    for b in by_type.get("BOARD", []):
+        uid = str(b.get("uuid") or "")
+        if not uid:
+            continue
+        meta = b.get("meta") or {}
+        boards_profile[uid] = {
+            "uuid": uid,
+            "title": meta.get("title") or "Board1",
+            "zIndex": meta.get("zIndex", 1),
+        }
+
+    schematics_profile: dict[str, Any] = {}
+    sch_dir_name_by_uuid: dict[str, str] = {}
+    used_sch_dirs: set[str] = set()
+    for idx, s in enumerate(by_type.get("SCH", []), start=1):
+        uid = str(s.get("uuid") or f"sch_{idx}")
+        meta = s.get("meta") or {}
+        raw_title = str(meta.get("title") or f"Schematic{idx}")
+        safe_title = _alloc_unique_name(raw_title, f"Schematic{idx}", used_sch_dirs)
+        head = s.get("head") or {}
+        sch_dir_name_by_uuid[uid] = safe_title
+        schematics_profile[uid] = {
+            "uuid": uid,
+            "name": safe_title,
+            "board": meta.get("board") or "",
+            "source": meta.get("source") or "",
+            "version": str(head.get("version") or ""),
+            "updateTime": head.get("updateTime") or 0,
+        }
+        sch_dir = out_dir / "sch" / safe_title
+        sch_dir.mkdir(parents=True, exist_ok=True)
+        (sch_dir / f"{safe_title}.ecfg").write_text(
+            "\n".join(s["lines"]) + "\n", encoding="utf-8", newline="\n"
+        )
+
+    sheets_profile: dict[str, Any] = {}
+    used_pages_by_sch: dict[str, set[str]] = {}
+    for idx, p in enumerate(by_type.get("SCH_PAGE", []), start=1):
+        uid = str(p.get("uuid") or f"sheet_{idx}")
+        meta = p.get("meta") or {}
+        sch_uuid = str(meta.get("schematic") or "")
+        sch_title = sch_dir_name_by_uuid.get(sch_uuid)
+        if not sch_title:
+            sch_title = _alloc_unique_name("Schematic1", "Schematic1", used_sch_dirs)
+            if sch_uuid:
+                sch_dir_name_by_uuid[sch_uuid] = sch_title
+        used_pages = used_pages_by_sch.setdefault(sch_title, set())
+        raw_page_title = str(meta.get("title") or uid or f"Sheet{idx}")
+        safe_page_title = _alloc_unique_name(raw_page_title, f"Sheet{idx}", used_pages)
+        head = p.get("head") or {}
+        sheets_profile[uid] = {
+            "uuid": uid,
+            "title": safe_page_title,
+            "schematic_uuid": sch_uuid,
+            "zIndex": meta.get("zIndex", 1),
+            "source": meta.get("source") or "",
+            "version": str(head.get("version") or ""),
+            "updateTime": head.get("updateTime") or 0,
+        }
+
+        sym_uuids, fp_uuids, dev_uuids, needs_blob = collect_doc_deps(p)
+        out_lines: list[str] = []
+        for u in sym_uuids:
+            out_lines.extend(by_type_uuid[("SYMBOL", u)]["lines"])
+        for u in fp_uuids:
+            out_lines.extend(by_type_uuid[("FOOTPRINT", u)]["lines"])
+        for u in dev_uuids:
+            out_lines.extend(by_type_uuid[("DEVICE", u)]["lines"])
+        if needs_blob and blob_doc:
+            out_lines.extend(blob_doc["lines"])
+        out_lines.extend(p["lines"])
+
+        out_path = out_dir / "sch" / sch_title / f"{safe_page_title}.esch2"
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8", newline="\n")
+
+    pcbs_profile: dict[str, Any] = {}
+    pcb_dir = out_dir / "pcb"
+    pcb_dir.mkdir(parents=True, exist_ok=True)
+    used_pcb_names: set[str] = set()
+    for idx, pcb in enumerate(by_type.get("PCB", []), start=1):
+        uid = str(pcb.get("uuid") or f"pcb_{idx}")
+        meta = pcb.get("meta") or {}
+        raw_title = str(meta.get("title") or uid or f"PCB{idx}")
+        safe_title = _alloc_unique_name(raw_title, f"PCB{idx}", used_pcb_names)
+        head = pcb.get("head") or {}
+        pcbs_profile[uid] = {
+            "uuid": uid,
+            "title": safe_title,
+            "board": meta.get("board") or "",
+            "parent_uuid": meta.get("parent") or "",
+            "source": meta.get("source") or "",
+            "version": str(head.get("version") or ""),
+            "updateTime": head.get("updateTime") or 0,
+        }
+        sym_uuids, fp_uuids, dev_uuids, _ = collect_doc_deps(pcb)
+        out_lines = []
+        for u in sym_uuids:
+            out_lines.extend(by_type_uuid[("SYMBOL", u)]["lines"])
+        for u in fp_uuids:
+            out_lines.extend(by_type_uuid[("FOOTPRINT", u)]["lines"])
+        for u in dev_uuids:
+            out_lines.extend(by_type_uuid[("DEVICE", u)]["lines"])
+        out_lines.extend(pcb["lines"])
+
+        out_path = pcb_dir / f"{safe_title}.epcb2"
+        out_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8", newline="\n")
+
+    panels_profile: dict[str, Any] = {}
+    panel_dir = out_dir / "panel"
+    panel_dir.mkdir(parents=True, exist_ok=True)
+    used_panel_names: set[str] = set()
+    for idx, pan in enumerate(by_type.get("PANEL", []), start=1):
+        uid = str(pan.get("uuid") or f"panel_{idx}")
+        meta = pan.get("meta") or {}
+        raw_title = str(meta.get("title") or f"Panel{idx}")
+        safe_title = _alloc_unique_name(raw_title, f"Panel{idx}", used_panel_names)
+        panels_profile[uid] = {
+            "uuid": uid,
+            "title": safe_title,
+            "zIndex": meta.get("zIndex"),
+        }
+        out_path = panel_dir / f"{safe_title}.epan2"
+        out_path.write_text("\n".join(pan["lines"]) + "\n", encoding="utf-8", newline="\n")
+
+    cfg_doc = by_type.get("CONFIG", [None])[0]
+    universal_cfg: dict[str, Any] = {}
+    default_sheet = ""
+    owner_uuid = ""
+    if cfg_doc:
+        owner_uuid = str(((cfg_doc.get("head") or {}).get("user") or {}).get("uuid") or "")
+        for outer, inner in cfg_doc["records"]:
+            if outer.get("type") == "UNIVERSAL" and isinstance(inner, dict):
+                universal_cfg = inner
+            elif outer.get("type") == "META" and isinstance(inner, dict):
+                default_sheet = str(inner.get("defaultSheet") or "")
+
+    proj_title = str(project2.get("title") or default_name or "Project").strip() or "Project"
+    safe_idx_stem = _sanitize_rel_name(proj_title, "Project")
+    eprj3_obj = {
+        "name": proj_title,
+        "owner_uuid": owner_uuid,
+        "creator_uuid": owner_uuid,
+        "content": project2.get("introduction") or "",
+        "archive": False,
+        "cbb_project": bool(project2.get("cbb_project", False)),
+        "thumb": "",
+        "ticket": 1,
+        "g_ticket": 1,
+        "boards": [],
+        "block_symbol_attrs_groups": {},
+        "default_sheet": default_sheet,
+        "branch_uuid": "",
+        "pcb_count": len(pcbs_profile),
+        "format": "folder",
+        "profile": {
+            "boards": boards_profile,
+            "schematics": schematics_profile,
+            "sheets": sheets_profile,
+            "pcbs": pcbs_profile,
+            "panels": panels_profile,
+            "blockSymbols": {},
+            "owner": {"uuid": owner_uuid},
+            "simSchematics": {},
+            "simulations": {},
+        },
+        "config": {
+            "defaultSheet": default_sheet,
+            "settings": {
+                "UNIVERSAL": {
+                    "dataType": "UNIVERSAL",
+                    "data": universal_cfg,
+                }
+            },
+        },
+    }
+    eprj3_path = out_dir / f"{safe_idx_stem}.eprj3"
+    eprj3_path.write_text(
+        json.dumps(eprj3_obj, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    return eprj3_path
+
+
+@contextlib.contextmanager
+def open_epro2_as_eprj3_dir(archive_path: str | Path) -> Iterator[Path]:
+    """在系统临时目录安全展开 .epro2 / .epru 工程并托管自动清理。"""
+    target = Path(archive_path)
+    if not target.is_file():
+        raise FileNotFoundError(f"工程文件不存在: {target}")
+
+    try:
+        file_size = target.stat().st_size
+    except OSError as exc:
+        raise Epro2FormatError(f"无法读取工程文件大小（{target.name}）：{exc}", code="EPRO2_CORRUPTED") from exc
+
+    if file_size > MAX_EPRO2_ARCHIVE_BYTES:
+        limit_mb = MAX_EPRO2_ARCHIVE_BYTES // (1024 * 1024)
+        raise Epro2FormatError(
+            f"工程文件 {target.name} 体积超过安全上限（>{limit_mb} MB），已中止读取。",
+            code="EPRO2_TOO_LARGE",
+        )
+
+    suffix = target.suffix.lower()
+    project2_meta: dict[str, Any] = {}
+
+    if suffix == ".epru":
+        try:
+            epru_text = target.read_text(encoding="utf-8")
+        except UnicodeDecodeError as exc:
+            raise Epro2FormatError(
+                f"工程数据流 {target.name} 不是有效的 UTF-8 编码文本：{exc}",
+                code="EPRO2_INVALID_ENCODING",
+            ) from exc
+        except OSError as exc:
+            raise Epro2FormatError(
+                f"读取 .epru 工程数据流失败（{target.name}）：{exc}",
+                code="EPRO2_CORRUPTED",
+            ) from exc
+    else:
+        try:
+            with zipfile.ZipFile(target, "r") as zf:
+                epru_info, project2_info = _validate_epro2_archive(zf)
+                epru_bytes = _read_zip_member_bounded(zf, epru_info, MAX_EPRO2_SINGLE_FILE_BYTES)
+                try:
+                    epru_text = epru_bytes.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    raise Epro2FormatError(
+                        f".epro2 内部文件 {epru_info.filename} 编码损坏，无法按 UTF-8 解析。",
+                        code="EPRO2_INVALID_ENCODING",
+                    ) from exc
+
+                if project2_info is not None:
+                    p2_bytes = _read_zip_member_bounded(zf, project2_info, 4 * 1024 * 1024)
+                    try:
+                        raw_p2 = json.loads(p2_bytes.decode("utf-8"))
+                        if isinstance(raw_p2, dict):
+                            project2_meta = raw_p2
+                    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                        raise Epro2FormatError(
+                            f".epro2 内部元数据 project2.json 解析失败：{exc}",
+                            code="EPRO2_CORRUPTED",
+                        ) from exc
+        except Epro2FormatError:
+            raise
+        except (zipfile.BadZipFile, EOFError, OSError, zlib.error) as exc:
+            raise Epro2FormatError(
+                f"文件 {target.name} 不是有效的 .epro2 压缩包或已损坏：{exc}",
+                code="EPRO2_CORRUPTED",
+            ) from exc
+
+    with tempfile.TemporaryDirectory(prefix="pinbridge_epro2_") as tmp_dir:
+        out_root = Path(tmp_dir) / "project"
+        unpack_epru_text_to_eprj3_dir(
+            epru_text=epru_text,
+            out_dir=out_root,
+            project_meta_override=project2_meta,
+            default_name=target.stem,
+        )
+        yield out_root

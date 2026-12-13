@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from pinbridge_eda.eda_bridge import LcedaBridgeError
+from pinbridge_eda.epro2_loader import Epro2FormatError
 from pinbridge_eda.llm_client import LlmClientError
 from pinbridge_eda.web import service
 
@@ -189,6 +190,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, res)
             else:
                 self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"未知接口: {route}"})
+        except Epro2FormatError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "code": exc.code, "error": str(exc)})
         except (ValueError, FileNotFoundError) as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
         except (LcedaBridgeError, LlmClientError) as exc:

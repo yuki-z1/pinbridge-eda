@@ -1287,6 +1287,45 @@ class WebServerTest(unittest.TestCase):
         self.assertIn("temperature", seen_bodies[0])
         self.assertNotIn("temperature", seen_bodies[1])
 
+    def test_web_supports_epro2_archive_even_in_large_parent_dir(self) -> None:
+        from test_eprj3_parser import TestEprj3Parser
+
+        epru_text = TestEprj3Parser()._build_synthetic_epru_text("WebEpro2")
+        cluttered_dir = Path(self._tmp.name) / "downloads_like"
+        cluttered_dir.mkdir(parents=True, exist_ok=True)
+        for idx in range(2005):
+            (cluttered_dir / f"junk_{idx}.txt").write_bytes(b"x")
+
+        epro2_file = cluttered_dir / "WebEpro2.epro2"
+        with zipfile.ZipFile(epro2_file, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("project2.json", json.dumps({"title": "WebEpro2"}))
+            zf.writestr("WebEpro2.epru", epru_text)
+
+        # 1) 即使父目录有 2005 个文件，直接传入 .epro2 单文件也应顺利分析而不触发目录文件数拦截
+        code, res = self._post_json("/api/analyze", {"project_path": str(epro2_file)})
+        self.assertEqual(code, 200, res)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["analysis"]["component_count"], 2)
+
+        # 2) /api/generate 与 /api/highlight（离线提示）
+        g_code, g_res = self._post_json("/api/generate", {"project_path": str(epro2_file)})
+        self.assertEqual(g_code, 200, g_res)
+        self.assertTrue(g_res["ok"])
+
+        h_code, h_res = self._post_json("/api/highlight", {"components": ["U1"], "project_path": str(epro2_file)})
+        self.assertEqual(h_code, 200, h_res)
+        self.assertFalse(h_res["ok"])
+        self.assertTrue(h_res["offline"])
+        self.assertIn(".epro2", h_res["message"])
+
+        # 3) 损坏 .epro2 返回 HTTP 400 + 结构化错误码
+        bad_epro2 = cluttered_dir / "broken.epro2"
+        bad_epro2.write_bytes(b"not-a-zip")
+        b_code, b_res = self._post_json("/api/analyze", {"project_path": str(bad_epro2)})
+        self.assertEqual(b_code, 400)
+        self.assertFalse(b_res["ok"])
+        self.assertEqual(b_res["code"], "EPRO2_CORRUPTED")
+
 
 if __name__ == "__main__":
     unittest.main()

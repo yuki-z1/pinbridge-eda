@@ -21,6 +21,7 @@ from pinbridge_eda.eda_bridge import (
     open_project,
 )
 from pinbridge_eda.eprj3_parser import MultiProjectParentError
+from pinbridge_eda.epro2_loader import Epro2FormatError
 from pinbridge_eda.firmware_gen import generate_firmware_bundle, translate_drc_violations
 from pinbridge_eda.llm_client import (
     LlmClientError,
@@ -43,7 +44,7 @@ def _split_csv(raw: str | None) -> list[str]:
 def _resolve_project_arg(args: argparse.Namespace) -> str:
     proj_path = getattr(args, "project_opt", None) or getattr(args, "project_dir", None)
     if not proj_path:
-        raise ValueError("请指定工程目录或 .eprj3 文件路径（可直接传位置参数或使用 --project）")
+        raise ValueError("请指定工程目录、.eprj3 索引文件或 .epro2 工程压缩包路径（可直接传位置参数或使用 --project）")
     return str(proj_path)
 
 
@@ -573,18 +574,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_analyze = sub.add_parser(
         "analyze",
-        help="解析 .eprj3 工程网表、识别主控引脚并执行假连接体检",
+        help="解析 .eprj3 / .epro2 工程网表、识别主控引脚并执行假连接体检",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description=(
-            "解析 .eprj3 工程网表、识别主控引脚并执行假连接体检。\n"
+            "解析 .eprj3 文件夹工程或网页导出的 .epro2 / .epru 工程网表、识别主控引脚并执行假连接体检。\n"
             "输出模式区别（--json）：\n"
             "  - 默认完整模式：输出 mcu、diagnostics、power_on_review，以及全量 components、key_components、power_summary、wires、bounds、layout_preview；\n"
             "  - --review 模式：中档供电审查模式（~10-25 KB），保留 --compact 全部内容及 power_summary / key_components / power_on_review，剔除庞大 wires 与 layout_preview；\n"
             "  - --compact 模式：精简写代码模式（~7 KB），省略上述全量清单与坐标图元，仅保留精简 mcu.pins、unconnected_pins、diagnostics 与 power_on_review。"
         ),
     )
-    p_analyze.add_argument("project_dir", nargs="?", help=".eprj3 工程目录或索引文件路径")
-    p_analyze.add_argument("--project", dest="project_opt", help="工程目录或索引文件路径（位置参数别名）")
+    p_analyze.add_argument("project_dir", nargs="?", help=".eprj3 工程目录、索引文件或 .epro2 压缩包路径")
+    p_analyze.add_argument("--project", dest="project_opt", help="工程目录、.eprj3 索引或 .epro2 路径（位置参数别名）")
     p_analyze.add_argument("--mcu", help="手动指定主控芯片位号（如 U1）")
     p_analyze.add_argument("--live", action="store_true", help="同时连接活跃编辑器会话获取在线网表与 SCH_Drc")
     p_analyze.add_argument("--session", help="指定 lceda-pro 会话 ID")
@@ -602,8 +603,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_analyze.set_defaults(func=_cmd_analyze)
 
     p_gen = sub.add_parser("generate", help="生成 board_pins.h、bringup_test.c、report.md 并执行引脚网表校验")
-    p_gen.add_argument("project_dir", nargs="?", help=".eprj3 工程目录或索引文件路径")
-    p_gen.add_argument("--project", dest="project_opt", help="工程目录或索引文件路径（位置参数别名）")
+    p_gen.add_argument("project_dir", nargs="?", help=".eprj3 工程目录、索引文件或 .epro2 压缩包路径")
+    p_gen.add_argument("--project", dest="project_opt", help="工程目录、.eprj3 索引或 .epro2 路径（位置参数别名）")
     p_gen.add_argument("--mcu", help="手动指定主控芯片位号（如 U1）")
     p_gen.add_argument("--out", required=True, help="输出目录")
     p_gen.add_argument("--allow-warnings", action="store_true", help="忽略安全门禁阻断强制生成")
@@ -616,8 +617,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen.set_defaults(func=_cmd_generate)
 
     p_verify = sub.add_parser("verify", help="对外部编程宿主编写的 board_pins.h / C 代码执行网表一致性与编译校验")
-    p_verify.add_argument("project_dir", nargs="?", help=".eprj3 工程目录或索引文件路径")
-    p_verify.add_argument("--project", dest="project_opt", help="工程目录或索引文件路径（位置参数别名）")
+    p_verify.add_argument("project_dir", nargs="?", help=".eprj3 工程目录、索引文件或 .epro2 压缩包路径")
+    p_verify.add_argument("--project", dest="project_opt", help="工程目录、.eprj3 索引或 .epro2 路径（位置参数别名）")
     p_verify.add_argument("--header", required=True, help="待校验的 board_pins.h 文件路径")
     p_verify.add_argument("--source", help="可选的配套 .c 源文件路径（例如 bringup_test.c）")
     p_verify.add_argument("--mcu", help="手动指定主控芯片位号（如 U1）")
@@ -625,8 +626,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_verify.set_defaults(func=_cmd_verify)
 
     p_diff = sub.add_parser("diff", help="对比 V1/V2 工程电气语义变更并生成 board_pins.h 更新补丁")
-    p_diff.add_argument("v1_dir", help="V1 工程目录或索引文件")
-    p_diff.add_argument("v2_dir", help="V2 工程目录或索引文件")
+    p_diff.add_argument("v1_dir", help="V1 工程目录、.eprj3 索引或 .epro2 文件")
+    p_diff.add_argument("v2_dir", help="V2 工程目录、.eprj3 索引或 .epro2 文件")
     p_diff.add_argument("--v1-header", help="可选的 V1 已有 board_pins.h 文件路径")
     p_diff.add_argument("--out", help="可选的报告与补丁输出目录")
     p_diff.add_argument("--report-only", action="store_true", help="仅输出中文改版报告与结构化差异 JSON，不生成 board_pins.patch 代码补丁")
@@ -651,7 +652,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="多厂商模型单工程调用与网表一致性门禁自修复验证（仅限按量 API，严禁使用订阅套餐压测）",
         description="多厂商按量 API 单工程调用与门禁自修复验证。合规红线：严禁将 Token Plan / Coding Plan 订阅套餐（含 sk-sp-）用于自动化压测。",
     )
-    p_bench.add_argument("project_dir", nargs="?", help=".eprj3 工程目录或索引文件路径")
+    p_bench.add_argument("project_dir", nargs="?", help=".eprj3 工程目录、索引文件或 .epro2 压缩包路径")
     p_bench.add_argument("--provider", default="aliyun_qwen", help="预置厂商 ID（默认 aliyun_qwen）")
     p_bench.add_argument("--model", help="覆盖默认模型名")
     p_bench.add_argument("--base-url", help="覆盖 API Base URL")
@@ -702,6 +703,12 @@ def main(argv: list[str] | None = None) -> int:
                 print(f'示例命令: python -m pinbridge_eda analyze "{sample_dir}" --compact --json', file=sys.stderr)
             if exc.suggested_diff_pairs:
                 print(f"改版对比示例: {exc.suggested_diff_pairs[0]['suggested_command']}", file=sys.stderr)
+        return 2
+    except Epro2FormatError as exc:
+        if getattr(args, "json", False):
+            print(json.dumps({"ok": False, "code": exc.code, "error": str(exc)}, ensure_ascii=False, indent=2))
+        else:
+            print(f"错误 [{exc.code}]: {exc}", file=sys.stderr)
         return 2
     except (LcedaBridgeError, LlmClientError, ValueError, FileNotFoundError) as exc:
         if getattr(args, "json", False):

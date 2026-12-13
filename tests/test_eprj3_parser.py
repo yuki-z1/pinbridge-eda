@@ -5,8 +5,12 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
+from pinbridge_eda import epro2_loader
+from pinbridge_eda.epro2_loader import Epro2FormatError
 from pinbridge_eda.eprj3_parser import (
     MultiProjectParentError,
     discover_child_projects,
@@ -323,6 +327,170 @@ class TestEprj3Parser(unittest.TestCase):
             fallback_res = parse_eprj3_project(root)
             self.assertEqual(len(fallback_res["schematics"]), 2)
             self.assertEqual(len(fallback_res["pcbs"]), 2)
+
+    def _build_synthetic_epru_text(self, proj_title: str = "SynthEpro2") -> str:
+        fp_uuid = "1122334455667788"
+        sym_mcu_uuid = "aa11223344556677"
+        sym_res_uuid = "bb11223344556677"
+        dev_mcu_uuid = "cc11223344556677"
+        dev_res_uuid = "dd11223344556677"
+        lines = [
+            '{"type":"DOCHEAD","ticket":1}||{"docType":"CONFIG","uuid":"cfg1","user":{"uuid":"usr1"}}|',
+            '{"type":"META","ticket":2,"id":"META"}||{"defaultSheet":"page1"}|',
+            '{"type":"UNIVERSAL","ticket":3,"id":"UNIVERSAL"}||{"unit":"mil"}|',
+            '{"type":"DOCHEAD","ticket":1}||{"docType":"BOARD","uuid":"brd1"}|',
+            '{"type":"META","ticket":2,"id":"META"}||{"title":"Board1_1","zIndex":1}|',
+            '{"type":"DOCHEAD","ticket":1}||{"docType":"SCH","uuid":"sch1"}|',
+            '{"type":"META","ticket":2,"id":"META"}||{"title":"MainSch","board":"brd1"}|',
+            f'{{"type":"DOCHEAD","ticket":1}}||{{"docType":"FOOTPRINT","uuid":"{fp_uuid}"}}|',
+            '{"type":"META","ticket":2,"id":"META"}||{"title":"LQFP-48"}|',
+            '{"type":"PAD","ticket":3,"id":"pad1"}||{"padNum":"1"}|',
+            f'{{"type":"DOCHEAD","ticket":1}}||{{"docType":"SYMBOL","uuid":"{sym_mcu_uuid}"}}|',
+            '{"type":"META","ticket":2,"id":"META"}||{"docType":2}|',
+            '{"type":"CANVAS","ticket":3,"id":"CANVAS"}||{"yAxisDirection":"up"}|',
+            '{"type":"PIN","ticket":4,"id":"mp1"}||{"x":20,"y":0}|',
+            '{"type":"ATTR","ticket":5,"id":"ma1"}||{"parentId":"mp1","key":"Pin Number","value":"10"}|',
+            '{"type":"ATTR","ticket":6,"id":"ma2"}||{"parentId":"mp1","key":"Pin Name","value":"PA0"}|',
+            '{"type":"PIN","ticket":7,"id":"mp2"}||{"x":-20,"y":0}|',
+            '{"type":"ATTR","ticket":8,"id":"ma3"}||{"parentId":"mp2","key":"Pin Number","value":"24"}|',
+            '{"type":"ATTR","ticket":9,"id":"ma4"}||{"parentId":"mp2","key":"Pin Name","value":"VDD"}|',
+            '{"type":"PIN","ticket":10,"id":"mp3"}||{"x":-20,"y":-10}|',
+            '{"type":"ATTR","ticket":11,"id":"ma5"}||{"parentId":"mp3","key":"Pin Number","value":"23"}|',
+            '{"type":"ATTR","ticket":12,"id":"ma6"}||{"parentId":"mp3","key":"Pin Name","value":"VSS"}|',
+            '{"type":"PIN","ticket":13,"id":"mp4"}||{"x":20,"y":-10}|',
+            '{"type":"ATTR","ticket":14,"id":"ma7"}||{"parentId":"mp4","key":"Pin Number","value":"11"}|',
+            '{"type":"ATTR","ticket":15,"id":"ma8"}||{"parentId":"mp4","key":"Pin Name","value":"PA1"}|',
+            '{"type":"PIN","ticket":16,"id":"mp5"}||{"x":20,"y":-20}|',
+            '{"type":"ATTR","ticket":17,"id":"ma9"}||{"parentId":"mp5","key":"Pin Number","value":"12"}|',
+            '{"type":"ATTR","ticket":18,"id":"ma10"}||{"parentId":"mp5","key":"Pin Name","value":"PA2"}|',
+            '{"type":"PIN","ticket":19,"id":"mp6"}||{"x":20,"y":-30}|',
+            '{"type":"ATTR","ticket":20,"id":"ma11"}||{"parentId":"mp6","key":"Pin Number","value":"13"}|',
+            '{"type":"ATTR","ticket":21,"id":"ma12"}||{"parentId":"mp6","key":"Pin Name","value":"PA3"}|',
+            '{"type":"PIN","ticket":22,"id":"mp7"}||{"x":20,"y":-40}|',
+            '{"type":"ATTR","ticket":23,"id":"ma13"}||{"parentId":"mp7","key":"Pin Number","value":"14"}|',
+            '{"type":"ATTR","ticket":24,"id":"ma14"}||{"parentId":"mp7","key":"Pin Name","value":"PA4"}|',
+            '{"type":"PIN","ticket":25,"id":"mp8"}||{"x":20,"y":-50}|',
+            '{"type":"ATTR","ticket":26,"id":"ma15"}||{"parentId":"mp8","key":"Pin Number","value":"15"}|',
+            '{"type":"ATTR","ticket":27,"id":"ma16"}||{"parentId":"mp8","key":"Pin Name","value":"PA5"}|',
+            f'{{"type":"DOCHEAD","ticket":1}}||{{"docType":"SYMBOL","uuid":"{sym_res_uuid}"}}|',
+            '{"type":"META","ticket":2,"id":"META"}||{"docType":2}|',
+            '{"type":"CANVAS","ticket":3,"id":"CANVAS"}||{"yAxisDirection":"up"}|',
+            '{"type":"PIN","ticket":4,"id":"rp1"}||{"x":-10,"y":0}|',
+            '{"type":"ATTR","ticket":5,"id":"ra1"}||{"parentId":"rp1","key":"Pin Number","value":"1"}|',
+            '{"type":"ATTR","ticket":6,"id":"ra2"}||{"parentId":"rp1","key":"Pin Name","value":"1"}|',
+            f'{{"type":"DOCHEAD","ticket":1}}||{{"docType":"DEVICE","uuid":"{dev_mcu_uuid}"}}|',
+            f'{{"type":"META","ticket":2,"id":"META"}}||{{"title":"STM32F103C8T6","attributes":{{"Symbol":"{sym_mcu_uuid}","Footprint":"{fp_uuid}","Name":"={{Manufacturer Part}}","Manufacturer Part":"STM32F103C8T6","Supplier Part":"C8734","JLCPCB Part Class":"Extended Part"}}}}|',
+            f'{{"type":"DOCHEAD","ticket":1}}||{{"docType":"DEVICE","uuid":"{dev_res_uuid}"}}|',
+            f'{{"type":"META","ticket":2,"id":"META"}}||{{"title":"R_1K","attributes":{{"Symbol":"{sym_res_uuid}","Name":"1k","Supplier Footprint":"0603","Supplier Part":"C21190","JLCPCB Part Class":"Basic Part"}}}}|',
+            '{"type":"DOCHEAD","ticket":1}||{"docType":"SCH_PAGE","uuid":"page1"}|',
+            '{"type":"META","ticket":2,"id":"META"}||{"title":"P1","schematic":"sch1"}|',
+            '{"type":"CANVAS","ticket":3,"id":"CANVAS"}||{"yAxisDirection":"up"}|',
+            '{"type":"COMPONENT","ticket":4,"id":"u1"}||{"x":100,"y":100}|',
+            '{"type":"ATTR","ticket":5,"id":"ua1"}||{"parentId":"u1","key":"Designator","value":"U1"}|',
+            f'{{"type":"ATTR","ticket":6,"id":"ua2"}}||{{"parentId":"u1","key":"Device","value":"{dev_mcu_uuid}"}}|',
+            f'{{"type":"ATTR","ticket":7,"id":"ua3"}}||{{"parentId":"u1","key":"Symbol","value":"{sym_mcu_uuid}"}}|',
+            '{"type":"COMPONENT","ticket":8,"id":"r1"}||{"x":200,"y":100}|',
+            '{"type":"ATTR","ticket":9,"id":"ra11"}||{"parentId":"r1","key":"Designator","value":"R1"}|',
+            f'{{"type":"ATTR","ticket":10,"id":"ra12"}}||{{"parentId":"r1","key":"Device","value":"{dev_res_uuid}"}}|',
+            f'{{"type":"ATTR","ticket":11,"id":"ra13"}}||{{"parentId":"r1","key":"Symbol","value":"{sym_res_uuid}"}}|',
+            '{"type":"WIRE","ticket":12,"id":"w1"}||{"zIndex":1}|',
+            '{"type":"LINE","ticket":13,"id":"l1"}||{"startX":120,"startY":100,"endX":190,"endY":100,"lineGroup":"w1"}|',
+            '{"type":"ATTR","ticket":14,"id":"wa1"}||{"parentId":"w1","key":"NET","value":"LED_STATUS"}|',
+            '{"type":"DOCHEAD","ticket":1}||{"docType":"PCB","uuid":"pcb1"}|',
+            '{"type":"META","ticket":2,"id":"META"}||{"title":"MainPCB","board":"brd1"}|',
+            '{"type":"LAYER","ticket":3,"id":"1"}||{"id":1,"name":"TopLayer"}|',
+            '{"type":"LAYER","ticket":4,"id":"2"}||{"id":2,"name":"BottomLayer"}|',
+            '{"type":"COMPONENT","ticket":5,"id":"pc1"}||{"x":10,"y":10}|',
+            '{"type":"ATTR","ticket":6,"id":"pa1"}||{"parentId":"pc1","key":"Designator","value":"U1"}|',
+            '{"type":"PAD_NET","ticket":7,"id":"pn1"}||{"componentId":"pc1","pad":"10","net":"LED_STATUS"}|',
+        ]
+        return "\n".join(lines) + "\n"
+
+    def test_epro2_and_epru_parse_and_temp_cleanup(self) -> None:
+        epru_text = self._build_synthetic_epru_text("SynthEpro2")
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            epro2_file = work / "SynthEpro2.epro2"
+            with zipfile.ZipFile(epro2_file, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("project2.json", json.dumps({"title": "SynthEpro2", "introduction": "demo"}))
+                zf.writestr("SynthEpro2.epru", epru_text)
+
+            before_dirs = set(Path(tempfile.gettempdir()).glob("pinbridge_epro2_*"))
+            parsed = parse_eprj3_project(epro2_file)
+            after_dirs = set(Path(tempfile.gettempdir()).glob("pinbridge_epro2_*"))
+
+            self.assertEqual(before_dirs, after_dirs, "解包临时目录必须在解析完成后彻底清理")
+            self.assertEqual(parsed.get("source_format"), "epro2")
+            self.assertEqual(parsed["project_root"], str(epro2_file))
+            self.assertEqual(parsed["project_meta"]["name"], "SynthEpro2")
+            self.assertEqual(parsed["warnings"], [])
+            self.assertEqual(len(parsed["schematics"]), 1)
+            self.assertEqual(len(parsed["pcbs"]), 1)
+            self.assertEqual(len(parsed["schematics"][0]["components"]), 2)
+            self.assertNotIn("pinbridge_epro2_", json.dumps(parsed, ensure_ascii=False))
+            self.assertEqual(sorted(p.name for p in work.iterdir()), ["SynthEpro2.epro2"])
+
+            # 直读 .epru 文本流
+            epru_file = work / "SynthEpro2.epru"
+            epru_file.write_text(epru_text, encoding="utf-8")
+            parsed_epru = parse_eprj3_project(epru_file)
+            self.assertEqual(parsed_epru.get("source_format"), "epru")
+            self.assertEqual(len(parsed_epru["schematics"][0]["components"]), 2)
+
+    def test_epro2_security_and_error_guards(self) -> None:
+        epru_text = self._build_synthetic_epru_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+
+            # 1. Zip Slip 路径穿越拦截
+            zip_slip = work / "slip.epro2"
+            with zipfile.ZipFile(zip_slip, "w") as zf:
+                zf.writestr("../evil.epru", epru_text)
+            with self.assertRaises(Epro2FormatError) as ctx_slip:
+                parse_eprj3_project(zip_slip)
+            self.assertEqual(ctx_slip.exception.code, "EPRO2_ZIP_SLIP")
+
+            # 2. 密码加密包拦截（在 ZIP Local/Central 头设置加密标记 bit 0）
+            encrypted_zip = work / "encrypted.epro2"
+            with zipfile.ZipFile(encrypted_zip, "w") as zf:
+                zf.writestr("board.epru", epru_text)
+            raw_zip = bytearray(encrypted_zip.read_bytes())
+            for sig, flag_off in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+                pos = 0
+                while True:
+                    hit = raw_zip.find(sig, pos)
+                    if hit == -1:
+                        break
+                    raw_zip[hit + flag_off] |= 0x01
+                    pos = hit + 4
+            encrypted_zip.write_bytes(bytes(raw_zip))
+            with self.assertRaises(Epro2FormatError) as ctx_enc:
+                parse_eprj3_project(encrypted_zip)
+            self.assertEqual(ctx_enc.exception.code, "EPRO2_ENCRYPTED")
+
+            # 3. 损坏格式拦截
+            corrupted = work / "broken.epro2"
+            corrupted.write_bytes(b"NOT_A_ZIP_ARCHIVE_CONTENT")
+            with self.assertRaises(Epro2FormatError) as ctx_bad:
+                parse_eprj3_project(corrupted)
+            self.assertEqual(ctx_bad.exception.code, "EPRO2_CORRUPTED")
+
+            # 4. 缺失 .epru 拦截
+            missing_epru = work / "empty.epro2"
+            with zipfile.ZipFile(missing_epru, "w") as zf:
+                zf.writestr("project2.json", "{}")
+            with self.assertRaises(Epro2FormatError) as ctx_miss:
+                parse_eprj3_project(missing_epru)
+            self.assertEqual(ctx_miss.exception.code, "EPRO2_MISSING_EPRU")
+
+            # 5. 超大文件体积拦截
+            big_zip = work / "huge.epro2"
+            with zipfile.ZipFile(big_zip, "w") as zf:
+                zf.writestr("huge.epru", epru_text)
+            with patch.object(epro2_loader, "MAX_EPRO2_SINGLE_FILE_BYTES", 32):
+                with self.assertRaises(Epro2FormatError) as ctx_big:
+                    parse_eprj3_project(big_zip)
+                self.assertEqual(ctx_big.exception.code, "EPRO2_TOO_LARGE")
 
 
 if __name__ == "__main__":

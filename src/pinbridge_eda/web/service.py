@@ -31,6 +31,7 @@ from pinbridge_eda.eda_bridge import (
     resolve_project_file,
 )
 from pinbridge_eda.eprj3_parser import parse_eprj3_project
+from pinbridge_eda.epro2_loader import Epro2FormatError, MAX_EPRO2_ARCHIVE_BYTES, is_epro2_path
 from pinbridge_eda.firmware_gen import (
     generate_firmware_bundle,
     prepend_llm_source_banner,
@@ -77,14 +78,24 @@ def _slugify(name: str) -> str:
 
 
 def validate_project_path(path_str: str) -> Path:
-    """校验用户显式传入的工程目录或 .eprj3 文件，防误选超大目录。"""
+    """校验用户显式传入的工程目录、.eprj3 文件或 .epro2 工程压缩包，防误选超大目录。"""
     clean = (path_str or "").strip().strip('"').strip("'")
     if not clean:
-        raise ValueError("请先提供有效的工程目录或 .eprj3 文件路径")
+        raise ValueError("请先提供有效的工程目录、.eprj3 索引文件或 .epro2 工程文件路径")
 
     target = Path(clean)
     if not target.exists():
         raise FileNotFoundError(f"工程路径不存在: {target}")
+
+    if target.is_file() and is_epro2_path(target):
+        file_size = target.stat().st_size
+        if file_size > MAX_EPRO2_ARCHIVE_BYTES:
+            limit_mb = MAX_EPRO2_ARCHIVE_BYTES // (1024 * 1024)
+            raise Epro2FormatError(
+                f"工程文件 {target.name} 体积超过安全上限（>{limit_mb} MB），已拒绝读取。",
+                code="EPRO2_TOO_LARGE",
+            )
+        return target
 
     scan_dir = target.parent if target.is_file() else target
     if not scan_dir.is_dir():
@@ -375,8 +386,13 @@ def pick_project_dialog(mode: str = "dir") -> dict[str, Any]:
             pass
         if mode == "file":
             selected = filedialog.askopenfilename(
-                title="选择嘉立创工程文件夹或 .eprj3 索引文件",
-                filetypes=[("嘉立创工程索引", "*.eprj3"), ("所有文件", "*.*")],
+                title="选择嘉立创 .eprj3 索引或网页导出的 .epro2 工程文件",
+                filetypes=[
+                    ("嘉立创工程文件", "*.eprj3 *.epro2 *.epru"),
+                    ("嘉立创工程索引", "*.eprj3"),
+                    ("嘉立创工程压缩包", "*.epro2 *.epru"),
+                    ("所有文件", "*.*"),
+                ],
             )
         else:
             selected = filedialog.askdirectory(title="选择包含 .eprj3 的完整工程文件夹")
@@ -1120,6 +1136,16 @@ def run_highlight(
         project_file: Path | None = None
         if project_path:
             validated = validate_project_path(project_path)
+            if validated.is_file() and is_epro2_path(validated):
+                return {
+                    "ok": False,
+                    "offline": True,
+                    "auto_opened": False,
+                    "message": (
+                        "当前加载的是离线 .epro2 工程归档，仅支持工作台画布预览定位；"
+                        "如需联动嘉立创客户端画布高亮，请打开本地 .eprj3 工程文件夹。"
+                    ),
+                }
             project_file = resolve_project_file(validated)
 
         sessions = list_sessions()

@@ -466,15 +466,15 @@
 <div class="modal" id="pathModal" data-role="path-modal">
   <div class="modal-card">
     <h3>打开本地工程</h3>
-    <p>选择<b>包含 .eprj3 的工程文件夹</b>或直接选 <code>.eprj3</code> 文件，工作台会在本机只读解析，绝不上传。</p>
+    <p>支持选择<b>包含 .eprj3 的工程文件夹</b>，或直接选择 <code>.eprj3</code> / 网页另存的 <code>.epro2</code> 文件，工作台会在本机只读解析，绝不上传。</p>
     <div class="field" style="margin-top:18px">
       <label class="label" for="pathInput">工程路径</label>
-      <input class="input" id="pathInput" type="text" placeholder="例如：D:/eda/rev3-4layer" autocomplete="off" spellcheck="false">
-      <div class="help" id="pathHelp">支持直接粘贴路径（右键“复制文件地址”自动去引号），或点下方系统选择框。</div>
+      <input class="input" id="pathInput" type="text" placeholder="例如：D:/eda/rev3-4layer 或 D:/eda/ProPrj_board.epro2" autocomplete="off" spellcheck="false">
+      <div class="help" id="pathHelp">支持直接粘贴 .eprj3 目录或 .epro2 文件路径（自动去引号），或点下方系统选择框。</div>
     </div>
     <div class="modal-foot">
       <button class="btn ghost" id="btnPickDir" data-role="pick-dir-dialog" type="button">选择文件夹…</button>
-      <button class="btn ghost" id="btnPickFile" data-role="pick-file-dialog" type="button">选 .eprj3 文件…</button>
+      <button class="btn ghost" id="btnPickFile" data-role="pick-file-dialog" type="button">选 .eprj3 / .epro2 文件…</button>
       <span style="flex:1"></span>
       <button class="btn ghost" id="pathCancel" type="button">取消</button>
       <button class="btn" id="pathOk" data-role="confirm-path" type="button">打开</button>

@@ -358,8 +358,8 @@
 
     html += '<div class="menu-sep"></div>';
     html += '<button class="menu-item" data-pick-path="__open__" type="button"><span>' +
-      '<span class="t">打开本地工程文件夹 / .eprj3…</span>' +
-      '<span class="s">本机只读解析，绝不扫描个人工程目录</span>' +
+      '<span class="t">打开本地 .eprj3 / .epro2 工程…</span>' +
+      '<span class="s">支持 .eprj3 目录或网页另存的 .epro2 文件（本地只读解析）</span>' +
       "</span></button>";
 
     $("projMenu").innerHTML = html;
@@ -2451,8 +2451,8 @@
     $("pathInput").value = "";
     $("pathHelp").className = "help";
     $("pathHelp").textContent = S.pickTarget === "main"
-      ? "支持直接粘贴路径（自动去引号），或点下方系统选择框。"
-      : ("正在为改版对比挑选「" + S.pickTarget.toUpperCase() + "」工程目录或 .eprj3 文件。");
+      ? "支持直接输入 .eprj3 工程目录或网页导出的 .epro2 文件路径（自动去引号），或点下方系统选择框。"
+      : ("正在为改版对比挑选「" + S.pickTarget.toUpperCase() + "」工程目录、.eprj3 或 .epro2 文件。");
     setTimeout(function () { $("pathInput").focus(); }, 40);
   }
   function closePathModal() { $("pathModal").classList.remove("open"); }
@@ -2557,7 +2557,7 @@
       var v = $("pathInput").value.trim().replace(/^["']+|["']+$/g, "");
       if (!v) {
         $("pathHelp").className = "help err";
-        $("pathHelp").textContent = "请先填写工程目录或 .eprj3 文件路径。";
+        $("pathHelp").textContent = "请先填写工程目录、.eprj3 索引或 .epro2 文件路径。";
         return;
       }
       closePathModal();

@@ -16,6 +16,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from pinbridge_eda.epro2_loader import is_epro2_path, open_epro2_as_eprj3_dir
+
 _TEMPLATE_RE = re.compile(r"^=\{(.+?)\}$")
 _HEX16_RE = re.compile(r"^[0-9a-f]{16}$", re.IGNORECASE)
 _SKIP_SCAN_DIRS = frozenset(
@@ -821,6 +823,8 @@ def discover_child_projects(
 def _resolve_project_root(target: Path) -> tuple[Path, bool]:
     """解析工程根目录；若用户误选进子目录（如 sch/ 或 sch/MainSch/），自动向上查找工程根。"""
     if not target.exists():
+        if is_epro2_path(target):
+            raise FileNotFoundError(f"工程文件不存在: {target}")
         missing_root = target.parent if target.suffix.lower() == ".eprj3" else target
         raise FileNotFoundError(f"工程目录不存在: {missing_root}")
 
@@ -898,10 +902,32 @@ def _build_file_checklist(
     ]
 
 
-def parse_eprj3_project(project_path: str | Path) -> dict[str, Any]:
-    """扫描并解析整个 .eprj3 文件夹工程，返回结构化工程摘要、文件清单与告警。"""
-    target = Path(project_path)
-    root_dir, resolved_from_subdir = _resolve_project_root(target)
+def _redact_temp_root_in_result(result: dict[str, Any], tmp_root: Path, archive_path: Path) -> None:
+    """将解包临时目录前缀替换为归档相对标识，防止临时绝对路径泄露到结果或报告。"""
+    resolved_tmp = tmp_root.resolve()
+    archive_label = archive_path.name
+
+    def _rewrite(raw_path: Any) -> str:
+        text = str(raw_path or "")
+        if not text:
+            return text
+        try:
+            rel = Path(text).resolve().relative_to(resolved_tmp)
+            return f"{archive_label}::{rel.as_posix()}"
+        except (OSError, ValueError):
+            return text
+
+    for group_key in ("schematics", "pcbs", "panels"):
+        for doc in result.get(group_key) or []:
+            if isinstance(doc, dict) and doc.get("path"):
+                doc["path"] = _rewrite(doc["path"])
+    for warn in result.get("warnings") or []:
+        if isinstance(warn, dict) and warn.get("file"):
+            warn["file"] = _rewrite(warn["file"])
+
+
+def _parse_eprj3_directory(root_dir: Path, resolved_from_subdir: bool) -> dict[str, Any]:
+    """解析已定位的 .eprj3 工程根目录。"""
 
     index_files = sorted(root_dir.glob("*.eprj3"))
     esch_files = sorted(root_dir.glob("sch/*/*.esch2"))
@@ -1068,3 +1094,21 @@ def parse_eprj3_project(project_path: str | Path) -> dict[str, Any]:
         "project_health": project_health,
         "warnings": warnings,
     }
+
+
+def parse_eprj3_project(project_path: str | Path) -> dict[str, Any]:
+    """扫描并解析 .eprj3 文件夹工程或原生 .epro2 / .epru 归档，返回结构化工程摘要、文件清单与告警。"""
+    target = Path(project_path)
+    if is_epro2_path(target):
+        if not target.exists() or not target.is_file():
+            raise FileNotFoundError(f"工程文件不存在: {target}")
+        with open_epro2_as_eprj3_dir(target) as tmp_root:
+            result = _parse_eprj3_directory(tmp_root, resolved_from_subdir=False)
+            _redact_temp_root_in_result(result, tmp_root, target)
+            result["project_root"] = str(target)
+            result["index_file"] = str(target)
+            result["source_format"] = target.suffix.lower().lstrip(".")
+            return result
+
+    root_dir, resolved_from_subdir = _resolve_project_root(target)
+    return _parse_eprj3_directory(root_dir, resolved_from_subdir=resolved_from_subdir)
