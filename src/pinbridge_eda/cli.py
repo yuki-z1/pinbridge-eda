@@ -213,9 +213,19 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
         }
 
     drc_zh = translate_drc_violations(drc_items=drc_items, diagnostics=analysis.get("diagnostics"))
+    has_unconnected_mcu_suspect = any(
+        it.get("code") == "MCU_UNCONNECTED_SUSPECT"
+        for it in ((analysis.get("diagnostics") or {}).get("issues") or [])
+    )
     live_hint = None
-    if not args.live and len(analysis.get("parse_warnings") or []) >= 3:
-        live_hint = "离线解析告警较多，建议追加 --live 参数连接嘉立创EDA专业版客户端读取实时网表兜底。"
+    if not args.live:
+        if has_unconnected_mcu_suspect:
+            live_hint = (
+                "主控解析连通率极端异常，可能存在未兼容的符号坐标变换或工程结构，"
+                "建议核对原图或改用嘉立创客户端导出网表（或追加 --live 核对）。"
+            )
+        elif len(analysis.get("parse_warnings") or []) >= 3:
+            live_hint = "离线解析告警较多，建议追加 --live 参数连接嘉立创EDA专业版客户端读取实时网表兜底。"
 
     payload = {
         **analysis,
@@ -299,7 +309,16 @@ def _cmd_generate(args: argparse.Namespace) -> int:
     )
     compact = {k: v for k, v in result.items() if k != "analysis"}
     compact["project_name"] = result["analysis"].get("project_name")
-    if len(result["analysis"].get("parse_warnings") or []) >= 3:
+    has_unconnected_mcu_suspect = any(
+        it.get("code") == "MCU_UNCONNECTED_SUSPECT"
+        for it in (((result.get("analysis") or {}).get("diagnostics") or {}).get("issues") or [])
+    )
+    if has_unconnected_mcu_suspect:
+        compact["live_fallback_hint"] = (
+            "主控解析连通率极端异常，可能存在未兼容的符号坐标变换或工程结构，"
+            "建议核对原图或改用嘉立创客户端导出网表（或追加 --live 核对）。"
+        )
+    elif len(result["analysis"].get("parse_warnings") or []) >= 3:
         compact["live_fallback_hint"] = "离线解析告警较多，建议先用 analyze --live 读取客户端实时网表核对。"
 
     if args.json:

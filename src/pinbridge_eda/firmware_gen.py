@@ -113,6 +113,7 @@ def translate_drc_violations(
         "FLOATING_COMPONENT_TERMINAL": "该二端外设器件仅连接了一端，另一端悬空未构成电流回路，请核对原理图是否漏画接地/电源/对端连线。",
         "PIN_COUNT_MISMATCH": "该器件原理图符号提取脚数少于封装标称脚数，请对照原厂数据手册补全引脚并逐脚核验物理编号后再打样或上电。",
         "PCB_NET_MISMATCH": "原理图与 PCB 焊盘网络分配存在差异，请在嘉立创EDA中执行「设计 -> 更新 PCB」并跑通原生 ERC/DRC。",
+        "MCU_UNCONNECTED_SUSPECT": "主控物理引脚较多但解析连通脚数为 0 或极端偏低，可能存在未兼容的符号坐标变换或工程结构；建议在嘉立创EDA专业版核对原图连线，或改用客户端导出网表 / 追加 --live 核对。",
     }
     for issue in (diagnostics or {}).get("issues") or []:
         code = issue.get("code", "DIAG")
@@ -151,17 +152,36 @@ def _classify_blocking_gate(analysis: dict[str, Any]) -> tuple[str | None, list[
             "原理图图纸为空或没有有效器件，请确认工程在嘉立创EDA中已保存后再试。",
         )
 
-    reasons: list[str] = []
+    sanity_reasons: list[str] = []
+    other_reasons: list[str] = []
     parse_warnings = analysis.get("parse_warnings") or []
     if parse_warnings:
-        reasons.append(f"存在 {len(parse_warnings)} 条 .eprj3 文件解析告警（疑似损坏或截断记录）")
+        other_reasons.append(f"存在 {len(parse_warnings)} 条 .eprj3 文件解析告警（疑似损坏或截断记录）")
     for issue in (analysis.get("diagnostics") or {}).get("issues") or []:
         if issue.get("severity") == "error":
-            reasons.append(f"{issue.get('code')}: {issue.get('message')}")
-    if reasons:
+            text = f"{issue.get('code')}: {issue.get('message')}"
+            if issue.get("code") == "MCU_UNCONNECTED_SUSPECT":
+                sanity_reasons.append(text)
+            else:
+                other_reasons.append(text)
+    if sanity_reasons and not other_reasons:
+        return (
+            "PARSE_SANITY_WARNING",
+            sanity_reasons,
+            "可能存在未兼容的符号坐标变换或工程结构，建议核对原图或改用嘉立创客户端导出网表"
+            "（也可尝试 analyze --live 读取客户端实时网表核对；确认无误时可加 --allow-warnings 强制生成）。",
+        )
+    if sanity_reasons and other_reasons:
         return (
             "ELECTRICAL_OR_PARSE_ERROR",
-            reasons,
+            sanity_reasons + other_reasons,
+            "检测到主控解析脱网嫌疑及其他文件解析告警/电气冲突；可能存在未兼容的符号坐标变换或工程结构，"
+            "建议先核对原图、修复冲突或改用嘉立创客户端导出网表。",
+        )
+    if other_reasons:
+        return (
+            "ELECTRICAL_OR_PARSE_ERROR",
+            other_reasons,
             "检测到文件解析告警或严重电气冲突。请先按诊断列表修好原理图连线或清理损坏记录；"
             "如果本地解析告警较多，也可尝试切换 --live 模式读取编辑器实时网表。",
         )

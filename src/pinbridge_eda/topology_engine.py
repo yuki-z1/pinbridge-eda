@@ -1735,6 +1735,44 @@ def run_schematic_diagnostics(
 
     if mcu:
         mcu_des = str(mcu.get("designator") or "MCU")
+        mcu_name = str(mcu.get("name") or "").strip()
+        mcu_pins = mcu.get("pins") or []
+        total_pins = int(mcu.get("total_pins") if mcu.get("total_pins") is not None else len(mcu_pins))
+        connected_pins = int(
+            mcu.get("connected_pins")
+            if mcu.get("connected_pins") is not None
+            else sum(1 for p in mcu_pins if p.get("net") is not None)
+        )
+        board_wire_count = sum(
+            max(int(s.get("wire_count") or 0), len(s.get("wire_segments") or []))
+            for s in (parsed_project.get("schematics") or [])
+        )
+        total_nets = len(nets)
+        is_zero_connected = total_pins >= 16 and connected_pins == 0
+        is_extreme_low_connected = total_pins >= 16 and connected_pins <= 1 and board_wire_count >= 4
+        if is_zero_connected or is_extreme_low_connected:
+            mcu_tag = f" ({mcu_name})" if mcu_name else ""
+            if connected_pins == 0:
+                msg = (
+                    f"解析自检异常：识别到主控 {mcu_des}{mcu_tag} 共 {total_pins} 脚，"
+                    f"但解析出的已连接网络引脚数为 0（全板共 {board_wire_count} 条导线 / {total_nets} 个网络）。"
+                    "可能存在未兼容的符号坐标变换或工程结构，建议核对原图或改用嘉立创客户端导出网表。"
+                )
+            else:
+                msg = (
+                    f"解析自检异常：识别到主控 {mcu_des}{mcu_tag} 共 {total_pins} 脚，"
+                    f"但仅解析出 {connected_pins} 脚接网（全板共 {board_wire_count} 条导线 / {total_nets} 个网络），连通比例极端异常。"
+                    "可能存在未兼容的符号坐标变换或工程结构，建议核对原图或改用嘉立创客户端导出网表。"
+                )
+            issues.append(
+                {
+                    "code": "MCU_UNCONNECTED_SUSPECT",
+                    "severity": "error",
+                    "message": msg,
+                    "targets": [mcu_des],
+                }
+            )
+
         components = topology.get("components") or {}
         seen_i2c_pullup_nets: set[str] = set()
         seen_floating_des: set[str] = set()
