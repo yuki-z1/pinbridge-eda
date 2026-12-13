@@ -1,15 +1,15 @@
 ---
 name: pinbridge-eda
 description: >-
-  面向嘉立创EDA专业版（.eprj3 工程与 lceda-pro CLI）的嵌入式引脚提取、板级自检代码生成、
-  硬件改版 Diff 同步与画布实时高亮技能。当用户需要将嘉立创原理图转为嵌入式引脚定义、检查
+  面向嘉立创EDA专业版（.eprj3 工程目录、网页导出的 .epro2/.epru 压缩包与 lceda-pro CLI）的嵌入式引脚提取、
+  板级自检代码生成、硬件改版 Diff 同步与画布实时高亮技能。当用户需要将嘉立创原理图转为嵌入式引脚定义、检查
   引脚冲突/悬空网络、对比两版工程改版差异或在编辑器中高亮定位器件时启用。
 ---
 
 # PinBridge-EDA Agent Skill（严厉执行规范）
 
 > **Agent 读写范围白名单 / 严禁翻读黑名单（最先看这里）**
-> - **只需看（白名单）**：仓库根目录 `AGENTS.md`（入口速查）与本文件 `skills/pinbridge-eda/SKILL.md`（唯一核心说明书）；只读 CLI 输出结果与用户指定的目标 `.eprj3` 工程（或 `examples/` 下指定样例）。
+> - **只需看（白名单）**：仓库根目录 `AGENTS.md`（入口速查）与本文件 `skills/pinbridge-eda/SKILL.md`（唯一核心说明书）；只读 CLI 输出结果与用户指定的目标 `.eprj3` 工程目录、`.epro2`/`.epru` 文件（或 `examples/` 下指定样例）。
 > - **严禁主动扫描、翻读、搜索或修改（黑名单）**：`setup_tools/`（仅供人类双击安装可选件）、`src/pinbridge_eda/web/` 及前端静态文件、`src/pinbridge_eda/` 内部 Python 源码正文（常规硬件任务禁止打开、阅读或搜索内部源码）、`tests/`、`benchmarks/`、`docs/`。**黑名单仅限制人工/Agent 阅读或检索源码正文，不影响按下方命令通过 `PYTHONPATH` 正常加载运行 CLI。**
 >
 > **跨目录免安装黑盒调用（支持 Git 克隆、ZIP 解压兜底 + 外部本地板子目录）**
@@ -84,8 +84,8 @@ description: >-
 - 一切硬件分析、校验与对比信息**只允许通过标准 CLI 黑盒命令获取**；所有必知规矩已全部写在本说明书中。
 
 ### 铁律 4 · 缺完整工程主动索要 & 致命错误阻断
-- **完整工程文件夹要求**：离线解析 `.eprj3` **MUST** 提供**完整的工程文件夹**（同时包含 `.eprj3` 索引文件以及配套的 `sch/*/*.esch2` 原理图/器件文件），**绝对不能只给单个孤立的 `.eprj3` 索引文件**。
-- **遇到残缺工程立即停手**：当用户只提供了单个 `.eprj3` 文件，或 `analyze` 返回 `is_orphan_index=true`、`has_schematics=false`、`status="incomplete"`、`total_components=0` 时，**MUST NOT** 猜测引脚或强行写代码；**MUST** 停下来用通俗大白话告诉用户缺少配套原理图与器件数据，并主动请求用户提供**完整工程文件夹路径与访问权限**后再继续。
+- **完整工程路径要求**：离线解析支持传入完整的 `.eprj3` 工程文件夹（同时包含 `.eprj3` 索引文件以及配套的 `sch/*/*.esch2` 原理图/器件文件），**也支持直接传入嘉立创专业版网页导出的 `.epro2`（含 `.epru`）工程文件**；若仅提供了单个孤立的 `.eprj3` 索引文件，则会明确拦截。
+- **遇到残缺/加密/损坏工程立即停手**：当用户只提供了单个孤立 `.eprj3` 文件，`analyze` 返回 `is_orphan_index=true`、`has_schematics=false`、`status="incomplete"`、`total_components=0`，或遇到密码加密/损坏的 `.epro2`（错误码 `EPRO2_ENCRYPTED` / `EPRO2_CORRUPTED`）时，**MUST NOT** 猜测引脚或强行写代码；**MUST** 停下来用通俗大白话告诉用户缺少配套原理图数据或需导出无密码版本后再继续。
 - **遇到多工程父目录处理规则（统一口径）**：当 `analyze` 返回错误码 `MULTI_PROJECT_PARENT_DIR` 时：
   - 若用户已在提示中**明确要求批量检查/处理全部工程**，则直接按 `discovered_projects` 逐个执行分析（若同时返回 `suggested_diff_pairs` 可顺便或直接调用 `diff` 做改版对比）；
   - 若用户只丢了一个包含多个工程的父目录且**未指明处理范围**，则直接列出 `discovered_projects`（及可选 `suggested_diff_pairs`）请用户选定目标子工程。
@@ -167,7 +167,7 @@ description: >-
 
 | 场景 | 标准命令 | 说明 |
 | :--- | :--- | :--- |
-| 精简查板（AI 写代码首选） | `analyze "<dir>" --compact --json` | ~7 KB，省略全量清单与 `layout_preview`，保留极性摘要、`power_on_review` 与专用脚标记 |
+| 精简查板（AI 写代码首选） | `analyze "<dir_or_epro2>" --compact --json` | 支持 `.eprj3` 目录与 `.epro2` 文件；~7–12 KB，省略全量清单与 `layout_preview` |
 | 供电审查（中档防爆上下文） | `analyze "<dir>" --review --json` | ~10–25 KB，保留 `--compact` 全部内容及 `power_summary` / `key_components`，剔除 `wires` 与坐标 |
 | 完整查板（全量坐标/图元） | `analyze "<dir>" --json` | 输出全量 `components`、`key_components`、`power_summary`、`wires`、`bounds` |
 | 联动编辑器在线提取 | `analyze "<dir>" --live --json` | 读取运行中的嘉立创EDA专业版在线网表与 DRC |

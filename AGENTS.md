@@ -4,7 +4,7 @@
 
 ## 1. 零依赖部署 & 跨目录黑盒调用
 - **免 `pip install`（支持 ZIP 解压兜底）**：若本机未克隆，执行 `git clone --depth 1 https://github.com/yuki-z1/pinbridge-eda.git`；网络受限时也允许通过仓库 ZIP 解压后直接以 `PYTHONPATH=<解压目录>/src` 加载运行（全程零第三方依赖，严禁 `pip install`）。
-- **只看白名单**：`AGENTS.md`、`skills/pinbridge-eda/SKILL.md`、CLI 输出与用户指定 `.eprj3` 目录。
+- **只看白名单**：`AGENTS.md`、`skills/pinbridge-eda/SKILL.md`、CLI 输出与用户指定 `.eprj3` 目录或 `.epro2`/`.epru` 文件。
 - **严禁打开阅读/搜索/修改（黑名单）**：`src/`、`tests/`、`benchmarks/`、`docs/`、`setup_tools/`（黑名单仅限制人工/Agent 翻读、搜索或修改内部源码正文，不影响通过 `PYTHONPATH` 正常调用 CLI）；严禁写入用户原始工程目录（产物统一写至用户指定输出目录或 `outputs/`）。
 - **Windows PowerShell**：`$env:PYTHONPATH = "<仓库路径>\src"; python -m pinbridge_eda <子命令> ...`
 - **Linux / macOS**：`PYTHONPATH="<仓库路径>/src" python3 -m pinbridge_eda <子命令> ...`
@@ -24,7 +24,7 @@
 ## 4. 四步闭环与「草稿交付 vs 上电放行」边界
 1. **三档按需取数**：写代码用 `analyze "<工程路径>" --compact --json`（~7 KB）；查电源链/稳压器/保险丝/关键器件首选 `analyze "<工程路径>" --review --json`（~10–25 KB，含 `power_summary`、`key_components`、`power_on_review`，剔除庞大坐标与导线）；仅需全量图元坐标时用完整 `analyze "<工程路径>" --json`。
 2. **异常分级处置与草稿/通电解耦边界**：
-   - `is_orphan_index=true` / `status="incomplete"`：停手并请用户补全含 `sch/` 的完整工程文件夹。
+   - `is_orphan_index=true` / `status="incomplete"`（或加密/损坏 `.epro2` 返回 `EPRO2_ENCRYPTED` / `EPRO2_CORRUPTED`）：停手并请用户补全含 `sch/` 的完整工程文件夹或导出无密码 `.epro2`。
    - 存在 `parse_warnings` 或 `severity=="error"`（如 `NET_CASE_MISMATCH`、`DUPLICATE_DESIGNATOR`）：禁止写代码，只输出人话定位与修复建议。
    - 工具返回 **`0 error`**（即使含 `I2C_MISSING_PULLUP`/`PIN_COUNT_MISMATCH`/`PCB_NET_MISMATCH` 等 `warning` 或无原生 DRC）：**仍默认交付 `board_pins.h` 与 `bringup_test.c` 草稿并跑 `verify`**；同时必须读取 `power_on_review`（`status="manual_review_required"`），醒目标明“草稿可生成 ≠ 硬件可安全通电”，严禁将工具 0 报错或 `verify ok: true` 误判为打样/通电放行。含 `.epcb2` 时关注 `pcb_consistency`；`diff` 关注 `FOOTPRINT_LCSC_MISMATCH`。
    - `mcu=null`（纯无源/电源板）：保留网表与 BOM 体检并跳过固件生成，提示冷门主控可用 `--mcu <位号>`。

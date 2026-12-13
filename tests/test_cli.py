@@ -14,7 +14,6 @@ from unittest.mock import patch
 
 from pinbridge_eda.cli import main
 from test_diff_engine import _write_eprj3_variant
-from test_eprj3_parser import TestEprj3Parser
 from test_topology_engine import _build_synthetic_board
 
 
@@ -450,7 +449,9 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertFalse((ro_out / "board_pins.patch").exists())
 
     def test_cli_full_pipeline_with_epro2_archive_and_error_handling(self) -> None:
-        helper = TestEprj3Parser()
+        import test_eprj3_parser
+
+        helper = test_eprj3_parser.TestEprj3Parser()
         v1_epru = helper._build_synthetic_epru_text("CliEpro2")
         v2_epru = v1_epru.replace('"value":"PA0"', '"value":"PA1"').replace('"value":"LED_STATUS"', '"value":"LED_V2"')
 

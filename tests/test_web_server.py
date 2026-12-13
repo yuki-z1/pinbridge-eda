@@ -1326,6 +1326,59 @@ class WebServerTest(unittest.TestCase):
         self.assertFalse(b_res["ok"])
         self.assertEqual(b_res["code"], "EPRO2_CORRUPTED")
 
+    def test_offline_locate_boundary_prevents_flicker(self) -> None:
+        from test_eprj3_parser import TestEprj3Parser
+
+        # 1) examples/02 轻量离线样例：client_sync_capability.supported 必须为 False
+        ex02 = ROOT / "examples" / "02_faulty_diagnostics_board"
+        c2, r2 = self._post_json("/api/analyze", {"project_path": str(ex02)})
+        self.assertEqual(c2, 200)
+        cap2 = r2.get("client_sync_capability") or {}
+        self.assertFalse(cap2.get("supported"))
+        self.assertIn("离线样例", cap2.get("reason", ""))
+
+        # 2) 含完整 profile.sheets 的真实 .eprj3 工程：supported 为 True
+        full_dir = Path(self._tmp.name) / "FullSyncBoard"
+        (full_dir / "sch" / "MainSch").mkdir(parents=True, exist_ok=True)
+        (full_dir / "FullSyncBoard.eprj3").write_text(
+            json.dumps({"name": "FullSyncBoard", "format": "folder", "profile": {"sheets": {"s1": {"title": "P1"}}}}),
+            encoding="utf-8",
+        )
+        (full_dir / "sch" / "MainSch" / "P1.esch2").write_text(
+            '{"type":"DOCHEAD","ticket":1}||{"docType":"SCH_PAGE"}|\n'
+            '{"type":"COMPONENT","ticket":2,"id":"c1"}||{"x":0,"y":0}|\n'
+            '{"type":"ATTR","ticket":3,"id":"a1"}||{"parentId":"c1","key":"Designator","value":"R1"}|\n',
+            encoding="utf-8",
+        )
+        c_full, r_full = self._post_json("/api/analyze", {"project_path": str(full_dir)})
+        self.assertEqual(c_full, 200)
+        self.assertTrue((r_full.get("client_sync_capability") or {}).get("supported"))
+
+        # 3) 合成 .epro2 归档：supported 为 False
+        epru_text = TestEprj3Parser()._build_synthetic_epru_text("CapEpro2")
+        epro2_path = Path(self._tmp.name) / "CapEpro2.epro2"
+        with zipfile.ZipFile(epro2_path, "w") as zf:
+            zf.writestr("CapEpro2.epru", epru_text)
+        c_ep, r_ep = self._post_json("/api/analyze", {"project_path": str(epro2_path)})
+        self.assertEqual(c_ep, 200)
+        cap_ep = r_ep.get("client_sync_capability") or {}
+        self.assertFalse(cap_ep.get("supported"))
+        self.assertIn(".epro2", cap_ep.get("reason", ""))
+
+        # 4) 前端静态断言：必须存在防闪烁同步判断与局部更新逻辑，不在诊断定位点击中无条件调 syncToEda
+        app_js = (SRC / "pinbridge_eda" / "web" / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("function getEdaSyncAvailability()", app_js)
+        self.assertIn("function updateCheckLocateVisuals()", app_js)
+        self.assertIn("avail.canAutoSync", app_js)
+        self.assertIn("avail.canManualSync", app_js)
+        self.assertIn("仅画布预览", app_js)
+        diag_click_m = re.search(r'\$\("diagList"\)\.addEventListener\("click"[\s\S]{0,900}?\}\);', app_js)
+        self.assertIsNotNone(diag_click_m)
+        diag_block = diag_click_m.group(0)
+        self.assertIn("updateCheckLocateVisuals()", diag_block)
+        self.assertNotIn("renderCheckPage()", diag_block)
+        self.assertIn("avail.canAutoSync", diag_block)
+
 
 if __name__ == "__main__":
     unittest.main()

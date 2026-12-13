@@ -61,4 +61,4 @@
 
 除上述 3 套内置轻量样例外，推荐开发者在本地使用以下官方开源工程进行复杂多页原理图压测：
 - **四层板样例**：`rev3-4layer`（`CH32V203C8T6`，294 器件、74 网络，已在仓库验收中实测 0 告警、0 误报且 `sdcc` 编译通过）。
-- **六层板大工程样例**：立创开源硬件平台 `pix-esp32-p4`（MIT 协议，7 页原理图、134 器件、80 网络），可在嘉立创EDA 客户端克隆导出 `.eprj3` 后运行 `pinbridge analyze` 与 `pinbridge generate` 实测。
+- **六层板大工程样例**：立创开源硬件平台 `pix-esp32-p4`（[`li-chuang-kai-fa-ban/project_tboybngb`](https://oshwhub.com/li-chuang-kai-fa-ban/project_tboybngb) & [`BitBrow/pix-esp32-p4`](https://github.com/BitBrow/pix-esp32-p4)，均为 **MIT License**，7 页原理图 / 134 器件 / 80 网络 / 490 焊盘），现已支持在本地直接对网页另存的 `.epro2` 文件（或导出的 `.eprj3` 文件夹）执行 `pinbridge analyze`、`generate` 与 `verify` 实测（0 误差 / 0 误报 / `signal_coverage=100%`）。

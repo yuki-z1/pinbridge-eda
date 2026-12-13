@@ -564,6 +564,28 @@ def _enrich_diagnostics(
     return items
 
 
+def _resolve_client_sync_capability(validated: Path, analysis: dict[str, Any]) -> dict[str, Any]:
+    """判断当前加载工程是否具备嘉立创客户端跨探针同步能力。"""
+    if validated.is_file() and is_epro2_path(validated):
+        return {
+            "supported": False,
+            "reason": "当前为离线 .epro2 工程归档，仅支持工作台画布预览定位",
+        }
+    try:
+        proj_file = resolve_project_file(validated)
+    except LcedaBridgeError:
+        return {
+            "supported": False,
+            "reason": "当前工程缺少 .eprj3 客户端索引配置，仅支持工作台画布预览定位",
+        }
+    if not has_client_project_profile(proj_file):
+        return {
+            "supported": False,
+            "reason": "当前为内置轻量离线样例，仅支持工作台画布预览定位；加载真实 .eprj3 工程时可同步客户端高亮",
+        }
+    return {"supported": True, "reason": ""}
+
+
 def run_analyze(
     project_path: str,
     mcu_designator: str | None = None,
@@ -627,6 +649,7 @@ def run_analyze(
         "analysis": analysis,
         "diagnostics_cards": diagnostics_cards,
         "smt_summary": smt_summary,
+        "client_sync_capability": _resolve_client_sync_capability(validated, analysis),
         "live": live_data,
         "live_fallback_hint": live_hint,
         "recent_projects": _normalize_recent_projects(load_recent_projects()),

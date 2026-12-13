@@ -5,7 +5,7 @@
 > 项目仓库（个人开源参赛作品，非嘉立创 / EasyEDA 官方出品）：<https://github.com/yuki-z1/pinbridge-eda>
 > 🎬 演示视频（B 站 `BV1krCizAE5V`）：<https://www.bilibili.com/video/BV1krCizAE5V/>
 
-面向 **嘉立创EDA专业版（`.eprj3` 工程格式 + `lceda-pro` CLI / 扩展 API）** 的嵌入式 **AI Agent** —— 让大模型基于真实原理图与 PCB 拓扑，完成**上电前电气风险核查、板级引脚与试机代码生成、外设驱动参考草稿、BOM 贴片省费分析与硬件改版影响排查**（与“AI 从零画板工具”互补，专治画完原理图后“不敢直接上电、手抄引脚易错、改版后固件脱节”三大痛点）。
+面向 **嘉立创EDA专业版（`.eprj3` 工程目录 + 原生直读网页另存 `.epro2`/`.epru` 压缩包 + `lceda-pro` CLI / 扩展 API）** 的嵌入式 **AI Agent** —— 让大模型基于真实原理图与 PCB 拓扑，完成**上电前电气风险核查、板级引脚与试机代码生成、外设驱动参考草稿、BOM 贴片省费分析与硬件改版影响排查**（与“AI 从零画板工具”互补，专治画完原理图后“不敢直接上电、手抄引脚易错、改版后固件脱节”三大痛点）。
 
 ## 快速选择使用方式
 
@@ -32,7 +32,7 @@
 
 PinBridge-EDA 为大模型配备了一组**专供 AI 调用的确定性小工具（帮 AI 省 Token、省时间、防编造引脚）**：
 
-1. **`.eprj3` 解析与分级网表压缩**：直读 `.eprj3` 多文档日志容器并剥离图元坐标与冗余电源连线，将 **294 器件真实四层板**从数十万字符原始数据压缩至 **`~7.8 KB`（`--compact` 精简模式）** 或 **`~12 KB`（`--review` 供电审查模式）**，大幅降低上下文消耗与响应耗时。
+1. **`.eprj3` / `.epro2` 原生解析与分级网表压缩**：原生支持直接读取 `.eprj3` 文件夹工程与嘉立创专业版网页另存的 `.epro2`（含 `.epru`）压缩包（免手动客户端转 `.eprj3`，内置防 Zip Slip、大文件与加密/损坏拦截及系统临时目录自动清理），剥离图元坐标与冗余电源连线，将 **294 器件 4 层板**压至 **`~7.8 KB`**，将 **7 页 134 器件 6 层板 `pix-esp32-p4`** 原始原理图（`3,874,785` chars）压缩至 **`11,925` chars（压缩率 99.69%）**，大幅降低上下文消耗与响应耗时。
 2. **结构化预检与改版降噪**：调用模型前先执行确定性预检，提前暴露大小写假连接（`NET_CASE_MISMATCH`）、重名位号（`DUPLICATE_DESIGNATOR`）、孤立 `.eprj3` 索引、脚数不匹配（`PIN_COUNT_MISMATCH`）、离线 PCB 焊盘比对（`pcb_consistency`）及改版换封装忘改 C 码（`FOOTPRINT_LCSC_MISMATCH`）；改版对比自动剔除平移、旋转与 `ticket` 编号噪音。
 3. **引脚网表一致性核验 + 本机 `SDCC`/`GCC` 编译门禁打回自修复**：模型生成代码后由确定性门禁逐行核对 `PIN_*_NUM` / `net=` 覆盖率与语法编译，首轮若编造或漏写引脚即精确打回报错触发模型自修复，全过程落盘为 `verify_trace.log` 与 `llm_trace.json`。
 4. **接入嘉立创官方 CLI（`4.1.123+`）**：检测到本机安装 `lceda-pro` 时，可通过官方扩展接口拉取在线网表、执行 `SCH_Drc.check`，并调用 `SCH_SelectControl.doCrossProbeSelect` / `doSelectPrimitives` 在编辑器画布中直接高亮定位问题器件。
@@ -74,7 +74,7 @@ PinBridge-EDA 为大模型配备了一组**专供 AI 调用的确定性小工具
 > 3. **跨目录黑盒 CLI 用法**：无需拷贝用户板子，直接设 `PYTHONPATH="<仓库路径>\src"`（Linux/macOS 为 `PYTHONPATH="<仓库路径>/src"`）调用 `python -m pinbridge_eda analyze "<工程路径>" --compact --json`，所有产物写入独立输出目录，绝不改动原始工程。
 > 4. **缺件先询后装，离线不阻断**：缺 `sdcc`/`gcc`/`clang` 或 `lceda-pro` 时不得擅自安装，继续走完基础工具链流程，并用简洁人话询问用户是否需要安装。
 
-- 搭配上方中文口令，把仓库地址 `https://github.com/yuki-z1/pinbridge-eda` 与本地 `.eprj3` 工程路径发给你的 AI 助理即可直接复用（使用个人对话额度或 Coding Plan / Token Plan 时无需在网页填写密钥）。
+- 搭配上方中文口令，把仓库地址 `https://github.com/yuki-z1/pinbridge-eda` 与本地 `.eprj3` 工程目录（或网页另存的 `.epro2` 文件路径）发给你的 AI 助理即可直接复用（使用个人对话额度或 Coding Plan / Token Plan 时无需在网页填写密钥）。
 
 <details>
 <summary>点击展开 AI Agent / Harness 详细接入说明</summary>
@@ -115,8 +115,8 @@ PinBridge-EDA 为大模型配备了一组**专供 AI 调用的确定性小工具
 
 | 维度 | 擅长且已验证（Supported） | 明确边界与优雅降级（Out of Scope / Graceful Fallback） |
 | :--- | :--- | :--- |
-| **工程格式** | 嘉立创EDA专业版 `.eprj3` 文件夹工程（V3/V4 日志容器）及 `lceda-pro` 客户端在线会话 | 仅给孤立 `.eprj3` 索引文件（缺同目录 `sch/`）时明确中文拦截并展示真实缺失清单，不误报主控缺失 |
-| **芯片与板型** | 含主控 MCU 的单板/多页原理图（已验证 **ARM Cortex-M** `STM32F103` 与 **RISC-V** `CH32V203` 4 层板） | 纯电源板/模拟板/接口转接板（无 MCU）保留网表与 BOM 体检并优雅跳过固件生成；冷门主控支持 `--mcu <位号>` 指定 |
+| **工程格式** | 嘉立创EDA专业版 `.eprj3` 文件夹工程（V3/V4 日志容器）、原生直读网页另存 `.epro2`（含 `.epru`）压缩包及 `lceda-pro` 客户端在线会话 | 仅给孤立 `.eprj3` 索引文件（缺同目录 `sch/`）或加密/损坏 `.epro2` 时明确中文拦截并展示真实诊断，不误报主控缺失 |
+| **芯片与板型** | 含主控 MCU 的单板/多页原理图（已验证 **ARM Cortex-M** `STM32F103`、**RISC-V** `CH32V203` 4 层板与 **RISC-V** `ESP32-P4` 6 层板） | 纯电源板/模拟板/接口转接板（无 MCU）保留网表与 BOM 体检并优雅跳过固件生成；冷门主控支持 `--mcu <位号>` 指定 |
 | **核心产出** | 电气假连接体检、网表核验版 `board_pins.h`、ANSI C `bringup_test.c`、中文 `report.md`、语义 Diff 补丁 | **不替代上游工具或人工从零画原理图/PCB 走线**；缺 `.epcb2` 时仅跳过 PCB 检查，不影响原理图主流程 |
 | **运行环境** | Windows / macOS / Linux（Python 3.10+ 标准库，零第三方依赖） | 无 `sdcc`/`gcc`/`clang` 时自动降级内置静态语法核对；无嘉立创客户端时自动进入离线 `.eprj3` 模式 |
 
@@ -126,8 +126,8 @@ PinBridge-EDA 为大模型配备了一组**专供 AI 调用的确定性小工具
 
 | 要素 | PinBridge-EDA 具体实现 |
 | :--- | :--- |
-| **1. 输入（Input）** | 嘉立创EDA专业版 `.eprj3` 工程目录（单页或多页原理图 `sch/*/*.esch2` + 可选 `pcb/*.epcb2`），或 V1/V2 两版工程对照目录 |
-| **2. EDA 操作（EDA Operation）** | **双模式联动**：① 离线直读 `.eprj3` 日志容器，执行 `DOCHEAD` 隔离、`ticket` 合并、`UnionFind` 网表拓扑恢复与假连接体检；② 检测到本机 `lceda-pro` CLI 时，通过 `open / invoke --ext-uuid eda` 拉取在线网表、`SCH_Drc.check` 并调用 `SCH_SelectControl.doCrossProbeSelect` / `doSelectPrimitives` 画布高亮定位 |
+| **1. 输入（Input）** | 嘉立创EDA专业版 `.eprj3` 工程目录（单页或多页原理图 `sch/*/*.esch2` + 可选 `pcb/*.epcb2`）、网页另存的 `.epro2`（含 `.epru`）文件，或 V1/V2 两版工程对照路径 |
+| **2. EDA 操作（EDA Operation）** | **双模式联动**：① 离线直读 `.eprj3` 日志容器或安全解包 `.epro2`（`.epru`），执行 `DOCHEAD` 隔离、`ticket` 合并、`UnionFind` 网表拓扑恢复与假连接体检；② 检测到本机 `lceda-pro` CLI 时，通过 `open / invoke --ext-uuid eda` 拉取在线网表、`SCH_Drc.check` 并调用 `SCH_SelectControl.doCrossProbeSelect` / `doSelectPrimitives` 画布高亮定位 |
 | **3. 输出（Output）** | 4 项确定性本地产物：`board_pins.h`（带 `@pinbridge` 真值锚点）、`bringup_test.c`（ANSI C 自检代码）、`report.md`（中文诊断与立创基础/扩展库 BOM 报告）、`verify_trace.log` / `llm_trace.json`（纠错与门禁日志）；改版场景输出 `board_pins.patch` 与 `diff_report.md`；按需大模型产出的 3 项高级功能（上电前安全核查 / 外设驱动模板 / BOM 优化建议） |
 | **4. 验收方法（Verification）** | ① `verify` 逐行网表一致性校验（校验 `PIN_*_NUM` 宏值与 `net=` 区分大小写 `100%` 覆盖全部非电源信号脚）；② 调用本机 C 编译器（`sdcc`/`gcc`/`clang`）联合编译或静态语法检查；③ 自动化单元测试全绿与真机 `cli_verification.json` 存证 |
 
@@ -183,7 +183,7 @@ PinBridge-EDA 在 **AI Agent 赛道**采用「**确定性引擎作底座与裁�
 
 ## 跨芯片架构 / 跨板型复用实证
 
-PinBridge-EDA 不绑定特定开发板或芯片厂商。除仓库内置 3 套 ARM 公开样例外，已实测跑通**嘉立创官方 RISC-V 四层开源大板 `rev3-4layer`**：
+PinBridge-EDA 不绑定特定开发板或芯片厂商。除仓库内置 3 套 ARM 公开样例外，已实测跑通**嘉立创官方参照 RISC-V 四层开源大板 `rev3-4layer`** 与 **立创开源硬件平台 RISC-V 六层板 `pix-esp32-p4`（直读 `.epro2` 原包实测全通）**：
 
 > 免 `pip install` 复现前置：克隆仓库并在根目录运行下方表格命令前，Windows PowerShell 先执行 `$env:PYTHONPATH = "src"`（CMD 执行 `set PYTHONPATH=src`，macOS/Linux 在命令前加 `PYTHONPATH=src`）。
 
@@ -193,7 +193,7 @@ PinBridge-EDA 不绑定特定开发板或芯片厂商。除仓库内置 3 套 AR
 | **`02_faulty_diagnostics_board`** | ARM Cortex-M3 (`STM32F103C8T6`) | 本仓库内置公开样例 (`MIT`) | 5 器件 / 7 网络；植入 5 类假连接/重名/损坏行缺陷 + 简化符号触发 `PIN_COUNT_MISMATCH`；安全门禁精准阻断（exit 1）并输出人话 `report.md` | `python -m pinbridge_eda generate examples/02_faulty_diagnostics_board --out outputs/ex02` |
 | **`03_revision_v1_v2`** | ARM Cortex-M3 (`STM32F103C8T6`) | 本仓库内置公开样例 (`MIT`) | V1: 3 器件 / 5 网络 → V2: 4 器件 / 6 网络；过滤 `(+240,+240)` 平移与 `+5000` ticket 噪音；精准检出 `PA0(Pin 10)→PA1(Pin 11)` 换脚与 2 处 BOM 变更 | `python -m pinbridge_eda diff examples/03_revision_v1_v2/v1 examples/03_revision_v1_v2/v2 --out outputs/ex03` |
 | **`rev3-4layer`**（四层开源大板） | **RISC-V** (`CH32V203C8T6`, LQFP-48) | 嘉立创官方参考仓库 [`using-easyeda-cli-to-design-pcb-with-ai`](https://github.com/easyeda/using-easyeda-cli-to-design-pcb-with-ai)（独立本地参照，未拷入主仓） | **294 器件**（基础库 30 / 扩展库 264）/ **74 网络** / `57` 内嵌库零告警；**20/20** 引脚 `100%` 覆盖、`sdcc` 0 报错；`JLCEDA Pro 4.1.123` 在联网表 `407,558` chars、`336` 在线图元与 `doCrossProbeSelect` 高亮全通 | 脱敏实测存证见 [cli_verification.json](docs/cli_verification.json) |
-| `pix-esp32-p4`（六层板压测） | RISC-V (`ESP32-P4`, 7 页原理图 / 134 器件) | 立创开源硬件平台 `pix-esp32-p4` (`MIT`) | *后续大板压测计划（尚未完成压测）* | 规划见 [examples/README.md](examples/README.md) |
+| **`pix-esp32-p4`**（6 层开源板 · 原包 `.epro2` 直读实测） | **RISC-V** (`ESP32-P4NRW32X`, 7 页原理图 / QFN-104) | 立创开源硬件平台 [`li-chuang-kai-fa-ban/project_tboybngb`](https://oshwhub.com/li-chuang-kai-fa-ban/project_tboybngb) & 证据仓 [`BitBrow/pix-esp32-p4`](https://github.com/BitBrow/pix-esp32-p4)（均 **MIT License**，独立本地参照，未拷入主仓） | **7 页原理图 / 134 器件 / 80 网络 / 490 焊盘 0 误差 / 0 误报**；`.esch2` `3,874,785` → `--compact` `11,925` chars（**压缩率 99.69%**）；直读 `.epro2` 与展开 `.eprj3` 指标 100% 一致；`generate` & `verify` 均退出码 0（`signal_coverage=100%` + `SDCC` 0 报错） | `python -m pinbridge_eda analyze ProPrj_pix-esp32-p4.epro2 --compact --json` & `generate ... --out outputs/p4` |
 
 ---
 
@@ -315,6 +315,7 @@ pinbridge-eda/
 │       ├── diff_engine.py         # 改版语义 Diff 引擎与 Unified Diff 补丁生成
 │       ├── eda_bridge.py          # lceda-pro 会话、在线网表、DRC 与画布高亮桥接
 │       ├── eprj3_parser.py        # .eprj3 多文档容器最终一致性解析器（含孤立索引防呆）
+│       ├── epro2_loader.py        # .epro2 / .epru 原生安全加载与临时目录托管展开器
 │       ├── firmware_gen.py        # board_pins.h / 自检代码生成、分级门禁与人话 DRC
 │       ├── llm_client.py          # 零依赖多厂商模型客户端（OpenAI/Anthropic、sk-sp- 错配拦截与高级功能 Prompt）
 │       ├── topology_engine.py     # 确定性网表拓扑恢复、坐标提取与假连接体检引擎
@@ -342,9 +343,10 @@ python -m unittest discover -s tests -v
 # 2) 探测本机 lceda-pro CLI 与 API 环境
 python -m pinbridge_eda probe
 
-# 3) 解析 .eprj3 工程并执行假连接体检（--compact 跳过大坐标与全量清单供 AI 快速取数；不加则为完整审查 JSON）
+# 3) 解析 .eprj3 工程或网页导出的 .epro2 文件并执行假连接体检（--compact 跳过大坐标与全量清单供 AI 快速取数；不加则为完整审查 JSON）
 python -m pinbridge_eda analyze examples/01_normal_stm32_board --compact --json
-python -m pinbridge_eda analyze --project <project_dir> --mcu U1 --live
+python -m pinbridge_eda analyze ProPrj_board.epro2 --compact --json
+python -m pinbridge_eda analyze --project <project_dir_or_epro2> --mcu U1 --live
 
 # 4) 生成 board_pins.h、bringup_test.c 与 report.md（可选 --provider 启用 LLM 自修复闭环）
 python -m pinbridge_eda generate examples/01_normal_stm32_board --out outputs/ex01_normal
@@ -375,7 +377,7 @@ python -m pinbridge_eda web --host 127.0.0.1 --port 8765
 
 ## 安全与隐私说明
 
-- **工程访问边界**：仅读取用户在命令或界面中显式指定的 `.eprj3` 工程目录，绝不扫描或上传用户的个人本地工程目录。
+- **工程访问边界**：仅读取用户在命令或界面中显式指定的 `.eprj3` 工程目录或 `.epro2`/`.epru` 文件（内置 Zip Slip 防护、加密/损坏拦截与系统临时目录自动清理），绝不扫描或上传用户的个人本地工程目录。
 - **凭据安全**：所有大模型 API Key 仅保存在本机用户目录 `~/.pinbridge-eda` 或环境变量中，绝不写入源码、日志或版本库；公开测试存证（[cli_verification.json](docs/cli_verification.json)）均已做脱敏处理。
 - **编辑器会话隔离**：仅对临时测试会话执行 `close --destroy`，绝不关闭用户手动打开的编辑器窗口。
 
@@ -388,3 +390,4 @@ python -m pinbridge_eda web --host 127.0.0.1 --port 8765
 
 - 本项目为个人独立开源参赛作品，基于 [MIT License](LICENSE) 开源，**非嘉立创 / EasyEDA 官方出品**。
 - 跨板型实测所用的四层开源电路板 `rev3-4layer` 源自嘉立创官方开源参考仓库 [`using-easyeda-cli-to-design-pcb-with-ai`](https://github.com/easyeda/using-easyeda-cli-to-design-pcb-with-ai)（仅本地对照验证，未拷入主仓源码）。
+- 六层开源电路板 `pix-esp32-p4` 源自立创开源硬件平台 [`li-chuang-kai-fa-ban/project_tboybngb`](https://oshwhub.com/li-chuang-kai-fa-ban/project_tboybngb) 及配套证据仓 [`BitBrow/pix-esp32-p4`](https://github.com/BitBrow/pix-esp32-p4)（均为 **MIT License**，仅本地对照验证，未拷入主仓源码或原包）。

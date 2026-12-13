@@ -135,6 +135,7 @@
     running: false,
     ranOnce: false,
     syncing: false,
+    syncTimerId: null,
     file: "pins",
     traceMode: "timeline",
     advPanelOpen: false,
@@ -829,29 +830,7 @@
     }
 
     // 3. 右栏真实坐标画布定位预览
-    var tones = {};
-    var focusPart = null;
-    if (S.locatePart) {
-      var curCard = cards.find(function (c) { return c.id === S.locateId; });
-      var tone = curCard ? (curCard.severity === "bad" ? "bad" : "warn") : "ok";
-      tones[S.locatePart] = tone;
-      focusPart = S.locatePart;
-      $("canvasTip").textContent = "已定位：" + S.locatePart + (curCard ? " · " + curCard.title : " · 器件高亮");
-    } else {
-      $("canvasTip").textContent = cards.length
-        ? "点左边诊断的「定位」，或点击画布中的异常器件，即可聚焦并联动嘉立创定位。"
-        : "当前工程未发现电路异常，无需定位或高亮故障器件。";
-    }
-    var preview = ana.layout_preview || { components: [], wires: [], bounds: {} };
-    if (!(preview.components || []).length) {
-      $("canvasBox").innerHTML = '<div class="empty" style="border:0;background:transparent"><b>暂无可绘制器件坐标</b></div>';
-    } else {
-      $("canvasBox").innerHTML = renderBoardSvg(preview, tones, ana.project_name + " · " + (mcu ? mcu.name : "无主控"), "cvSvg", focusPart) +
-        '<button class="cv-reset hidden" id="cvReset" type="button">复位视图</button>';
-      var focusRect = focusPart && LAYOUT_CACHE.cvSvg ? LAYOUT_CACHE.cvSvg[focusPart] : null;
-      animateViewBox("cvSvg", focusRect ? focusBoxForRect(focusRect) : DEFAULT_VB, "cvReset");
-    }
-    updateSyncButton();
+    renderCheckCanvasArea();
 
     // 4. 嘉立创贴片省钱摘要
     var smt = data.smt_summary || { basic_count: 0, extended_count: 0, other_count: 0, total_count: 0, extended_items: [] };
@@ -941,24 +920,107 @@
     return !!(part && ref && part === ref);
   }
 
+  function getEdaSyncAvailability() {
+    var eda = (S.status && S.status.eda) || {};
+    var cap = (S.analyzeData && S.analyzeData.client_sync_capability) || null;
+    if (!eda.cli_found) {
+      return {
+        canAutoSync: false,
+        canManualSync: false,
+        mode: "no_cli",
+        tip: "未检测到本机嘉立创EDA客户端，已在工作台画布预览定位"
+      };
+    }
+    if (cap && cap.supported === false) {
+      return {
+        canAutoSync: false,
+        canManualSync: false,
+        mode: "offline_sample",
+        tip: cap.reason || "当前工程为离线样例或归档，仅支持工作台画布预览定位"
+      };
+    }
+    if (eda.connected) {
+      return {
+        canAutoSync: true,
+        canManualSync: true,
+        mode: "connected",
+        tip: "将高亮同步到嘉立创真实画布"
+      };
+    }
+    return {
+      canAutoSync: false,
+      canManualSync: true,
+      mode: "standby",
+      tip: "点击可在嘉立创客户端打开当前工程并定位高亮"
+    };
+  }
+
+  function renderCheckCanvasArea() {
+    var data = S.analyzeData;
+    var ana = data && data.analysis;
+    if (!ana) return;
+    var cards = data.diagnostics_cards || [];
+    var mcu = ana.mcu;
+    var tones = {};
+    var focusPart = null;
+    if (S.locatePart) {
+      var curCard = cards.find(function (c) { return c.id === S.locateId; });
+      var tone = curCard ? (curCard.severity === "bad" ? "bad" : "warn") : "ok";
+      tones[S.locatePart] = tone;
+      focusPart = S.locatePart;
+      var avail = getEdaSyncAvailability();
+      var suffix = avail.canAutoSync ? "" : "（工作台画布预览）";
+      $("canvasTip").textContent = "已定位：" + S.locatePart + (curCard ? " · " + curCard.title : " · 器件高亮") + suffix;
+    } else {
+      $("canvasTip").textContent = cards.length
+        ? "点左边诊断的「定位」，或点击画布中的异常器件，即可在预览中聚焦。"
+        : "当前工程未发现电路异常，无需定位或高亮故障器件。";
+    }
+    var preview = ana.layout_preview || { components: [], wires: [], bounds: {} };
+    if (!(preview.components || []).length) {
+      $("canvasBox").innerHTML = '<div class="empty" style="border:0;background:transparent"><b>暂无可绘制器件坐标</b></div>';
+    } else {
+      $("canvasBox").innerHTML = renderBoardSvg(preview, tones, ana.project_name + " · " + (mcu ? mcu.name : "无主控"), "cvSvg", focusPart) +
+        '<button class="cv-reset hidden" id="cvReset" type="button">复位视图</button>';
+      var focusRect = focusPart && LAYOUT_CACHE.cvSvg ? LAYOUT_CACHE.cvSvg[focusPart] : null;
+      animateViewBox("cvSvg", focusRect ? focusBoxForRect(focusRect) : DEFAULT_VB, "cvReset");
+    }
+    updateSyncButton();
+  }
+
+  function updateCheckLocateVisuals() {
+    Array.prototype.forEach.call($("diagList").querySelectorAll(".diag[data-diag]"), function (el) {
+      el.classList.toggle("active", el.getAttribute("data-diag") === S.locateId);
+    });
+    renderCheckCanvasArea();
+  }
+
   function updateSyncButton() {
     var btn = $("btnSync");
     if (!btn || S.syncing) return;
     var hasFindings = checkHasFindings();
     var mcuStatic = isCheckMcu(S.locatePart) && !hasFindings;
-    var off = isIncompleteProject() || !S.locatePart || mcuStatic;
+    var avail = getEdaSyncAvailability();
+    var boundaryOff = !avail.canManualSync;
+    var off = isIncompleteProject() || !S.locatePart || mcuStatic || boundaryOff;
     btn.classList.remove("ok");
     btn.classList.toggle("is-off", off);
     if (mcuStatic) {
       btn.title = "当前无异常器件需要高亮（主控仅作静态标识）";
+      btn.textContent = "同步到嘉立创画布";
+    } else if (!avail.canManualSync) {
+      btn.title = avail.tip;
+      btn.textContent = "仅画布预览";
     } else if (!hasFindings && !S.locatePart) {
       btn.title = "当前工程未发现电路异常，无需同步高亮故障器件";
-    } else if (off) {
+      btn.textContent = "同步到嘉立创画布";
+    } else if (!S.locatePart) {
       btn.title = "先点左边诊断「定位」，或点击画布中的异常器件";
+      btn.textContent = "同步到嘉立创画布";
     } else {
-      btn.title = "将高亮同步到嘉立创真实画布";
+      btn.title = avail.tip;
+      btn.textContent = "同步到嘉立创画布";
     }
-    btn.textContent = "同步到嘉立创画布";
   }
 
   /* =========================================================
@@ -2258,6 +2320,11 @@
     });
     stopLlmTimer();
     stopAdvTimer();
+    if (S.syncTimerId) {
+      clearTimeout(S.syncTimerId);
+      S.syncTimerId = null;
+    }
+    S.syncing = false;
     S.llmRunning = false;
     S.advTasks = {};
     S.analyzeData = null;
@@ -2461,29 +2528,55 @@
     opts = opts || {};
     if (S.syncing) return Promise.resolve(null);
     var btn = opts.button || null;
+    if (S.syncTimerId) {
+      clearTimeout(S.syncTimerId);
+      S.syncTimerId = null;
+    }
     S.syncing = true;
     if (btn) {
       btn.disabled = true;
       btn.innerHTML = '<svg class="spin" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" stroke-dasharray="26 12"/></svg><span>打开工程定位中…</span>';
     }
     return Api.highlight(targets, null, projectPath).then(function (res) {
+      if (res && res.offline) {
+        S.syncing = false;
+        if (btn) {
+          btn.disabled = false;
+          updateSyncButton();
+        }
+        if (!opts.silentOffline) {
+          toast(res.message || "已在工作台画布预览中完成定位", "warn");
+        }
+        return res;
+      }
       if (btn) {
         btn.disabled = false;
-        btn.classList.add("ok");
-        btn.innerHTML = res.offline ? "已预览定位" : "✓ 已跳转定位";
+        if (res && res.ok) {
+          btn.classList.add("ok");
+          btn.innerHTML = "✓ 已跳转定位";
+        } else {
+          updateSyncButton();
+        }
       }
-      if (!(opts.silentOffline && res.offline)) {
-        toast(res.message || "已定位", res.offline ? "warn" : undefined);
+      if (res && res.message) {
+        toast(res.message, res.ok ? undefined : "warn");
       }
-      if (!res.offline) {
-        Api.getStatus().then(function (st) {
-          if (st && st.ok) {
-            S.status = st;
-            renderTop();
-          }
-        }).catch(function () {});
+      Api.getStatus().then(function (st) {
+        if (st && st.ok) {
+          S.status = st;
+          renderTop();
+          updateSyncButton();
+        }
+      }).catch(function () {});
+      if (res && res.ok) {
+        S.syncTimerId = setTimeout(function () {
+          S.syncing = false;
+          S.syncTimerId = null;
+          updateSyncButton();
+        }, 1200);
+      } else {
+        S.syncing = false;
       }
-      setTimeout(function () { S.syncing = false; updateSyncButton(); }, 1200);
       return res;
     }).catch(function (err) {
       S.syncing = false;
@@ -2613,17 +2706,18 @@
       if (S.locateId === nextId) {
         S.locateId = null;
         S.locatePart = null;
-        renderCheckPage();
+        updateCheckLocateVisuals();
         toast("已取消定位");
         return;
       }
       S.locateId = nextId;
       S.locatePart = b.getAttribute("data-part");
-      renderCheckPage();
-      toast("已定位到 " + S.locatePart);
-      var eda = S.status && S.status.eda;
-      if (!S.syncing && eda && eda.cli_found && S.projectPath && !isIncompleteProject() && S.locatePart) {
-        syncToEda({ components: [S.locatePart] }, S.projectPath, { button: $("btnSync"), silentOffline: false });
+      updateCheckLocateVisuals();
+      var avail = getEdaSyncAvailability();
+      if (!S.syncing && avail.canAutoSync && S.projectPath && !isIncompleteProject() && S.locatePart) {
+        syncToEda({ components: [S.locatePart] }, S.projectPath, { button: $("btnSync"), silentOffline: true });
+      } else {
+        toast("已定位到 " + S.locatePart + (avail.canManualSync ? "" : "（工作台离线预览）"));
       }
     });
     $("diagList").addEventListener("mouseover", function (e) {
@@ -2660,28 +2754,33 @@
       if (S.locatePart === pid && S.locateId === nextId) {
         S.locatePart = null;
         S.locateId = null;
-        renderCheckPage();
+        updateCheckLocateVisuals();
         toast("已取消定位");
         return;
       }
       S.locatePart = pid;
       S.locateId = nextId;
-      renderCheckPage();
+      updateCheckLocateVisuals();
       if (match) {
         var cardEl = document.querySelector('#diagList .diag[data-diag="' + match.id + '"]');
         if (cardEl) cardEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
       }
-      var eda = S.status && S.status.eda;
-      if (!S.syncing && eda && eda.cli_found && S.projectPath && !isIncompleteProject()) {
-        syncToEda({ components: [pid] }, S.projectPath, { button: $("btnSync"), silentOffline: false });
+      var avail = getEdaSyncAvailability();
+      if (!S.syncing && avail.canAutoSync && S.projectPath && !isIncompleteProject()) {
+        syncToEda({ components: [pid] }, S.projectPath, { button: $("btnSync"), silentOffline: true });
       } else {
-        toast("已定位到 " + pid);
+        toast("已定位到 " + pid + (avail.canManualSync ? "" : "（工作台离线预览）"));
       }
     });
 
     $("btnSync").addEventListener("click", function () {
       if (!checkHasFindings() && isCheckMcu(S.locatePart)) {
         toast("当前无异常器件需要高亮（主控仅作静态标识）", "warn");
+        return;
+      }
+      var avail = getEdaSyncAvailability();
+      if (!avail.canManualSync) {
+        toast(avail.tip, "warn");
         return;
       }
       if (S.syncing || isIncompleteProject() || !S.locatePart) {
