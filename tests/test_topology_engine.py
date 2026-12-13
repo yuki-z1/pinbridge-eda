@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 from pinbridge_eda.eprj3_parser import parse_eprj3_project
+from pinbridge_eda.firmware_gen import generate_firmware_bundle
 from pinbridge_eda.topology_engine import _detect_pcb_layers, analyze_project, build_project_topology, transform_pin_tip
 
 
@@ -1933,6 +1934,438 @@ class TestTopologyEngine(unittest.TestCase):
             self.assertIn(frozenset({"UART_TX", "URAT_TX"}), typos)
             self.assertIn(frozenset({"SD_CD", "SD_CMD"}), typos)
             self.assertIn(frozenset({"OSC_IN", "OSD_IN"}), typos)
+
+    def test_typec_cc_missing_pulldown_detects_floating_and_allows_resistor_or_pd_ic(self) -> None:
+        """验证 Type-C 缺少 CC1/CC2 下拉电阻或 PD 芯片时告警，有电阻/PD 芯片及非连接器 IC 零误报。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "typec_cc_demo"
+            (root / "sch" / "Main").mkdir(parents=True, exist_ok=True)
+            (root / "TypecDemo.eprj3").write_text(json.dumps({"name": "TypecDemo"}), encoding="utf-8")
+
+            lines = [
+                # 4 脚 Type-C 简版符号（VBUS/CC1/CC2/GND）
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_typec"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"docType":2}|',
+            ]
+            for idx, (pname, y) in enumerate((("VBUS", 0), ("CC1", 10), ("CC2", 20), ("GND", 30)), start=1):
+                lines.extend([
+                    f'{{"type":"PIN","ticket":{10 + idx * 3},"id":"tp{idx}"}}||{{"x":0,"y":{y}}}|',
+                    f'{{"type":"ATTR","ticket":{11 + idx * 3},"id":"ta{idx}n"}}||{{"parentId":"tp{idx}","key":"Pin Number","value":"{idx}"}}|',
+                    f'{{"type":"ATTR","ticket":{12 + idx * 3},"id":"ta{idx}m"}}||{{"parentId":"tp{idx}","key":"Pin Name","value":"{pname}"}}|',
+                ])
+            # 2 脚电阻符号
+            lines.extend([
+                '{"type":"DOCHEAD","ticket":30}||{"docType":"SYMBOL","uuid":"sym_res"}|',
+                '{"type":"META","ticket":31,"id":"META"}||{"docType":2}|',
+                '{"type":"PIN","ticket":32,"id":"rp1"}||{"x":0,"y":0}|',
+                '{"type":"ATTR","ticket":33,"id":"ra1"}||{"parentId":"rp1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":34,"id":"ra2"}||{"parentId":"rp1","key":"Pin Name","value":"1"}|',
+                '{"type":"PIN","ticket":35,"id":"rp2"}||{"x":0,"y":10}|',
+                '{"type":"ATTR","ticket":36,"id":"ra3"}||{"parentId":"rp2","key":"Pin Number","value":"2"}|',
+                '{"type":"ATTR","ticket":37,"id":"ra4"}||{"parentId":"rp2","key":"Pin Name","value":"2"}|',
+                # 8 脚正常供电的 MCU + PD/管理 IC 复用符号（含 CC1/CC2 脚）
+                '{"type":"DOCHEAD","ticket":40}||{"docType":"SYMBOL","uuid":"sym_ic8"}|',
+                '{"type":"META","ticket":41,"id":"META"}||{"docType":2}|',
+            ])
+            ic_pins = ["PA0", "PA1", "PA2", "PA3", "CC1", "CC2", "VDD", "GND"]
+            for idx, pname in enumerate(ic_pins, start=1):
+                lines.extend([
+                    f'{{"type":"PIN","ticket":{50 + idx * 3},"id":"ip{idx}"}}||{{"x":0,"y":{idx * 10}}}|',
+                    f'{{"type":"ATTR","ticket":{51 + idx * 3},"id":"ia{idx}n"}}||{{"parentId":"ip{idx}","key":"Pin Number","value":"{idx}"}}|',
+                    f'{{"type":"ATTR","ticket":{52 + idx * 3},"id":"ia{idx}m"}}||{{"parentId":"ip{idx}","key":"Pin Name","value":"{pname}"}}|',
+                ])
+
+            lines.extend([
+                '{"type":"DOCHEAD","ticket":100}||{"docType":"SCH_PAGE"}|',
+                '{"type":"META","ticket":101,"id":"META"}||{"title":"P1"}|',
+                # 健康 MCU U1（x=0, y=0）供电接地与 PA0 接好
+                '{"type":"COMPONENT","ticket":102,"id":"u1"}||{"x":0,"y":0}|',
+                '{"type":"ATTR","ticket":103,"id":"u1a"}||{"parentId":"u1","key":"Designator","value":"U1"}|',
+                '{"type":"ATTR","ticket":104,"id":"u1b"}||{"parentId":"u1","key":"Name","value":"STM32F103C8T6"}|',
+                '{"type":"ATTR","ticket":105,"id":"u1c"}||{"parentId":"u1","key":"Symbol","value":"sym_ic8"}|',
+                '{"type":"WIRE","ticket":106,"id":"wu1a"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":107,"id":"lu1a"}||{"startX":0,"startY":10,"endX":20,"endY":10,"lineGroup":"wu1a"}|',
+                '{"type":"ATTR","ticket":108,"id":"wua1"}||{"parentId":"wu1a","key":"NET","value":"LED_OUT"}|',
+                '{"type":"WIRE","ticket":109,"id":"wu1v"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":110,"id":"lu1v"}||{"startX":0,"startY":70,"endX":20,"endY":70,"lineGroup":"wu1v"}|',
+                '{"type":"ATTR","ticket":111,"id":"wuv1"}||{"parentId":"wu1v","key":"NET","value":"VCC_5V"}|',
+                '{"type":"WIRE","ticket":112,"id":"wu1g"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":113,"id":"lu1g"}||{"startX":0,"startY":80,"endX":20,"endY":80,"lineGroup":"wu1g"}|',
+                '{"type":"ATTR","ticket":114,"id":"wug1"}||{"parentId":"wu1g","key":"NET","value":"GND"}|',
+                # USB1（正例）：Type-C 的 CC1 悬空、CC2 打 NC
+                '{"type":"COMPONENT","ticket":120,"id":"usb1"}||{"x":100,"y":0}|',
+                '{"type":"ATTR","ticket":121,"id":"ub1a"}||{"parentId":"usb1","key":"Designator","value":"USB1"}|',
+                '{"type":"ATTR","ticket":122,"id":"ub1b"}||{"parentId":"usb1","key":"Name","value":"TYPE-C 16PIN"}|',
+                '{"type":"ATTR","ticket":123,"id":"ub1c"}||{"parentId":"usb1","key":"Symbol","value":"sym_typec"}|',
+                '{"type":"ATTR","ticket":124,"id":"ub1nc"}||{"parentId":"usb1-tp3","key":"NO_CONNECT","value":"yes"}|',
+                # USB2（反例 1）：Type-C 的 CC1/CC2 分别接 R1/R2 下拉至 GND
+                '{"type":"COMPONENT","ticket":130,"id":"usb2"}||{"x":200,"y":0}|',
+                '{"type":"ATTR","ticket":131,"id":"ub2a"}||{"parentId":"usb2","key":"Designator","value":"USB2"}|',
+                '{"type":"ATTR","ticket":132,"id":"ub2b"}||{"parentId":"usb2","key":"Name","value":"TYPE-C 16PIN"}|',
+                '{"type":"ATTR","ticket":133,"id":"ub2c"}||{"parentId":"usb2","key":"Symbol","value":"sym_typec"}|',
+                '{"type":"COMPONENT","ticket":134,"id":"r1"}||{"x":240,"y":10}|',
+                '{"type":"ATTR","ticket":135,"id":"r1a"}||{"parentId":"r1","key":"Designator","value":"R1"}|',
+                '{"type":"ATTR","ticket":136,"id":"r1b"}||{"parentId":"r1","key":"Value","value":"5.1k"}|',
+                '{"type":"ATTR","ticket":137,"id":"r1c"}||{"parentId":"r1","key":"Symbol","value":"sym_res"}|',
+                '{"type":"COMPONENT","ticket":138,"id":"r2"}||{"x":260,"y":20}|',
+                '{"type":"ATTR","ticket":139,"id":"r2a"}||{"parentId":"r2","key":"Designator","value":"R2"}|',
+                '{"type":"ATTR","ticket":140,"id":"r2b"}||{"parentId":"r2","key":"Value","value":"5.1k"}|',
+                '{"type":"ATTR","ticket":141,"id":"r2c"}||{"parentId":"r2","key":"Symbol","value":"sym_res"}|',
+                '{"type":"WIRE","ticket":142,"id":"wcc1"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":143,"id":"lcc1"}||{"startX":200,"startY":10,"endX":240,"endY":10,"lineGroup":"wcc1"}|',
+                '{"type":"WIRE","ticket":144,"id":"wcc2"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":145,"id":"lcc2"}||{"startX":200,"startY":20,"endX":260,"endY":20,"lineGroup":"wcc2"}|',
+                # USB3（反例 2）：Type-C 的 CC1/CC2 连至 PD 控制器 U2
+                '{"type":"COMPONENT","ticket":150,"id":"usb3"}||{"x":300,"y":0}|',
+                '{"type":"ATTR","ticket":151,"id":"ub3a"}||{"parentId":"usb3","key":"Designator","value":"USB3"}|',
+                '{"type":"ATTR","ticket":152,"id":"ub3b"}||{"parentId":"usb3","key":"Name","value":"USB_C_RECEPTACLE"}|',
+                '{"type":"ATTR","ticket":153,"id":"ub3c"}||{"parentId":"usb3","key":"Symbol","value":"sym_typec"}|',
+                '{"type":"COMPONENT","ticket":154,"id":"u2"}||{"x":350,"y":0}|',
+                '{"type":"ATTR","ticket":155,"id":"u2a"}||{"parentId":"u2","key":"Designator","value":"U2"}|',
+                '{"type":"ATTR","ticket":156,"id":"u2b"}||{"parentId":"u2","key":"Name","value":"PD_CTRL"}|',
+                '{"type":"ATTR","ticket":157,"id":"u2c"}||{"parentId":"u2","key":"Symbol","value":"sym_ic8"}|',
+                '{"type":"WIRE","ticket":158,"id":"wpd1"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":159,"id":"lpd1"}||{"startX":300,"startY":10,"endX":350,"endY":50,"lineGroup":"wpd1"}|',
+                '{"type":"ATTR","ticket":160,"id":"wpda1"}||{"parentId":"wpd1","key":"NET","value":"PD_CC1"}|',
+                '{"type":"WIRE","ticket":161,"id":"wpd2"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":162,"id":"lpd2"}||{"startX":300,"startY":20,"endX":350,"endY":60,"lineGroup":"wpd2"}|',
+                '{"type":"ATTR","ticket":163,"id":"wpda2"}||{"parentId":"wpd2","key":"NET","value":"PD_CC2"}|',
+                # U3（反例 3）：非连接器 IC（带 CC1/CC2 悬空脚）不得误触发 Type-C 检测
+                '{"type":"COMPONENT","ticket":170,"id":"u3"}||{"x":450,"y":0}|',
+                '{"type":"ATTR","ticket":171,"id":"u3a"}||{"parentId":"u3","key":"Designator","value":"U3"}|',
+                '{"type":"ATTR","ticket":172,"id":"u3b"}||{"parentId":"u3","key":"Name","value":"CHARGER_IC_TYPEC"}|',
+                '{"type":"ATTR","ticket":173,"id":"u3c"}||{"parentId":"u3","key":"Symbol","value":"sym_ic8"}|',
+            ])
+            (root / "sch" / "Main" / "P1.esch2").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            res = analyze_project(root, include_layout_preview=False)
+            cc_issues = [i for i in res["diagnostics"]["issues"] if i["code"] == "TYPEC_CC_MISSING_PULLDOWN"]
+            self.assertEqual(len(cc_issues), 1, cc_issues)
+            self.assertEqual(cc_issues[0]["severity"], "warning")
+            self.assertIn("USB1", cc_issues[0]["targets"])
+
+            gen = generate_firmware_bundle(root, Path(tmp) / "out_typec")
+            self.assertTrue(gen["ok"], gen)
+            self.assertFalse(gen["blocked"])
+            report_md = Path(gen["files"]["report"]).read_text(encoding="utf-8")
+            self.assertIn("TYPEC_CC_MISSING_PULLDOWN", report_md)
+            self.assertIn("5.1kΩ", report_md)
+
+    def test_ic_power_pin_unconnected_blocks_mcu_warns_peripheral_and_detects_board_hollow(self) -> None:
+        """验证主控核心供电悬空阻断生成、外设模块电源悬空报 warning、高悬空板触发风险、接好电源或排针零误报。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+
+            def _build_proj(name: str, extra_lines: list[str]) -> Path:
+                proj = base / name
+                (proj / "sch" / "Main").mkdir(parents=True, exist_ok=True)
+                (proj / f"{name}.eprj3").write_text(json.dumps({"name": name}), encoding="utf-8")
+                sym_lines = [
+                    '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_ic8"}|',
+                    '{"type":"META","ticket":2,"id":"META"}||{"docType":2}|',
+                ]
+                for idx, pname in enumerate(("PA0", "PA1", "PA2", "PA3", "PA4", "PA5", "VDD", "GND"), start=1):
+                    sym_lines.extend([
+                        f'{{"type":"PIN","ticket":{10 + idx * 3},"id":"p{idx}"}}||{{"x":0,"y":{idx * 10}}}|',
+                        f'{{"type":"ATTR","ticket":{11 + idx * 3},"id":"a{idx}n"}}||{{"parentId":"p{idx}","key":"Pin Number","value":"{idx}"}}|',
+                        f'{{"type":"ATTR","ticket":{12 + idx * 3},"id":"a{idx}m"}}||{{"parentId":"p{idx}","key":"Pin Name","value":"{pname}"}}|',
+                    ])
+                sym_lines.extend([
+                    '{"type":"DOCHEAD","ticket":100}||{"docType":"SCH_PAGE"}|',
+                    '{"type":"META","ticket":101,"id":"META"}||{"title":"P1"}|',
+                ])
+                (proj / "sch" / "Main" / "P1.esch2").write_text(
+                    "\n".join(sym_lines + extra_lines) + "\n", encoding="utf-8"
+                )
+                return proj
+
+            # 场景 A：主控 U1 仅接 PA0/PA1 与 GND，核心供电 VDD 未接且未标 NC -> error 并阻断
+            proj_mcu_bad = _build_proj(
+                "mcu_pwr_bad",
+                [
+                    '{"type":"COMPONENT","ticket":110,"id":"u1"}||{"x":0,"y":0}|',
+                    '{"type":"ATTR","ticket":111,"id":"u1a"}||{"parentId":"u1","key":"Designator","value":"U1"}|',
+                    '{"type":"ATTR","ticket":112,"id":"u1b"}||{"parentId":"u1","key":"Name","value":"STM32F103C8T6"}|',
+                    '{"type":"ATTR","ticket":113,"id":"u1c"}||{"parentId":"u1","key":"Symbol","value":"sym_ic8"}|',
+                    '{"type":"WIRE","ticket":120,"id":"w1"}||{"zIndex":1}|',
+                    '{"type":"LINE","ticket":121,"id":"l1"}||{"startX":0,"startY":10,"endX":30,"endY":10,"lineGroup":"w1"}|',
+                    '{"type":"ATTR","ticket":122,"id":"wa1"}||{"parentId":"w1","key":"NET","value":"SIG_0"}|',
+                    '{"type":"WIRE","ticket":123,"id":"w2"}||{"zIndex":1}|',
+                    '{"type":"LINE","ticket":124,"id":"l2"}||{"startX":0,"startY":20,"endX":30,"endY":20,"lineGroup":"w2"}|',
+                    '{"type":"ATTR","ticket":125,"id":"wa2"}||{"parentId":"w2","key":"NET","value":"SIG_1"}|',
+                    '{"type":"WIRE","ticket":126,"id":"w3"}||{"zIndex":1}|',
+                    '{"type":"LINE","ticket":127,"id":"l3"}||{"startX":0,"startY":80,"endX":30,"endY":80,"lineGroup":"w3"}|',
+                    '{"type":"ATTR","ticket":128,"id":"wa3"}||{"parentId":"w3","key":"NET","value":"GND"}|',
+                    # 板上另有完整 VCC_3V3 电源网络（确保具备完整电源上下文），而主控 U1 自身 VDD 脚仍漏连
+                    '{"type":"COMPONENT","ticket":129,"id":"pwr_flag"}||{"x":200,"y":0}|',
+                    '{"type":"ATTR","ticket":1291,"id":"pf1"}||{"parentId":"pwr_flag","key":"Global Net Name","value":"VCC_3V3"}|',
+                    '{"type":"WIRE","ticket":1292,"id":"w_pwr"}||{"zIndex":1}|',
+                    '{"type":"LINE","ticket":1293,"id":"l_pwr"}||{"startX":200,"startY":0,"endX":230,"endY":0,"lineGroup":"w_pwr"}|',
+                    '{"type":"ATTR","ticket":1294,"id":"wa_pwr"}||{"parentId":"w_pwr","key":"NET","value":"VCC_3V3"}|',
+                    '{"type":"COMPONENT","ticket":1295,"id":"u_aux"}||{"x":230,"y":-10}|',
+                    '{"type":"ATTR","ticket":1296,"id":"ua_aux"}||{"parentId":"u_aux","key":"Designator","value":"U2"}|',
+                    '{"type":"ATTR","ticket":1297,"id":"ub_aux"}||{"parentId":"u_aux","key":"Name","value":"LDO_3V3"}|',
+                    '{"type":"ATTR","ticket":1298,"id":"uc_aux"}||{"parentId":"u_aux","key":"Symbol","value":"sym_ic8"}|',
+                    '{"type":"WIRE","ticket":1299,"id":"w_aux_v"}||{"zIndex":1}|',
+                    '{"type":"LINE","ticket":1300,"id":"l_aux_v"}||{"startX":230,"startY":60,"endX":250,"endY":60,"lineGroup":"w_aux_v"}|',
+                    '{"type":"ATTR","ticket":1301,"id":"wa_aux_v"}||{"parentId":"w_aux_v","key":"NET","value":"VCC_3V3"}|',
+                    '{"type":"WIRE","ticket":1302,"id":"w_aux_g"}||{"zIndex":1}|',
+                    '{"type":"LINE","ticket":1303,"id":"l_aux_g"}||{"startX":230,"startY":70,"endX":250,"endY":70,"lineGroup":"w_aux_g"}|',
+                    '{"type":"ATTR","ticket":1304,"id":"wa_aux_g"}||{"parentId":"w_aux_g","key":"NET","value":"GND"}|',
+                ],
+            )
+            res_bad = analyze_project(proj_mcu_bad, include_layout_preview=False)
+            pwr_bad = [i for i in res_bad["diagnostics"]["issues"] if i["code"] == "IC_POWER_PIN_UNCONNECTED"]
+            self.assertEqual(len(pwr_bad), 1, pwr_bad)
+            self.assertEqual(pwr_bad[0]["severity"], "error")
+            self.assertEqual(pwr_bad[0]["targets"], ["U1"])
+
+            gen_blocked = generate_firmware_bundle(proj_mcu_bad, base / "out_bad")
+            self.assertFalse(gen_blocked["ok"])
+            self.assertTrue(gen_blocked["blocked"])
+            self.assertEqual(gen_blocked["block_category"], "ELECTRICAL_OR_PARSE_ERROR")
+            gen_allow = generate_firmware_bundle(proj_mcu_bad, base / "out_allow", allow_warnings=True)
+            self.assertTrue(gen_allow["ok"], gen_allow)
+
+            # 场景 B：主控 U1 供电与地全接好；外设 U2 漏接 VDD（GND 已标 NC）-> 仅 U2 报 warning；健康 U3 与排针 J1 零误报
+            proj_periph = _build_proj(
+                "periph_pwr_warn",
+                [
+                    # U1 健康（接好常用 IO 与供电，避免触发全板高悬空检测）
+                    '{"type":"COMPONENT","ticket":110,"id":"u1"}||{"x":0,"y":0}|',
+                    '{"type":"ATTR","ticket":111,"id":"u1a"}||{"parentId":"u1","key":"Designator","value":"U1"}|',
+                    '{"type":"ATTR","ticket":112,"id":"u1b"}||{"parentId":"u1","key":"Name","value":"STM32F103C8T6"}|',
+                    '{"type":"ATTR","ticket":113,"id":"u1c"}||{"parentId":"u1","key":"Symbol","value":"sym_ic8"}|',
+                    '{"type":"WIRE","ticket":114,"id":"w1a"}||{"zIndex":1}|',
+                    '{"type":"LINE","ticket":115,"id":"l1a"}||{"startX":0,"startY":10,"endX":20,"endY":10,"lineGroup":"w1a"}|',
+                    '{"type":"ATTR","ticket":116,"id":"wa1a"}||{"parentId":"w1a","key":"NET","value":"LED_OUT"}|',
+                    '{"type":"WIRE","ticket":117,"id":"w1v"}||{"zIndex":1}|',
+                    '{"type":"LINE","ticket":118,"id":"l1v"}||{"startX":0,"startY":70,"endX":20,"endY":70,"lineGroup":"w1v"}|',
+                    '{"type":"ATTR","ticket":119,"id":"wa1v"}||{"parentId":"w1v","key":"NET","value":"VCC_3V3"}|',
+                    '{"type":"WIRE","ticket":120,"id":"w1g"}||{"zIndex":1}|',
+                    '{"type":"LINE","ticket":121,"id":"l1g"}||{"startX":0,"startY":80,"endX":20,"endY":80,"lineGroup":"w1g"}|',
+                    '{"type":"ATTR","ticket":122,"id":"wa1g"}||{"parentId":"w1g","key":"NET","value":"GND"}|',
+                    '{"type":"WIRE","ticket":123,"id":"w1b"}||{"zIndex":1}|',
+                    '{"type":"LINE","ticket":124,"id":"l1b"}||{"startX":0,"startY":20,"endX":20,"endY":20,"lineGroup":"w1b"}|',
+                    '{"type":"ATTR","ticket":125,"id":"wa1b"}||{"parentId":"w1b","key":"NET","value":"SIG_A"}|',
+                    '{"type":"WIRE","ticket":126,"id":"w1c"}||{"zIndex":1}|',
+                    '{"type":"LINE","ticket":127,"id":"l1c"}||{"startX":0,"startY":30,"endX":20,"endY":30,"lineGroup":"w1c"}|',
+                    '{"type":"ATTR","ticket":128,"id":"wa1c"}||{"parentId":"w1c","key":"NET","value":"SIG_B"}|',
+                    '{"type":"WIRE","ticket":129,"id":"w1d"}||{"zIndex":1}|',
+                    '{"type":"LINE","ticket":1291,"id":"l1d"}||{"startX":0,"startY":40,"endX":20,"endY":40,"lineGroup":"w1d"}|',
+                    '{"type":"ATTR","ticket":1292,"id":"wa1d"}||{"parentId":"w1d","key":"NET","value":"SIG_C"}|',
+                    # U2 外设：VDD 悬空未标 NC，GND 标 NC
+                    '{"type":"COMPONENT","ticket":130,"id":"u2"}||{"x":100,"y":0}|',
+                    '{"type":"ATTR","ticket":131,"id":"u2a"}||{"parentId":"u2","key":"Designator","value":"U2"}|',
+                    '{"type":"ATTR","ticket":132,"id":"u2b"}||{"parentId":"u2","key":"Name","value":"SENSOR_MODULE"}|',
+                    '{"type":"ATTR","ticket":133,"id":"u2c"}||{"parentId":"u2","key":"Symbol","value":"sym_ic8"}|',
+                    '{"type":"ATTR","ticket":134,"id":"u2nc"}||{"parentId":"u2-p8","key":"NO_CONNECT","value":"yes"}|',
+                    '{"type":"WIRE","ticket":135,"id":"w2s"}||{"zIndex":1}|',
+                    '{"type":"LINE","ticket":136,"id":"l2s"}||{"startX":100,"startY":10,"endX":120,"endY":10,"lineGroup":"w2s"}|',
+                    '{"type":"ATTR","ticket":137,"id":"wa2s"}||{"parentId":"w2s","key":"NET","value":"SENS_IO"}|',
+                    # U3 健康外设（VDD/GND 与常用 IO 全接好）
+                    '{"type":"COMPONENT","ticket":140,"id":"u3"}||{"x":200,"y":0}|',
+                    '{"type":"ATTR","ticket":141,"id":"u3a"}||{"parentId":"u3","key":"Designator","value":"U3"}|',
+                    '{"type":"ATTR","ticket":142,"id":"u3b"}||{"parentId":"u3","key":"Name","value":"OK_SENSOR"}|',
+                    '{"type":"ATTR","ticket":143,"id":"u3c"}||{"parentId":"u3","key":"Symbol","value":"sym_ic8"}|',
+                    '{"type":"WIRE","ticket":144,"id":"w3v"}||{"zIndex":1}|',
+                    '{"type":"LINE","ticket":145,"id":"l3v"}||{"startX":200,"startY":70,"endX":220,"endY":70,"lineGroup":"w3v"}|',
+                    '{"type":"ATTR","ticket":146,"id":"wa3v"}||{"parentId":"w3v","key":"NET","value":"VCC_3V3"}|',
+                    '{"type":"WIRE","ticket":147,"id":"w3g"}||{"zIndex":1}|',
+                    '{"type":"LINE","ticket":148,"id":"l3g"}||{"startX":200,"startY":80,"endX":220,"endY":80,"lineGroup":"w3g"}|',
+                    '{"type":"ATTR","ticket":149,"id":"wa3g"}||{"parentId":"w3g","key":"NET","value":"GND"}|',
+                    '{"type":"WIRE","ticket":1491,"id":"w3a"}||{"zIndex":1}|',
+                    '{"type":"LINE","ticket":1492,"id":"l3a"}||{"startX":200,"startY":10,"endX":220,"endY":10,"lineGroup":"w3a"}|',
+                    '{"type":"ATTR","ticket":1493,"id":"wa3a"}||{"parentId":"w3a","key":"NET","value":"SENS_A"}|',
+                    '{"type":"WIRE","ticket":1494,"id":"w3b"}||{"zIndex":1}|',
+                    '{"type":"LINE","ticket":1495,"id":"l3b"}||{"startX":200,"startY":20,"endX":220,"endY":20,"lineGroup":"w3b"}|',
+                    '{"type":"ATTR","ticket":1496,"id":"wa3b"}||{"parentId":"w3b","key":"NET","value":"SENS_B"}|',
+                    '{"type":"WIRE","ticket":1497,"id":"w3c"}||{"zIndex":1}|',
+                    '{"type":"LINE","ticket":1498,"id":"l3c"}||{"startX":200,"startY":30,"endX":220,"endY":30,"lineGroup":"w3c"}|',
+                    '{"type":"ATTR","ticket":1499,"id":"wa3c"}||{"parentId":"w3c","key":"NET","value":"SENS_C"}|',
+                    # J1 排针（不接电源脚也不得误报）
+                    '{"type":"COMPONENT","ticket":150,"id":"j1"}||{"x":300,"y":0}|',
+                    '{"type":"ATTR","ticket":151,"id":"j1a"}||{"parentId":"j1","key":"Designator","value":"J1"}|',
+                    '{"type":"ATTR","ticket":152,"id":"j1b"}||{"parentId":"j1","key":"Name","value":"HDR-8P"}|',
+                    '{"type":"ATTR","ticket":153,"id":"j1c"}||{"parentId":"j1","key":"Symbol","value":"sym_ic8"}|',
+                    '{"type":"WIRE","ticket":154,"id":"wj1"}||{"zIndex":1}|',
+                    '{"type":"LINE","ticket":155,"id":"lj1"}||{"startX":300,"startY":10,"endX":320,"endY":10,"lineGroup":"wj1"}|',
+                    '{"type":"ATTR","ticket":156,"id":"waj1"}||{"parentId":"wj1","key":"NET","value":"EXT_A"}|',
+                    '{"type":"WIRE","ticket":157,"id":"wj2"}||{"zIndex":1}|',
+                    '{"type":"LINE","ticket":158,"id":"lj2"}||{"startX":300,"startY":20,"endX":320,"endY":20,"lineGroup":"wj2"}|',
+                    '{"type":"ATTR","ticket":159,"id":"waj2"}||{"parentId":"wj2","key":"NET","value":"EXT_B"}|',
+                ],
+            )
+            res_periph = analyze_project(proj_periph, include_layout_preview=False)
+            pwr_periph = [i for i in res_periph["diagnostics"]["issues"] if i["code"] == "IC_POWER_PIN_UNCONNECTED"]
+            self.assertEqual(len(pwr_periph), 1, pwr_periph)
+            self.assertEqual(pwr_periph[0]["severity"], "warning")
+            self.assertEqual(pwr_periph[0]["targets"], ["U2"])
+
+            gen_periph = generate_firmware_bundle(proj_periph, base / "out_periph")
+            self.assertTrue(gen_periph["ok"], gen_periph)
+            self.assertFalse(gen_periph["blocked"])
+
+            # 场景 C：4 颗 8 脚 IC（共 32 引脚）仅连 4 脚（悬空比 > 60%）触发全板高悬空/虚连 warning
+            hollow_lines = []
+            for idx in range(1, 5):
+                x = idx * 100
+                hollow_lines.extend([
+                    f'{{"type":"COMPONENT","ticket":{200 + idx * 10},"id":"hu{idx}"}}||{{"x":{x},"y":0}}|',
+                    f'{{"type":"ATTR","ticket":{201 + idx * 10},"id":"ha{idx}"}}||{{"parentId":"hu{idx}","key":"Designator","value":"U{idx}"}}|',
+                    f'{{"type":"ATTR","ticket":{202 + idx * 10},"id":"hb{idx}"}}||{{"parentId":"hu{idx}","key":"Name","value":"LOGIC_IC_{idx}"}}|',
+                    f'{{"type":"ATTR","ticket":{203 + idx * 10},"id":"hc{idx}"}}||{{"parentId":"hu{idx}","key":"Symbol","value":"sym_ic8"}}|',
+                    f'{{"type":"WIRE","ticket":{204 + idx * 10},"id":"hwv{idx}"}}||{{"zIndex":1}}|',
+                    f'{{"type":"LINE","ticket":{205 + idx * 10},"id":"hlv{idx}"}}||{{"startX":{x},"startY":70,"endX":{x + 20},"endY":70,"lineGroup":"hwv{idx}"}}|',
+                    f'{{"type":"ATTR","ticket":{206 + idx * 10},"id":"hwva{idx}"}}||{{"parentId":"hwv{idx}","key":"NET","value":"VCC_3V3"}}|',
+                    f'{{"type":"WIRE","ticket":{207 + idx * 10},"id":"hwg{idx}"}}||{{"zIndex":1}}|',
+                    f'{{"type":"LINE","ticket":{208 + idx * 10},"id":"hlg{idx}"}}||{{"startX":{x},"startY":80,"endX":{x + 20},"endY":80,"lineGroup":"hwg{idx}"}}|',
+                    f'{{"type":"ATTR","ticket":{209 + idx * 10},"id":"hwga{idx}"}}||{{"parentId":"hwg{idx}","key":"NET","value":"GND"}}|',
+                ])
+            proj_hollow = _build_proj("hollow_board", hollow_lines)
+            res_hollow = analyze_project(proj_hollow, include_layout_preview=False)
+            pwr_hollow = [i for i in res_hollow["diagnostics"]["issues"] if i["code"] == "IC_POWER_PIN_UNCONNECTED"]
+            self.assertTrue(any("悬空比例偏高" in i["message"] for i in pwr_hollow), pwr_hollow)
+
+    def test_mcu_io_short_suspect_flags_shorted_gpios_and_ignores_power_or_separate_nets(self) -> None:
+        """验证同一主控两个普通 GPIO 短接在同一网络报 warning，多电源/地脚或独立信号零误报。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "mcu_io_short_demo"
+            (root / "sch" / "Main").mkdir(parents=True, exist_ok=True)
+            (root / "McuIoShort.eprj3").write_text(json.dumps({"name": "McuIoShort"}), encoding="utf-8")
+
+            pins = ["PA0", "PA1", "PA2", "PA3", "VDD1", "VDD2", "GND1", "GND2", "VREF_A", "VREF_B"]
+            lines = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_mcu"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"docType":2}|',
+            ]
+            for idx, pname in enumerate(pins, start=1):
+                lines.extend([
+                    f'{{"type":"PIN","ticket":{10 + idx * 3},"id":"mp{idx}"}}||{{"x":0,"y":{idx * 10}}}|',
+                    f'{{"type":"ATTR","ticket":{11 + idx * 3},"id":"ma{idx}n"}}||{{"parentId":"mp{idx}","key":"Pin Number","value":"{idx}"}}|',
+                    f'{{"type":"ATTR","ticket":{12 + idx * 3},"id":"ma{idx}m"}}||{{"parentId":"mp{idx}","key":"Pin Name","value":"{pname}"}}|',
+                ])
+            lines.extend([
+                '{"type":"DOCHEAD","ticket":100}||{"docType":"SCH_PAGE"}|',
+                '{"type":"META","ticket":101,"id":"META"}||{"title":"P1"}|',
+                '{"type":"COMPONENT","ticket":102,"id":"u1"}||{"x":0,"y":0}|',
+                '{"type":"ATTR","ticket":103,"id":"ua1"}||{"parentId":"u1","key":"Designator","value":"U1"}|',
+                '{"type":"ATTR","ticket":104,"id":"ua2"}||{"parentId":"u1","key":"Name","value":"STM32F103C8T6"}|',
+                '{"type":"ATTR","ticket":105,"id":"ua3"}||{"parentId":"u1","key":"Symbol","value":"sym_mcu"}|',
+            ])
+            wire_specs = [
+                ("SIG_OK_0", 10),
+                ("SIG_SHORT", 20),
+                ("SIG_SHORT", 30),
+                ("SIG_OK_3", 40),
+                ("VCC_3V3", 50),
+                ("VCC_3V3", 60),
+                ("GND", 70),
+                ("GND", 80),
+                ("VREFA", 90),
+                ("VREFA", 100),
+            ]
+            for idx, (net_name, y) in enumerate(wire_specs, start=1):
+                lines.extend([
+                    f'{{"type":"WIRE","ticket":{200 + idx * 3},"id":"w{idx}"}}||{{"zIndex":1}}|',
+                    f'{{"type":"LINE","ticket":{201 + idx * 3},"id":"l{idx}"}}||{{"startX":0,"startY":{y},"endX":30,"endY":{y},"lineGroup":"w{idx}"}}|',
+                    f'{{"type":"ATTR","ticket":{202 + idx * 3},"id":"wa{idx}"}}||{{"parentId":"w{idx}","key":"NET","value":"{net_name}"}}|',
+                ])
+            (root / "sch" / "Main" / "P1.esch2").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            res = analyze_project(root, include_layout_preview=False)
+            short_issues = [i for i in res["diagnostics"]["issues"] if i["code"] == "MCU_IO_SHORT_SUSPECT"]
+            self.assertEqual(len(short_issues), 1, short_issues)
+            self.assertEqual(short_issues[0]["severity"], "warning")
+            self.assertEqual(short_issues[0]["targets"], ["U1", "SIG_SHORT"])
+
+    def test_power_rail_no_decoupling_warns_heavy_rail_and_passes_with_cap_to_gnd(self) -> None:
+        """验证多负载显式供电轨缺去耦电容报 warning（排除 CN* 接插件干扰），跨接电容或轻载轨零误报。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "power_decouple_demo"
+            (root / "sch" / "Main").mkdir(parents=True, exist_ok=True)
+            (root / "PowerDecouple.eprj3").write_text(json.dumps({"name": "PowerDecouple"}), encoding="utf-8")
+
+            lines = [
+                # 6 脚 IC（含 VCC_3V3、VCC_5V、GND）
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_ic6"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"docType":2}|',
+            ]
+            for idx, pname in enumerate(("IO0", "IO1", "IO2", "VCC_3V3", "VCC_5V", "GND"), start=1):
+                lines.extend([
+                    f'{{"type":"PIN","ticket":{10 + idx * 3},"id":"ip{idx}"}}||{{"x":0,"y":{idx * 10}}}|',
+                    f'{{"type":"ATTR","ticket":{11 + idx * 3},"id":"ia{idx}n"}}||{{"parentId":"ip{idx}","key":"Pin Number","value":"{idx}"}}|',
+                    f'{{"type":"ATTR","ticket":{12 + idx * 3},"id":"ia{idx}m"}}||{{"parentId":"ip{idx}","key":"Pin Name","value":"{pname}"}}|',
+                ])
+            lines.extend([
+                # 2 脚阻容/接插件通用符号
+                '{"type":"DOCHEAD","ticket":40}||{"docType":"SYMBOL","uuid":"sym_2p"}|',
+                '{"type":"META","ticket":41,"id":"META"}||{"docType":2}|',
+                '{"type":"PIN","ticket":42,"id":"tp1"}||{"x":0,"y":0}|',
+                '{"type":"ATTR","ticket":43,"id":"ta1"}||{"parentId":"tp1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":44,"id":"ta2"}||{"parentId":"tp1","key":"Pin Name","value":"1"}|',
+                '{"type":"PIN","ticket":45,"id":"tp2"}||{"x":0,"y":10}|',
+                '{"type":"ATTR","ticket":46,"id":"ta3"}||{"parentId":"tp2","key":"Pin Number","value":"2"}|',
+                '{"type":"ATTR","ticket":47,"id":"ta4"}||{"parentId":"tp2","key":"Pin Name","value":"2"}|',
+                '{"type":"DOCHEAD","ticket":60}||{"docType":"SCH_PAGE"}|',
+                '{"type":"META","ticket":61,"id":"META"}||{"title":"P1"}|',
+            ])
+            # 3 颗 IC 均同时接在 VCC_3V3（无电容）和 VCC_5V（有 C1 跨接 GND）上
+            for idx in range(1, 4):
+                x = idx * 100
+                lines.extend([
+                    f'{{"type":"COMPONENT","ticket":{100 + idx * 10},"id":"u{idx}"}}||{{"x":{x},"y":0}}|',
+                    f'{{"type":"ATTR","ticket":{101 + idx * 10},"id":"ua{idx}"}}||{{"parentId":"u{idx}","key":"Designator","value":"U{idx}"}}|',
+                    f'{{"type":"ATTR","ticket":{102 + idx * 10},"id":"ub{idx}"}}||{{"parentId":"u{idx}","key":"Name","value":"IC_{idx}"}}|',
+                    f'{{"type":"ATTR","ticket":{103 + idx * 10},"id":"uc{idx}"}}||{{"parentId":"u{idx}","key":"Symbol","value":"sym_ic6"}}|',
+                    f'{{"type":"WIRE","ticket":{104 + idx * 10},"id":"wv3_{idx}"}}||{{"zIndex":1}}|',
+                    f'{{"type":"LINE","ticket":{105 + idx * 10},"id":"lv3_{idx}"}}||{{"startX":{x},"startY":40,"endX":{x + 20},"endY":40,"lineGroup":"wv3_{idx}"}}|',
+                    f'{{"type":"ATTR","ticket":{106 + idx * 10},"id":"wav3_{idx}"}}||{{"parentId":"wv3_{idx}","key":"NET","value":"VCC_3V3"}}|',
+                    f'{{"type":"WIRE","ticket":{107 + idx * 10},"id":"wv5_{idx}"}}||{{"zIndex":1}}|',
+                    f'{{"type":"LINE","ticket":{108 + idx * 10},"id":"lv5_{idx}"}}||{{"startX":{x},"startY":50,"endX":{x + 20},"endY":50,"lineGroup":"wv5_{idx}"}}|',
+                    f'{{"type":"ATTR","ticket":{109 + idx * 10},"id":"wav5_{idx}"}}||{{"parentId":"wv5_{idx}","key":"NET","value":"VCC_5V"}}|',
+                    f'{{"type":"WIRE","ticket":{140 + idx * 10},"id":"wg_{idx}"}}||{{"zIndex":1}}|',
+                    f'{{"type":"LINE","ticket":{141 + idx * 10},"id":"lg_{idx}"}}||{{"startX":{x},"startY":60,"endX":{x + 20},"endY":60,"lineGroup":"wg_{idx}"}}|',
+                    f'{{"type":"ATTR","ticket":{142 + idx * 10},"id":"wag_{idx}"}}||{{"parentId":"wg_{idx}","key":"NET","value":"GND"}}|',
+                ])
+            # CN1（接插件，非电容）跨接在 VCC_3V3 与 GND，验证不会被误当成去耦电容
+            # C1（100nF 去耦电容）跨接在 VCC_5V 与 GND
+            # R_AUX 连接轻载供电轨 VCC_AUX
+            lines.extend([
+                '{"type":"COMPONENT","ticket":200,"id":"cn1"}||{"x":400,"y":0}|',
+                '{"type":"ATTR","ticket":201,"id":"cn1a"}||{"parentId":"cn1","key":"Designator","value":"CN1"}|',
+                '{"type":"ATTR","ticket":202,"id":"cn1b"}||{"parentId":"cn1","key":"Name","value":"PWR_IN"}|',
+                '{"type":"ATTR","ticket":203,"id":"cn1c"}||{"parentId":"cn1","key":"Symbol","value":"sym_2p"}|',
+                '{"type":"WIRE","ticket":204,"id":"wcn1"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":205,"id":"lcn1"}||{"startX":400,"startY":0,"endX":420,"endY":0,"lineGroup":"wcn1"}|',
+                '{"type":"ATTR","ticket":206,"id":"wacn1"}||{"parentId":"wcn1","key":"NET","value":"VCC_3V3"}|',
+                '{"type":"WIRE","ticket":207,"id":"wcn2"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":208,"id":"lcn2"}||{"startX":400,"startY":10,"endX":420,"endY":10,"lineGroup":"wcn2"}|',
+                '{"type":"ATTR","ticket":209,"id":"wacn2"}||{"parentId":"wcn2","key":"NET","value":"GND"}|',
+                '{"type":"COMPONENT","ticket":210,"id":"c1"}||{"x":500,"y":0}|',
+                '{"type":"ATTR","ticket":211,"id":"c1a"}||{"parentId":"c1","key":"Designator","value":"C1"}|',
+                '{"type":"ATTR","ticket":212,"id":"c1b"}||{"parentId":"c1","key":"Name","value":"100nF"}|',
+                '{"type":"ATTR","ticket":213,"id":"c1c"}||{"parentId":"c1","key":"Symbol","value":"sym_2p"}|',
+                '{"type":"WIRE","ticket":214,"id":"wc1"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":215,"id":"lc1"}||{"startX":500,"startY":0,"endX":520,"endY":0,"lineGroup":"wc1"}|',
+                '{"type":"ATTR","ticket":216,"id":"wac1"}||{"parentId":"wc1","key":"NET","value":"VCC_5V"}|',
+                '{"type":"WIRE","ticket":217,"id":"wc2"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":218,"id":"lc2"}||{"startX":500,"startY":10,"endX":520,"endY":10,"lineGroup":"wc2"}|',
+                '{"type":"ATTR","ticket":219,"id":"wac2"}||{"parentId":"wc2","key":"NET","value":"GND"}|',
+                '{"type":"COMPONENT","ticket":220,"id":"r_aux"}||{"x":600,"y":0}|',
+                '{"type":"ATTR","ticket":221,"id":"rauxa"}||{"parentId":"r_aux","key":"Designator","value":"R1"}|',
+                '{"type":"ATTR","ticket":222,"id":"rauxb"}||{"parentId":"r_aux","key":"Symbol","value":"sym_2p"}|',
+                '{"type":"WIRE","ticket":223,"id":"waux1"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":224,"id":"laux1"}||{"startX":600,"startY":0,"endX":620,"endY":0,"lineGroup":"waux1"}|',
+                '{"type":"ATTR","ticket":225,"id":"waaux1"}||{"parentId":"waux1","key":"NET","value":"VCC_AUX"}|',
+            ])
+            (root / "sch" / "Main" / "P1.esch2").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            res = analyze_project(root, include_layout_preview=False)
+            dec_issues = [i for i in res["diagnostics"]["issues"] if i["code"] == "POWER_RAIL_NO_DECOUPLING"]
+            self.assertEqual(len(dec_issues), 1, dec_issues)
+            self.assertEqual(dec_issues[0]["severity"], "warning")
+            self.assertEqual(dec_issues[0]["targets"][0], "VCC_3V3")
 
 
 if __name__ == "__main__":

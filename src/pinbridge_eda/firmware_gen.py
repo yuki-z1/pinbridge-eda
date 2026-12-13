@@ -114,6 +114,10 @@ def translate_drc_violations(
         "PIN_COUNT_MISMATCH": "该器件原理图符号提取脚数少于封装标称脚数，请对照原厂数据手册补全引脚并逐脚核验物理编号后再打样或上电。",
         "PCB_NET_MISMATCH": "原理图与 PCB 焊盘网络分配存在差异，请在嘉立创EDA中执行「设计 -> 更新 PCB」并跑通原生 ERC/DRC。",
         "MCU_UNCONNECTED_SUSPECT": "主控物理引脚较多但解析连通脚数为 0 或极端偏低，可能存在未兼容的符号坐标变换或工程结构；建议在嘉立创EDA专业版核对原图连线，或改用客户端导出网表 / 追加 --live 核对。",
+        "TYPEC_CC_MISSING_PULLDOWN": "为 Type-C 连接器的 CC1 与 CC2 引脚分别串接一颗 5.1kΩ 电阻到 GND（或接入 PD/CC 协议芯片），确保双头 Type-C 线能正常触发 5V 供电。",
+        "IC_POWER_PIN_UNCONNECTED": "检查芯片/功能模块未连接的供电与地引脚（或全板大面积悬空引脚），确认导线端点已贴合引脚格点；若确属无需使用的引脚请显式放置 NC 标识。",
+        "MCU_IO_SHORT_SUSPECT": "核实主控同一网络上的两个信号引脚是否属于误连短接；若非有意并联（如 ADC/比较器并接），请拆开连线防止程序输出相反电平烧毁端口。",
+        "POWER_RAIL_NO_DECOUPLING": "在该主供电轨与 GND 之间就近芯片电源脚补充 100nF 陶瓷去耦电容及 10uF 储能电容，降低电源纹波与上电复位风险。",
     }
     for issue in (diagnostics or {}).get("issues") or []:
         code = issue.get("code", "DIAG")

@@ -1437,18 +1437,18 @@ def _classify_component_kind(comp: dict[str, Any]) -> str:
         not is_ic_des and any(k in name for k in ("KEY", "BUTTON", "TACT", "SWITCH"))
     ):
         return "SWITCH"
-    if des.startswith(("RN", "RP")) and len(pins) > 2:
-        return "OTHER"
-    if des.startswith("R") and not des.startswith("RN"):
-        return "RESISTOR"
-    if des.startswith("C"):
-        return "CAPACITOR"
-    if des.startswith(("D", "ZD", "TVS")):
-        return "DIODE"
     if des.startswith(("J", "P", "CN", "HDR", "USB", "CON")) or any(
         k in name for k in ("HDR", "HEADER", "CONN", "TYPE-C", "USB_C")
     ):
         return "CONNECTOR"
+    if des.startswith(("RN", "RP")) and len(pins) > 2:
+        return "OTHER"
+    if des.startswith("R") and not des.startswith("RN"):
+        return "RESISTOR"
+    if re.match(r"^C(?:[EPT]?\d+|_|$)", des):
+        return "CAPACITOR"
+    if des.startswith(("D", "ZD", "TVS")):
+        return "DIODE"
     if is_ic_des or len(pins) >= 4:
         return "IC"
     return "OTHER"
@@ -2015,6 +2015,84 @@ def _is_mechanical_mounting_hole(comp: dict[str, Any], sym: dict[str, Any] | Non
     return any(kw in upper_text for kw in _MOUNTING_HOLE_KEYWORDS) or bool(_SCREW_HOLE_TEXT_RE.search(text))
 
 
+_CAP_DES_RE = re.compile(r"^C(?:[EPT]?\d+|_\d+)", re.IGNORECASE)
+_CAP_VALUE_RE = re.compile(r"(?<![A-Z0-9])\d+(?:\.\d+)?\s*[UNPM]?F(?![A-Z0-9])", re.IGNORECASE)
+_CORE_POWER_PIN_RE = re.compile(
+    r"^(?:VCC|VDD|AVCC|AVDD|DVCC|DVDD|PVDD|IOVDD|VDDIO|VDD_CORE)(?:\d+|[A-Z]?)$",
+    re.IGNORECASE,
+)
+_CORE_GND_PIN_RE = re.compile(r"^(?:GND|VSS|AGND|DGND|PGND|SGND|GNDA|GNDD|VSSA|VSSD)\d*$", re.IGNORECASE)
+_AUX_POWER_PIN_TOKENS = frozenset({"VBAT", "VREF", "VREF+", "VREF-", "VBUS", "VOUT"})
+_STRICT_PWR_PIN_EXACT = frozenset({"3V3", "3.3V", "5V", "5.0V", "1V8", "1.8V", "12V", "24V", "VIN"})
+_CONNECTOR_NAME_TOKENS = ("HEADER", "HDR", "CONN", "PZ2.54", "排针", "插座", "FPC", "TYPE-C", "TYPE_C", "USB-C", "USB_C")
+
+
+def _is_decoupling_capacitor(comp: dict[str, Any]) -> bool:
+    """判断器件是否为两脚去耦/滤波电容（严格排除接插件、晶振等非电容件）。"""
+    pins = comp.get("pins") or []
+    if len(pins) != 2:
+        return False
+    des_u = str(comp.get("designator") or "").strip().upper()
+    name_u = str(comp.get("name") or "").strip().upper()
+    if _CAP_DES_RE.match(des_u):
+        return True
+    if not des_u.startswith(("J", "P", "CN", "CON", "U", "IC", "R", "L", "D", "Q", "Y", "X")):
+        return bool(_CAP_VALUE_RE.search(name_u))
+    return False
+
+
+def _is_strict_power_or_gnd_pin(pin_name: str) -> tuple[bool, bool]:
+    """严格判断引脚名是否为明确供电/地脚，返回 (is_power_or_gnd, is_core_supply)。"""
+    raw = str(pin_name or "").strip()
+    if not raw or _has_gpio_alias(raw):
+        return False, False
+    segs = [s.strip().upper() for s in re.split(r"[/\\,\s]+", raw) if s.strip()]
+    if not segs:
+        return False, False
+    if any(seg in _PWR_EXCLUDE_TOKENS for seg in segs):
+        return False, False
+    has_aux = False
+    for seg in segs:
+        clean = seg.lstrip("+")
+        if _CORE_GND_PIN_RE.match(clean) or _CORE_POWER_PIN_RE.match(clean) or clean in _STRICT_PWR_PIN_EXACT:
+            return True, True
+        if clean in _AUX_POWER_PIN_TOKENS:
+            has_aux = True
+    if has_aux:
+        return True, False
+    return False, False
+
+
+def _is_typec_connector(comp: dict[str, Any]) -> bool:
+    """判断器件是否为 Type-C 接口连接器（严格排除 PD/电源管理 IC）。"""
+    des_u = str(comp.get("designator") or "").strip().upper()
+    if des_u == "U" or bool(re.match(r"^U\d+", des_u)) or des_u.startswith("IC"):
+        return False
+    attrs = comp.get("attributes") or {}
+    text = " ".join(
+        str(x or "")
+        for x in (
+            comp.get("name"),
+            comp.get("footprint"),
+            _parse_device_name_json(attrs.get("DeviceName")),
+            attrs.get("LCSC Part Name"),
+            attrs.get("Description"),
+        )
+    ).upper()
+    if any(kw in text for kw in ("TYPE-C", "TYPE_C", "TYPEC", "USB-C", "USB_C")):
+        return True
+    if _classify_component_kind(comp) == "CONNECTOR":
+        pnames = {
+            seg.strip().upper()
+            for p in (comp.get("pins") or [])
+            for seg in re.split(r"[/\\,\s]+", str(p.get("pin_name") or ""))
+            if seg.strip()
+        }
+        if ({"CC1", "CC2"} & pnames) and ({"VBUS", "DP1", "DN1", "SBU1"} & pnames):
+            return True
+    return False
+
+
 def run_schematic_diagnostics(
     parsed_project: dict[str, Any],
     topology: dict[str, Any],
@@ -2334,6 +2412,238 @@ def run_schematic_diagnostics(
                             "targets": [des, net],
                         }
                     )
+
+    # 4b. 学生/新手打板防翻车离线体检规则（保守阈值、低误报优先）
+    mech_hole_des: set[str] = set()
+    for sch in parsed_project.get("schematics") or []:
+        syms = sch.get("embedded_symbols") or {}
+        for comp in sch.get("components") or []:
+            des = str(comp.get("designator") or "").strip()
+            if not des:
+                continue
+            sym = syms.get(comp.get("symbol_uuid") or "")
+            if _is_mechanical_mounting_hole(comp, sym if isinstance(sym, dict) and sym else None):
+                mech_hole_des.add(des)
+
+    grouped_comps_diag: dict[str, dict[str, Any]] = {}
+    for comp in (topology.get("components") or {}).values():
+        des = str(comp.get("designator") or "").strip()
+        if not des:
+            continue
+        bucket = grouped_comps_diag.get(des)
+        if bucket is None:
+            grouped_comps_diag[des] = {
+                "designator": des,
+                "name": str(comp.get("name") or "").strip(),
+                "footprint": str(comp.get("footprint") or "").strip(),
+                "attributes": dict(comp.get("attributes") or {}),
+                "pins": list(comp.get("pins") or []),
+            }
+        else:
+            if not bucket["name"] and comp.get("name"):
+                bucket["name"] = str(comp.get("name") or "").strip()
+            if not bucket["footprint"] and comp.get("footprint"):
+                bucket["footprint"] = str(comp.get("footprint") or "").strip()
+            for ak, av in (comp.get("attributes") or {}).items():
+                if ak not in bucket["attributes"] or not bucket["attributes"][ak]:
+                    bucket["attributes"][ak] = av
+            bucket["pins"].extend(comp.get("pins") or [])
+
+    for entry in grouped_comps_diag.values():
+        entry["kind"] = _classify_component_kind(entry)
+
+    mcu_des_str = str((mcu or {}).get("designator") or "").strip()
+    mcu_des_upper = mcu_des_str.upper()
+    mcu_unconnected_triggered = any(it.get("code") == "MCU_UNCONNECTED_SUSPECT" for it in issues)
+
+    # 规则 1：Type-C 接口缺少 CC1/CC2 下拉电阻或 PD/CC 控制芯片
+    for des in sorted(grouped_comps_diag):
+        comp = grouped_comps_diag[des]
+        if not _is_typec_connector(comp):
+            continue
+        cc_pins: list[dict[str, Any]] = []
+        for p in comp["pins"]:
+            psegs = {seg.strip().upper() for seg in re.split(r"[/\\,\s]+", str(p.get("pin_name") or "")) if seg.strip()}
+            if psegs & {"CC1", "CC2"}:
+                cc_pins.append(p)
+        if not cc_pins:
+            continue
+
+        def _is_cc_terminated(pin_item: dict[str, Any]) -> bool:
+            net_name = str(pin_item.get("net") or "").strip()
+            if not net_name or pin_item.get("no_connect"):
+                return False
+            for member in (nets.get(net_name) or {}).get("pins") or []:
+                mdes = str(member.get("designator") or "").strip()
+                if not mdes or mdes.upper() == des.upper():
+                    continue
+                mcomp = grouped_comps_diag.get(mdes)
+                if mcomp and mcomp.get("kind") in {"RESISTOR", "IC", "CONNECTOR"}:
+                    return True
+            return False
+
+        if all(not _is_cc_terminated(cp) for cp in cc_pins):
+            cc_names = sorted({str(cp.get("pin_name") or "CC").strip() for cp in cc_pins})
+            cc_nets = sorted(
+                {str(cp.get("net") or "").strip() for cp in cc_pins if cp.get("net") and not str(cp.get("net")).startswith("N$")}
+            )
+            issues.append(
+                {
+                    "code": "TYPEC_CC_MISSING_PULLDOWN",
+                    "severity": "warning",
+                    "message": (
+                        f"Type-C 接口 {_component_label(comp)} 的 {'/'.join(cc_names)} 引脚未检测到下拉电阻或 PD/CC 控制芯片："
+                        "使用双头 Type-C 线时可能无法触发 5V 供电，建议为 CC1/CC2 分别串接 5.1kΩ 电阻到地"
+                    ),
+                    "targets": [des, *cc_nets[:2]],
+                }
+            )
+
+    # 规则 2：多脚 IC/功能模块电源或地脚悬空且未标 NC（仅在完整电源上下文中将主控核心供电/地脚设 error 阻断，其余保守降级为 warning）
+    gnd_pin_total = sum(len(n.get("pins") or []) for n_name, n in nets.items() if _is_ground_net(n_name))
+    pwr_pin_total = sum(len(n.get("pins") or []) for n_name, n in nets.items() if _is_power_rail_net(n_name))
+
+    for des in sorted(grouped_comps_diag):
+        comp = grouped_comps_diag[des]
+        pins = comp["pins"]
+        if len(pins) < 6 or des in mech_hole_des:
+            continue
+        des_u = des.upper()
+        if comp["kind"] == "CONNECTOR" or des_u.startswith(("J", "P", "CN", "CON", "HDR", "USB")):
+            continue
+        if re.match(r"^H\d+$", des_u) and comp["kind"] != "IC":
+            continue
+        attrs = comp.get("attributes") or {}
+        comp_text = " ".join(
+            str(x or "")
+            for x in (comp.get("name"), comp.get("footprint"), _parse_device_name_json(attrs.get("DeviceName")))
+        ).upper()
+        if any(tok in comp_text for tok in _CONNECTOR_NAME_TOKENS):
+            continue
+        if _is_ignored_reserved_component(comp, ""):
+            continue
+        is_mcu_comp = bool(mcu_des_upper and des_u == mcu_des_upper)
+        if is_mcu_comp and mcu_unconnected_triggered:
+            continue
+
+        bad_pwr_pins: list[tuple[str, str, bool]] = []
+        for p in pins:
+            if p.get("net") is not None or p.get("no_connect"):
+                continue
+            pname = str(p.get("pin_name") or "").strip()
+            is_pwr, is_core = _is_strict_power_or_gnd_pin(pname)
+            if is_pwr:
+                bad_pwr_pins.append((str(p.get("pin_num") or "?"), pname, is_core))
+
+        if bad_pwr_pins:
+            has_core = any(item[2] for item in bad_pwr_pins)
+            has_board_power_context = (gnd_pin_total >= 1 and pwr_pin_total >= 1) or (
+                len(pins) >= 16 and (gnd_pin_total >= 1 or pwr_pin_total >= 1)
+            )
+            sev = "error" if (is_mcu_comp and has_core and has_board_power_context) else "warning"
+            pin_list_str = "、".join(f"{pnum}({pname})" for pnum, pname, _ in bad_pwr_pins[:6])
+            extra_cnt = f" 等共 {len(bad_pwr_pins)} 脚" if len(bad_pwr_pins) > 6 else ""
+            issues.append(
+                {
+                    "code": "IC_POWER_PIN_UNCONNECTED",
+                    "severity": sev,
+                    "message": (
+                        f"{'主控芯片' if is_mcu_comp else '多脚芯片/模块'} {_component_label(comp)} "
+                        f"存在未连线且未标 NC 的供电/地脚：{pin_list_str}{extra_cnt}，可能导致芯片无法上电或虚连烧毁"
+                    ),
+                    "targets": [des],
+                }
+            )
+
+    # 规则 2 补充：全板高比例引脚孤立悬空 / 电源或地网络极度空虚风险检测
+    if not mcu_unconnected_triggered:
+        non_mech_pins = sum(len(c["pins"]) for d, c in grouped_comps_diag.items() if d not in mech_hole_des)
+        nc_total = len(topology.get("no_connect_pins") or [])
+        unc_total = len(topology.get("unconnected_pins") or [])
+        eff_total = max(1, non_mech_pins - nc_total)
+        unc_ratio = unc_total / eff_total
+        has_six_pin_ic = any(c["kind"] == "IC" and len(c["pins"]) >= 6 for c in grouped_comps_diag.values())
+        if (eff_total >= 30 and unc_ratio >= 0.60) or (
+            has_six_pin_ic and eff_total >= 20 and unc_ratio >= 0.50 and (gnd_pin_total <= 1 or pwr_pin_total <= 1)
+        ):
+            issues.append(
+                {
+                    "code": "IC_POWER_PIN_UNCONNECTED",
+                    "severity": "warning",
+                    "message": (
+                        f"全板有效引脚孤立悬空比例偏高（{unc_total}/{eff_total}，{unc_ratio * 100:.0f}% 未连且未标 NC；"
+                        f"接地引脚 {gnd_pin_total} 处 / 供电轨引脚 {pwr_pin_total} 处），请核实是否存在大面积导线未贴合引脚或供电/地网络虚连"
+                    ),
+                    "targets": [mcu_des_str] if mcu_des_str else [],
+                }
+            )
+
+    # 规则 3：同一主控芯片两个不同编号的普通信号 IO 脚直接短接在同一网络
+    if mcu:
+        sig_net_to_pins: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        for p in mcu.get("pins") or []:
+            net = str(p.get("net") or "").strip()
+            pname = str(p.get("pin_name") or "").strip()
+            pnum = str(p.get("pin_num") or "").strip()
+            if not net or not pnum or p.get("no_connect") or p.get("role") == "POWER":
+                continue
+            if _is_ground_net(net) or _is_power_rail_net(net) or _is_ground_net(pname) or _is_power_rail_net(pname):
+                continue
+            if "VREF" in net.upper() or "VREF" in pname.upper():
+                continue
+            if pname.upper() in {"NC", "DNC"} or net.upper() in {"NC", "DNC"}:
+                continue
+            sig_net_to_pins[net].append((pnum, pname))
+
+        for net in sorted(sig_net_to_pins):
+            seen_pnums: dict[str, str] = {}
+            for pnum, pname in sig_net_to_pins[net]:
+                seen_pnums.setdefault(pnum, pname)
+            if len(seen_pnums) >= 2 and len({pn.upper() for pn in seen_pnums.values() if pn}) >= 2:
+                pin_pair_str = " / ".join(f"{pn}({pnum})" for pnum, pn in list(seen_pnums.items())[:4])
+                issues.append(
+                    {
+                        "code": "MCU_IO_SHORT_SUSPECT",
+                        "severity": "warning",
+                        "message": (
+                            f"主控 {mcu_des_str} 的信号引脚（{pin_pair_str}）直接短接在同一网络 {net} 上："
+                            "同一芯片两个信号引脚被直接短接，程序输出不同电平时可能烧毁端口，请核实是否为有意并联"
+                        ),
+                        "targets": [mcu_des_str, net],
+                    }
+                )
+
+    # 规则 4：多负载显式供电轨缺少跨接至 GND 的去耦电容
+    for net_name, net_entry in sorted(nets.items()):
+        if net_entry.get("auto") or not _is_power_rail_net(net_name) or _is_ground_net(net_name):
+            continue
+        rail_pins = net_entry.get("pins") or []
+        rail_pin_count = len(rail_pins)
+        decoupling_caps: set[str] = set()
+        active_loads: set[str] = set()
+        for mp in rail_pins:
+            mdes = str(mp.get("designator") or "").strip()
+            if not mdes or mdes not in grouped_comps_diag:
+                continue
+            mc = grouped_comps_diag[mdes]
+            if mc["kind"] in {"IC", "LED"}:
+                active_loads.add(mdes)
+            if _is_decoupling_capacitor(mc):
+                other_nets = {str(p.get("net") or "") for p in mc["pins"] if p.get("net") and p.get("net") != net_name}
+                if any(_is_ground_net(on) for on in other_nets):
+                    decoupling_caps.add(mdes)
+        if not decoupling_caps and (rail_pin_count >= 10 or len(active_loads) >= 3):
+            issues.append(
+                {
+                    "code": "POWER_RAIL_NO_DECOUPLING",
+                    "severity": "warning",
+                    "message": (
+                        f"显式供电轨 {net_name} 负载较多（{rail_pin_count} 个器件引脚 / {len(active_loads)} 颗 IC 或灯珠）"
+                        "但未检测到跨接至 GND 的去耦/滤波电容，建议补充 100nF/10uF 电容提升稳定性"
+                    ),
+                    "targets": [net_name, *sorted(active_loads)[:4]],
+                }
+            )
 
     if pcb_consistency and pcb_consistency.get("checked") and not pcb_consistency.get("ok"):
         targets: list[str] = []
