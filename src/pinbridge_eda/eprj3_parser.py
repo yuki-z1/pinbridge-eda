@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections import deque
 from dataclasses import asdict, dataclass, field
@@ -243,6 +244,9 @@ class ParsedLogDocument:
     wire_segments: list[dict[str, Any]] = field(default_factory=list)
     floating_net_labels: list[dict[str, Any]] = field(default_factory=list)
     net_flag_nodes: list[dict[str, Any]] = field(default_factory=list)
+    no_connect_nodes: list[dict[str, Any]] = field(default_factory=list)
+    bus_segments: list[dict[str, Any]] = field(default_factory=list)
+    bus_entries: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[ParseWarning] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -305,6 +309,97 @@ def _is_drawing_frame(attrs: dict[str, Any], device_name: str, designator: str) 
     if device_name.startswith("Drawing-Symbol"):
         return True
     return "Page Size" in attrs and "@Schematic Name" in attrs
+
+
+def _is_annotation_only_component(
+    sym_info: dict[str, Any] | None,
+    attrs: dict[str, Any],
+    device_name: str,
+    designator: str,
+) -> bool:
+    """判断 COMPONENT 是否为差分对标志等纯标注类特殊图元（不含 SHORT 等电气短接件）。"""
+    meta_doc_type = sym_info.get("meta_doc_type") if isinstance(sym_info, dict) else None
+    if meta_doc_type == 31:
+        return True
+    if designator or attrs.get("Global Net Name"):
+        return False
+    upper_names = {
+        str(device_name or "").strip().upper(),
+        str(attrs.get("Name") or "").strip().upper(),
+    }
+    if upper_names & {"DIFF_PAIR", "DIFFERENTIAL-PAIRS-FLAG"}:
+        return True
+    return False
+
+
+_INSTANCE_IE_PIN_RE = re.compile(r"^ie(\d+)$", re.IGNORECASE)
+
+
+def _parse_instance_pin_parent(parent_id: str) -> tuple[str, str]:
+    """解析 eNNNN-eNN 或 eNNNN-ieNNNN 实例路径形式的 parentId。"""
+    text = str(parent_id or "").strip()
+    if "-" not in text:
+        return "", ""
+    comp_id, raw_pin = text.split("-", 1)
+    comp_id = comp_id.strip()
+    raw_pin = raw_pin.strip()
+    if not comp_id or not raw_pin:
+        return "", ""
+    m_ie = _INSTANCE_IE_PIN_RE.match(raw_pin)
+    pin_id = f"e{m_ie.group(1)}" if m_ie else raw_pin
+    return comp_id, pin_id
+
+
+def _extract_bus_entry_endpoints(
+    data: dict[str, Any],
+    y_axis_direction: str = "down",
+) -> tuple[float, float, float, float] | None:
+    """兼容多种 BUSENTRY 字段形态，提取起点与终点世界坐标。"""
+    if all(k in data and data.get(k) is not None for k in ("startX", "startY", "endX", "endY")):
+        return (
+            _to_float(data.get("startX")),
+            _to_float(data.get("startY")),
+            _to_float(data.get("endX")),
+            _to_float(data.get("endY")),
+        )
+    if all(k in data and data.get(k) is not None for k in ("dotX1", "dotY1", "dotX2", "dotY2")):
+        return (
+            _to_float(data.get("dotX1")),
+            _to_float(data.get("dotY1")),
+            _to_float(data.get("dotX2")),
+            _to_float(data.get("dotY2")),
+        )
+    if all(k in data and data.get(k) is not None for k in ("x1", "y1", "x2", "y2")):
+        return (
+            _to_float(data.get("x1")),
+            _to_float(data.get("y1")),
+            _to_float(data.get("x2")),
+            _to_float(data.get("y2")),
+        )
+    points = data.get("points")
+    if isinstance(points, list) and len(points) >= 2:
+        p0, p1 = points[0], points[-1]
+        if isinstance(p0, dict) and isinstance(p1, dict) and p0.get("x") is not None and p0.get("y") is not None and p1.get("x") is not None and p1.get("y") is not None:
+            return (
+                _to_float(p0.get("x")),
+                _to_float(p0.get("y")),
+                _to_float(p1.get("x")),
+                _to_float(p1.get("y")),
+            )
+    if data.get("x") is not None and data.get("y") is not None:
+        sx = _to_float(data.get("x"))
+        sy = _to_float(data.get("y"))
+        rot = _to_float(data.get("rotation")) % 360.0
+        default_len = _to_float(data.get("length"), 10.0)
+        dx = _to_float(data.get("dx"), default_len)
+        dy = _to_float(data.get("dy"), default_len)
+        is_up = str(y_axis_direction or "down").lower() == "up"
+        rad = math.radians(rot if is_up else -rot)
+        c, s = math.cos(rad), math.sin(rad)
+        rx = dx * c - dy * s
+        ry = dx * s + dy * c
+        return sx, sy, round(sx + rx, 3), round(sy + ry, 3)
+    return None
 
 
 def _unique_preserve_order(items: list[str]) -> list[str]:
@@ -637,6 +732,10 @@ def parse_log_document(path: str | Path) -> ParsedLogDocument:
         if _is_drawing_frame(merged_attrs, device_name, designator):
             continue
 
+        sym_info = doc.embedded_symbols.get(sym_uuid)
+        if _is_annotation_only_component(sym_info, merged_attrs, device_name, designator):
+            continue
+
         # 电源/全局端口符号（无位号，挂载 Global Net Name）
         global_net = merged_attrs.get("Global Net Name")
         if not designator and global_net:
@@ -720,6 +819,15 @@ def parse_log_document(path: str | Path) -> ParsedLogDocument:
             wire_net_names.append(net_name)
 
     valid_wire_ids = {wire_id for wire_id, _ in wires}
+    buses = records_by_type.get("BUS", [])
+    valid_bus_ids = {bus_id for bus_id, _ in buses}
+    bus_net_by_id: dict[str, str] = {}
+    for bus_id, _ in buses:
+        bus_attrs = attr_map.get(bus_id, {})
+        bus_net = str(bus_attrs.get("NET") or "").strip()
+        if bus_net:
+            bus_net_by_id[bus_id] = bus_net
+
     for _, line_data in records_by_type.get("LINE", []):
         group_id = str(line_data.get("lineGroup") or "")
         if group_id in valid_wire_ids:
@@ -733,9 +841,40 @@ def parse_log_document(path: str | Path) -> ParsedLogDocument:
                     "end_y": _to_float(line_data.get("endY")),
                 }
             )
+        elif group_id in valid_bus_ids:
+            doc.bus_segments.append(
+                {
+                    "bus_id": group_id,
+                    "net": bus_net_by_id.get(group_id, ""),
+                    "start_x": _to_float(line_data.get("startX")),
+                    "start_y": _to_float(line_data.get("startY")),
+                    "end_x": _to_float(line_data.get("endX")),
+                    "end_y": _to_float(line_data.get("endY")),
+                }
+            )
+
+    for be_id, be_data in records_by_type.get("BUSENTRY", []):
+        be_raw_ydir = be_data.get("yAxisDirection")
+        be_y_dir = be_raw_ydir if be_raw_ydir in ("up", "down") else doc.y_axis_direction
+        endpoints = _extract_bus_entry_endpoints(be_data, y_axis_direction=be_y_dir)
+        if endpoints is None:
+            continue
+        sx, sy, ex, ey = endpoints
+        doc.bus_entries.append(
+            {
+                "id": be_id,
+                "bus_id": str(be_data.get("busId") or be_data.get("lineGroup") or ""),
+                "net": str(attr_map.get(be_id, {}).get("NET") or "").strip(),
+                "start_x": sx,
+                "start_y": sy,
+                "end_x": ex,
+                "end_y": ey,
+            }
+        )
 
     for _, payload in records_by_type.get("ATTR", []):
-        if payload.get("key") == "_NETLABEL_" and payload.get("value"):
+        key = payload.get("key")
+        if key == "_NETLABEL_" and payload.get("value"):
             val = str(payload["value"]).strip()
             if val:
                 wire_net_names.append(val)
@@ -746,6 +885,39 @@ def parse_log_document(path: str | Path) -> ParsedLogDocument:
                         "y": _to_float(payload.get("y")),
                     }
                 )
+        elif str(key or "").strip().upper() == "NO_CONNECT":
+            raw_val = payload.get("value")
+            if raw_val is False or str(raw_val or "").strip().lower() in {"no", "false", "0"}:
+                continue
+            parent_id = str(payload.get("parentId") or payload.get("componentId") or payload.get("belongTo") or "").strip()
+            comp_id, pin_id = _parse_instance_pin_parent(parent_id)
+            nx = _to_float(payload.get("x")) if payload.get("x") is not None else None
+            ny = _to_float(payload.get("y")) if payload.get("y") is not None else None
+            doc.no_connect_nodes.append(
+                {
+                    "parent_id": parent_id,
+                    "comp_id": comp_id,
+                    "pin_id": pin_id,
+                    "x": nx,
+                    "y": ny,
+                }
+            )
+
+    for nc_type in ("NO_CONNECT", "NOCONNECT"):
+        for _, nc_data in records_by_type.get(nc_type, []):
+            parent_id = str(nc_data.get("parentId") or nc_data.get("pinId") or "").strip()
+            comp_id, pin_id = _parse_instance_pin_parent(parent_id)
+            nx = _to_float(nc_data.get("x")) if nc_data.get("x") is not None else None
+            ny = _to_float(nc_data.get("y")) if nc_data.get("y") is not None else None
+            doc.no_connect_nodes.append(
+                {
+                    "parent_id": parent_id,
+                    "comp_id": comp_id,
+                    "pin_id": pin_id,
+                    "x": nx,
+                    "y": ny,
+                }
+            )
 
     for _, data in records_by_type.get("NETLABEL", []):
         net_val = data.get("net") or data.get("name") or data.get("text")

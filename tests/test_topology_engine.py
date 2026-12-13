@@ -7,7 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from pinbridge_eda.topology_engine import _detect_pcb_layers, analyze_project, transform_pin_tip
+from pinbridge_eda.eprj3_parser import parse_eprj3_project
+from pinbridge_eda.topology_engine import _detect_pcb_layers, analyze_project, build_project_topology, transform_pin_tip
 
 
 def _build_synthetic_board(root: Path, include_faults: bool = False) -> Path:
@@ -1338,6 +1339,199 @@ class TestTopologyEngine(unittest.TestCase):
             typos = [i for i in res["diagnostics"]["issues"] if i["code"] == "NET_TYPO_SUSPECT"]
             self.assertEqual(len(typos), 1)
             self.assertEqual(set(typos[0]["targets"]), {"UART_TX", "URAT_TX"})
+
+    def test_no_connect_markers_excluded_from_unconnected_while_preserving_mcu_pin_count(self) -> None:
+        """验证 NO_CONNECT 叉号免于计入未连接/悬空告警，且完整保留主控物理总脚数。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "nc_demo"
+            (root / "sch" / "Main").mkdir(parents=True, exist_ok=True)
+            (root / "NcDemo.eprj3").write_text(json.dumps({"name": "NcDemo"}), encoding="utf-8")
+
+            lines = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_mcu"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"docType":2}|',
+            ]
+            for idx in range(1, 17):
+                pname = f"PA{idx - 1}"
+                lines.extend([
+                    f'{{"type":"PIN","ticket":{10 + idx * 3},"id":"e{idx}"}}||{{"x":-20,"y":{idx * 10}}}|',
+                    f'{{"type":"ATTR","ticket":{11 + idx * 3},"id":"pa{idx}n"}}||{{"parentId":"e{idx}","key":"Pin Number","value":"{idx}"}}|',
+                    f'{{"type":"ATTR","ticket":{12 + idx * 3},"id":"pa{idx}m"}}||{{"parentId":"e{idx}","key":"Pin Name","value":"{pname}"}}|',
+                ])
+
+            lines.extend([
+                '{"type":"DOCHEAD","ticket":200}||{"docType":"SYMBOL","uuid":"sym_2p"}|',
+                '{"type":"META","ticket":201,"id":"META"}||{"docType":2}|',
+                '{"type":"PIN","ticket":202,"id":"sp1"}||{"x":-20,"y":0}|',
+                '{"type":"ATTR","ticket":203,"id":"sa1"}||{"parentId":"sp1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":204,"id":"sa2"}||{"parentId":"sp1","key":"Pin Name","value":"1"}|',
+                '{"type":"PIN","ticket":205,"id":"sp2"}||{"x":20,"y":0}|',
+                '{"type":"ATTR","ticket":206,"id":"sa3"}||{"parentId":"sp2","key":"Pin Number","value":"2"}|',
+                '{"type":"ATTR","ticket":207,"id":"sa4"}||{"parentId":"sp2","key":"Pin Name","value":"2"}|',
+                '{"type":"DOCHEAD","ticket":300}||{"docType":"SCH_PAGE"}|',
+                '{"type":"META","ticket":301,"id":"META"}||{"title":"P1"}|',
+                '{"type":"COMPONENT","ticket":302,"id":"u1"}||{"x":100,"y":0}|',
+                '{"type":"ATTR","ticket":303,"id":"ua1"}||{"parentId":"u1","key":"Designator","value":"U1"}|',
+                '{"type":"ATTR","ticket":304,"id":"ua2"}||{"parentId":"u1","key":"Manufacturer Part","value":"STM32F103C8T6"}|',
+                '{"type":"ATTR","ticket":305,"id":"ua3"}||{"parentId":"u1","key":"CPU Core","value":"ARM Cortex-M3"}|',
+                '{"type":"ATTR","ticket":306,"id":"ua4"}||{"parentId":"u1","key":"Symbol","value":"sym_mcu"}|',
+                # 二端器件 R1：1 脚接 SIG_1，2 脚不接导线，显式打 NO_CONNECT 叉号，不应误报 FLOATING_COMPONENT_TERMINAL
+                '{"type":"COMPONENT","ticket":310,"id":"r1"}||{"x":20,"y":10}|',
+                '{"type":"ATTR","ticket":311,"id":"ra1"}||{"parentId":"r1","key":"Designator","value":"R1"}|',
+                '{"type":"ATTR","ticket":312,"id":"ra2"}||{"parentId":"r1","key":"Symbol","value":"sym_2p"}|',
+                '{"type":"ATTR","ticket":313,"id":"ra_nc"}||{"parentId":"r1-sp1","key":"NO_CONNECT","value":"yes"}|',
+            ])
+
+            # 连接 U1 的 1..4 脚（y=10..40, x=80）
+            for idx in range(1, 5):
+                py = idx * 10
+                lines.extend([
+                    f'{{"type":"WIRE","ticket":{400 + idx * 3},"id":"w{idx}"}}||{{"zIndex":1}}|',
+                    f'{{"type":"LINE","ticket":{401 + idx * 3},"id":"l{idx}"}}||{{"startX":40,"startY":{py},"endX":80,"endY":{py},"lineGroup":"w{idx}"}}|',
+                    f'{{"type":"ATTR","ticket":{402 + idx * 3},"id":"wa{idx}"}}||{{"parentId":"w{idx}","key":"NET","value":"SIG_{idx}"}}|',
+                ])
+
+            # 对 U1 的第 5、6、7 脚分别用三种写法标注 NO_CONNECT：eNNNN-eNN、eNNNN-ieNN、独立 NO_CONNECT 坐标记录
+            lines.extend([
+                '{"type":"ATTR","ticket":501,"id":"nc5"}||{"parentId":"u1-e5","key":"NO_CONNECT","value":"yes"}|',
+                '{"type":"ATTR","ticket":502,"id":"nc6"}||{"parentId":"u1-ie6","key":"NO_CONNECT","value":"yes"}|',
+                '{"type":"NO_CONNECT","ticket":503,"id":"nc7"}||{"x":80,"y":70}|',
+            ])
+            (root / "sch" / "Main" / "P1.esch2").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            res = analyze_project(root, include_layout_preview=False)
+            self.assertEqual(res["mcu"]["total_pins"], 16)
+            self.assertEqual(res["mcu"]["connected_pins"], 4)
+            self.assertEqual(res["no_connect_pin_count"], 4)
+            self.assertEqual(res["unconnected_pin_count"], 9)
+            floating = [i for i in res["diagnostics"]["issues"] if i["code"] == "FLOATING_COMPONENT_TERMINAL"]
+            self.assertEqual(floating, [])
+
+    def test_annotation_diff_pair_and_zero_pin_mounting_hole_filtering(self) -> None:
+        """验证 DIFF_PAIR 等纯标注图元不入器件清单，且 0 脚机械安装孔豁免缺封装/缺 C 码误报。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "filter_demo"
+            (root / "sch" / "Main").mkdir(parents=True, exist_ok=True)
+            (root / "FilterDemo.eprj3").write_text(json.dumps({"name": "FilterDemo"}), encoding="utf-8")
+
+            lines = [
+                # 差分对标注符号 (docType: 31)
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_dp"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"title":"DIFF_PAIR","docType":31}|',
+                # 0 引脚机械安装孔符号
+                '{"type":"DOCHEAD","ticket":10}||{"docType":"SYMBOL","uuid":"sym_mh"}|',
+                '{"type":"META","ticket":11,"id":"META"}||{"title":"MountingHole","docType":2}|',
+                # 普通 2 引脚电阻符号
+                '{"type":"DOCHEAD","ticket":20}||{"docType":"SYMBOL","uuid":"sym_res"}|',
+                '{"type":"META","ticket":21,"id":"META"}||{"title":"RES","docType":2}|',
+                '{"type":"PIN","ticket":22,"id":"rp1"}||{"x":-10,"y":0}|',
+                '{"type":"ATTR","ticket":23,"id":"ra1"}||{"parentId":"rp1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":24,"id":"ra2"}||{"parentId":"rp1","key":"Pin Name","value":"1"}|',
+                '{"type":"PIN","ticket":25,"id":"rp2"}||{"x":10,"y":0}|',
+                '{"type":"ATTR","ticket":26,"id":"ra3"}||{"parentId":"rp2","key":"Pin Number","value":"2"}|',
+                '{"type":"ATTR","ticket":27,"id":"ra4"}||{"parentId":"rp2","key":"Pin Name","value":"2"}|',
+                # SCH_PAGE
+                '{"type":"DOCHEAD","ticket":100}||{"docType":"SCH_PAGE"}|',
+                '{"type":"META","ticket":101,"id":"META"}||{"title":"P1"}|',
+                '{"type":"COMPONENT","ticket":102,"id":"dp1"}||{"x":0,"y":0,"attrs":{"DeviceName":"{\\"name\\":\\"DIFF_PAIR\\"}"}}|',
+                '{"type":"ATTR","ticket":103,"id":"dpa1"}||{"parentId":"dp1","key":"Symbol","value":"sym_dp"}|',
+                '{"type":"COMPONENT","ticket":110,"id":"mh1"}||{"x":50,"y":0}|',
+                '{"type":"ATTR","ticket":111,"id":"mha1"}||{"parentId":"mh1","key":"Designator","value":"MH1"}|',
+                '{"type":"ATTR","ticket":112,"id":"mha2"}||{"parentId":"mh1","key":"Symbol","value":"sym_mh"}|',
+                '{"type":"COMPONENT","ticket":120,"id":"h1"}||{"x":100,"y":0}|',
+                '{"type":"ATTR","ticket":121,"id":"ha1"}||{"parentId":"h1","key":"Designator","value":"H1"}|',
+                '{"type":"ATTR","ticket":122,"id":"ha2"}||{"parentId":"h1","key":"Name","value":"M3 安装孔"}|',
+                '{"type":"ATTR","ticket":123,"id":"ha3"}||{"parentId":"h1","key":"Symbol","value":"sym_mh"}|',
+                '{"type":"COMPONENT","ticket":130,"id":"r1"}||{"x":150,"y":0}|',
+                '{"type":"ATTR","ticket":131,"id":"r1a1"}||{"parentId":"r1","key":"Designator","value":"R1"}|',
+                '{"type":"ATTR","ticket":132,"id":"r1a2"}||{"parentId":"r1","key":"Name","value":"10k"}|',
+                '{"type":"ATTR","ticket":133,"id":"r1a3"}||{"parentId":"r1","key":"Symbol","value":"sym_res"}|',
+            ]
+            (root / "sch" / "Main" / "P1.esch2").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            res = analyze_project(root, include_layout_preview=True)
+            des_list = [c["designator"] for c in res["components"]]
+            self.assertEqual(res["component_count"], 3)
+            self.assertEqual(sorted(des_list), ["H1", "MH1", "R1"])
+            issues_by_code = {i["code"]: i for i in res["diagnostics"]["issues"]}
+            self.assertEqual(issues_by_code["MISSING_FOOTPRINT"]["targets"], ["R1"])
+            self.assertEqual(issues_by_code["MISSING_LCSC_ID"]["targets"], ["R1"])
+
+    def test_bus_and_busentry_connectivity_without_shorting_multibit_nets(self) -> None:
+        """验证 BUS + BUSENTRY 连通解析：多路总线按网络名隔离不短接，单信号总线可跨分支贯通。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "bus_demo"
+            (root / "sch" / "Main").mkdir(parents=True, exist_ok=True)
+            (root / "BusDemo.eprj3").write_text(json.dumps({"name": "BusDemo"}), encoding="utf-8")
+
+            lines = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_3p"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"docType":2}|',
+                '{"type":"PIN","ticket":3,"id":"p1"}||{"x":0,"y":20}|',
+                '{"type":"ATTR","ticket":4,"id":"a1"}||{"parentId":"p1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":5,"id":"a2"}||{"parentId":"p1","key":"Pin Name","value":"D0"}|',
+                '{"type":"PIN","ticket":6,"id":"p2"}||{"x":0,"y":10}|',
+                '{"type":"ATTR","ticket":7,"id":"a3"}||{"parentId":"p2","key":"Pin Number","value":"2"}|',
+                '{"type":"ATTR","ticket":8,"id":"a4"}||{"parentId":"p2","key":"Pin Name","value":"D1"}|',
+                '{"type":"PIN","ticket":9,"id":"p3"}||{"x":0,"y":0}|',
+                '{"type":"ATTR","ticket":10,"id":"a5"}||{"parentId":"p3","key":"Pin Number","value":"3"}|',
+                '{"type":"ATTR","ticket":11,"id":"a6"}||{"parentId":"p3","key":"Pin Name","value":"CLK"}|',
+                '{"type":"DOCHEAD","ticket":20}||{"docType":"SCH_PAGE"}|',
+                '{"type":"META","ticket":21,"id":"META"}||{"title":"P1"}|',
+                '{"type":"COMPONENT","ticket":22,"id":"u1"}||{"x":0,"y":0}|',
+                '{"type":"ATTR","ticket":23,"id":"ua1"}||{"parentId":"u1","key":"Designator","value":"U1"}|',
+                '{"type":"ATTR","ticket":24,"id":"ua2"}||{"parentId":"u1","key":"Symbol","value":"sym_3p"}|',
+                '{"type":"COMPONENT","ticket":25,"id":"u2"}||{"x":200,"y":0}|',
+                '{"type":"ATTR","ticket":26,"id":"ub1"}||{"parentId":"u2","key":"Designator","value":"U2"}|',
+                '{"type":"ATTR","ticket":27,"id":"ub2"}||{"parentId":"u2","key":"Symbol","value":"sym_3p"}|',
+                # 多路总线 DATA[0..1] 位于 x=50..150, y=20
+                '{"type":"BUS","ticket":30,"id":"b_data"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":31,"id":"bl1"}||{"startX":50,"startY":20,"endX":150,"endY":20,"lineGroup":"b_data"}|',
+                '{"type":"ATTR","ticket":32,"id":"ba1"}||{"parentId":"b_data","key":"NET","value":"DATA[0..1]"}|',
+                # 左端接入 U1.1 (DATA0) 与 U1.2 (DATA1 贴在 BUSENTRY 上)
+                '{"type":"WIRE","ticket":40,"id":"wd0l"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":41,"id":"lwd0l"}||{"startX":0,"startY":20,"endX":40,"endY":20,"lineGroup":"wd0l"}|',
+                '{"type":"ATTR","ticket":42,"id":"awd0l"}||{"parentId":"wd0l","key":"NET","value":"DATA0"}|',
+                '{"type":"BUSENTRY","ticket":43,"id":"be_d0l"}||{"startX":40,"startY":20,"endX":50,"endY":20}|',
+                '{"type":"WIRE","ticket":44,"id":"wd1l"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":45,"id":"lwd1l"}||{"startX":0,"startY":10,"endX":40,"endY":10,"lineGroup":"wd1l"}|',
+                '{"type":"BUSENTRY","ticket":46,"id":"be_d1l"}||{"startX":40,"startY":10,"endX":50,"endY":20}|',
+                '{"type":"ATTR","ticket":47,"id":"lbl_d1l"}||{"key":"_NETLABEL_","value":"DATA1","x":45,"y":15}|',
+                # 右端接入 U2.1 (DATA0) 与 U2.2 (DATA1)
+                '{"type":"BUSENTRY","ticket":50,"id":"be_d0r"}||{"startX":150,"startY":20,"endX":160,"endY":20}|',
+                '{"type":"WIRE","ticket":51,"id":"wd0r"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":52,"id":"lwd0r"}||{"startX":160,"startY":20,"endX":200,"endY":20,"lineGroup":"wd0r"}|',
+                '{"type":"ATTR","ticket":53,"id":"awd0r"}||{"parentId":"wd0r","key":"NET","value":"DATA0"}|',
+                '{"type":"BUSENTRY","ticket":54,"id":"be_d1r"}||{"startX":150,"startY":20,"endX":160,"endY":10}|',
+                '{"type":"WIRE","ticket":55,"id":"wd1r"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":56,"id":"lwd1r"}||{"startX":160,"startY":10,"endX":200,"endY":10,"lineGroup":"wd1r"}|',
+                '{"type":"ATTR","ticket":57,"id":"awd1r"}||{"parentId":"wd1r","key":"NET","value":"DATA1"}|',
+                # 单信号总线 CLK_BUS 位于 x=50..150, y=0，两端以未命名 WIRE + BUSENTRY 连通 U1.3 与 U2.3
+                '{"type":"BUS","ticket":60,"id":"b_clk"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":61,"id":"bl2"}||{"startX":50,"startY":0,"endX":150,"endY":0,"lineGroup":"b_clk"}|',
+                '{"type":"ATTR","ticket":62,"id":"ba2"}||{"parentId":"b_clk","key":"NET","value":"CLK_BUS"}|',
+                '{"type":"WIRE","ticket":63,"id":"wcl"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":64,"id":"lwcl"}||{"startX":0,"startY":0,"endX":40,"endY":0,"lineGroup":"wcl"}|',
+                '{"type":"BUSENTRY","ticket":65,"id":"be_cl"}||{"startX":40,"startY":0,"endX":50,"endY":0}|',
+                '{"type":"BUSENTRY","ticket":66,"id":"be_cr"}||{"startX":150,"startY":0,"endX":160,"endY":0}|',
+                '{"type":"WIRE","ticket":67,"id":"wcr"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":68,"id":"lwcr"}||{"startX":160,"startY":0,"endX":200,"endY":0,"lineGroup":"wcr"}|',
+            ]
+            (root / "sch" / "Main" / "P1.esch2").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            parsed = parse_eprj3_project(root)
+            topo = build_project_topology(parsed)
+            nets = topo["nets"]
+            self.assertIn("DATA0", nets)
+            self.assertIn("DATA1", nets)
+            self.assertIn("CLK_BUS", nets)
+
+            def _pin_pairs(net_name: str) -> set[tuple[str, str]]:
+                return {(p["designator"], p["pin_num"]) for p in nets[net_name]["pins"]}
+
+            self.assertEqual(_pin_pairs("DATA0"), {("U1", "1"), ("U2", "1")})
+            self.assertEqual(_pin_pairs("DATA1"), {("U1", "2"), ("U2", "2")})
+            self.assertEqual(_pin_pairs("CLK_BUS"), {("U1", "3"), ("U2", "3")})
 
 
 if __name__ == "__main__":

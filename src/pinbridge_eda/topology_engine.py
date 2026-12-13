@@ -265,14 +265,37 @@ def _is_paired_or_indexed_variant(a: str, b: str) -> bool:
     return False
 
 
+def _is_multibit_bus_name(name: str) -> bool:
+    """判断网络名是否为多路范围/集合总线名（如 DATA[0..7]、BUS[7:0]、A,B），防止多路总线跨分支误短接。"""
+    text = str(name or "").strip()
+    return any(ch in text for ch in ("[", "]", "..", ":", ",", ";", "{", "}"))
+
+
 def extract_sheet_netlist(sheet: dict[str, Any]) -> dict[str, Any]:
     """从单张已解析原理图字典中恢复精确电气网表与悬空引脚。"""
     uf = _UnionFind()
     embedded_symbols = sheet.get("embedded_symbols") or {}
     wire_segments = sheet.get("wire_segments") or []
+    bus_segments = sheet.get("bus_segments") or []
+    bus_entries = sheet.get("bus_entries") or []
     floating_labels = sheet.get("floating_net_labels") or []
     net_flag_nodes = sheet.get("net_flag_nodes") or []
+    no_connect_nodes = sheet.get("no_connect_nodes") or []
     components = sheet.get("components") or []
+
+    nc_comp_pin_keys: set[tuple[str, str]] = set()
+    nc_point_keys: set[str] = set()
+    for nc in no_connect_nodes:
+        cid = str(nc.get("comp_id") or "").strip()
+        pid = str(nc.get("pin_id") or "").strip()
+        if cid and pid:
+            nc_comp_pin_keys.add((cid, pid))
+            if pid.lower().startswith("ie") and pid[2:].isdigit():
+                nc_comp_pin_keys.add((cid, f"e{pid[2:]}"))
+            elif pid.lower().startswith("e") and pid[1:].isdigit():
+                nc_comp_pin_keys.add((cid, f"ie{pid[1:]}"))
+        if nc.get("x") is not None and nc.get("y") is not None:
+            nc_point_keys.add(_pt_key(float(nc["x"]), float(nc["y"])))
 
     point_to_seg_node: dict[str, str] = {}
     root_names: dict[str, str] = {}
@@ -289,16 +312,34 @@ def extract_sheet_netlist(sheet: dict[str, Any]) -> dict[str, Any]:
         if net_name:
             net_to_nodes[net_name].append(k1)
 
-    # 2. 合并落在导线上的 _NETLABEL_
+    # 2. 合并落在导线上的 _NETLABEL_，未命中导线时尝试吸附到 BUSENTRY 或 BUS
+    bus_entry_label_nets: dict[int, str] = {}
+    bus_seg_label_nets: dict[int, list[str]] = defaultdict(list)
     for lbl in floating_labels:
         lx, ly = float(lbl["x"]), float(lbl["y"])
         val = str(lbl.get("value") or "").strip()
         if not val:
             continue
+        matched_wire = False
         for seg in wire_segments:
             if _point_to_segment_dist(lx, ly, seg["start_x"], seg["start_y"], seg["end_x"], seg["end_y"]) < _EPS:
                 k1 = _pt_key(float(seg["start_x"]), float(seg["start_y"]))
                 net_to_nodes[val].append(k1)
+                matched_wire = True
+                break
+        if matched_wire:
+            continue
+        matched_entry = False
+        for be_idx, be in enumerate(bus_entries):
+            if _point_to_segment_dist(lx, ly, be["start_x"], be["start_y"], be["end_x"], be["end_y"]) < _EPS:
+                bus_entry_label_nets.setdefault(be_idx, val)
+                matched_entry = True
+                break
+        if matched_entry:
+            continue
+        for bs_idx, bseg in enumerate(bus_segments):
+            if _point_to_segment_dist(lx, ly, bseg["start_x"], bseg["start_y"], bseg["end_x"], bseg["end_y"]) < _EPS:
+                bus_seg_label_nets[bs_idx].append(val)
                 break
 
     # 3. 合并电源/全局端口坐标注入点
@@ -350,8 +391,11 @@ def extract_sheet_netlist(sheet: dict[str, Any]) -> dict[str, Any]:
                 y_axis_direction=comp_y_dir,
             )
             pk = _pt_key(wx, wy)
+            pin_id = str(pin.get("id") or "")
+            is_nc = bool((str(comp["id"]), pin_id) in nc_comp_pin_keys or pk in nc_point_keys)
             pin_info = {
                 "comp_id": comp["id"],
+                "pin_id": pin_id,
                 "designator": comp.get("designator") or "",
                 "comp_name": comp.get("name") or "",
                 "pin_num": str(pin.get("num") or ""),
@@ -360,6 +404,7 @@ def extract_sheet_netlist(sheet: dict[str, Any]) -> dict[str, Any]:
                 "x": wx,
                 "y": wy,
                 "pt_key": pk,
+                "no_connect": is_nc,
             }
             resolved_pins.append(pin_info)
             comp_pin_buckets[pk].append(pin_info)
@@ -382,6 +427,152 @@ def extract_sheet_netlist(sheet: dict[str, Any]) -> dict[str, Any]:
                 uf.union(pk, k1)
                 break
 
+    # 5b. 总线 BUS 与 BUSENTRY 连通归并（按同名隔离多路总线，避免不同信号被误短接）
+    if bus_segments or bus_entries:
+        bus_uf = _UnionFind()
+        bus_net_anchors: dict[str, list[str]] = defaultdict(list)
+        for bs_idx, bseg in enumerate(bus_segments):
+            bk1 = _pt_key(float(bseg["start_x"]), float(bseg["start_y"]))
+            bk2 = _pt_key(float(bseg["end_x"]), float(bseg["end_y"]))
+            bus_uf.union(bk1, bk2)
+            bnet = str(bseg.get("net") or "").strip()
+            if bnet:
+                bus_net_anchors[bnet].append(bk1)
+            for lbl_net in bus_seg_label_nets.get(bs_idx, []):
+                bus_net_anchors[lbl_net].append(bk1)
+
+        # 总线线段 T 型相交合并
+        for bseg in bus_segments:
+            for px, py in ((float(bseg["start_x"]), float(bseg["start_y"])), (float(bseg["end_x"]), float(bseg["end_y"]))):
+                pk = _pt_key(px, py)
+                for other in bus_segments:
+                    if _point_to_segment_dist(px, py, other["start_x"], other["start_y"], other["end_x"], other["end_y"]) < _EPS:
+                        ok1 = _pt_key(float(other["start_x"]), float(other["start_y"]))
+                        bus_uf.union(pk, ok1)
+                        break
+
+        # 同名总线干线合并
+        for bnet, nodes in bus_net_anchors.items():
+            if nodes:
+                first_b = nodes[0]
+                for bn in nodes[1:]:
+                    bus_uf.union(first_b, bn)
+
+        bus_root_names: dict[str, set[str]] = defaultdict(set)
+        for bnet, nodes in bus_net_anchors.items():
+            for bn in nodes:
+                bus_root_names[bus_uf.find(bn)].add(bnet)
+
+        def _hit_bus_root(x: float, y: float) -> str | None:
+            for bseg in bus_segments:
+                if _point_to_segment_dist(x, y, bseg["start_x"], bseg["start_y"], bseg["end_x"], bseg["end_y"]) < _EPS:
+                    return bus_uf.find(_pt_key(float(bseg["start_x"]), float(bseg["start_y"])))
+            return None
+
+        def _hit_branch_node(x: float, y: float) -> str | None:
+            pk = _pt_key(x, y)
+            if pk in point_to_seg_node:
+                return point_to_seg_node[pk]
+            for seg in wire_segments:
+                if _point_to_segment_dist(x, y, seg["start_x"], seg["start_y"], seg["end_x"], seg["end_y"]) < _EPS:
+                    k1 = _pt_key(float(seg["start_x"]), float(seg["start_y"]))
+                    uf.union(pk, k1)
+                    return pk
+            if pk in comp_pin_buckets:
+                return pk
+            return None
+
+        bus_attached_branches: dict[str, list[str]] = defaultdict(list)
+        for be_idx, be in enumerate(bus_entries):
+            sx, sy = float(be["start_x"]), float(be["start_y"])
+            ex, ey = float(be["end_x"]), float(be["end_y"])
+            entry_net = str(be.get("net") or bus_entry_label_nets.get(be_idx) or "").strip()
+            broot1 = _hit_bus_root(sx, sy)
+            broot2 = _hit_bus_root(ex, ey)
+            branch1 = _hit_branch_node(sx, sy)
+            branch2 = _hit_branch_node(ex, ey)
+
+            if broot1 and branch2:
+                if entry_net:
+                    net_to_nodes[entry_net].append(branch2)
+                bus_attached_branches[broot1].append(branch2)
+            elif broot2 and branch1:
+                if entry_net:
+                    net_to_nodes[entry_net].append(branch1)
+                bus_attached_branches[broot2].append(branch1)
+            elif branch1 and branch2:
+                uf.union(branch1, branch2)
+                if entry_net:
+                    net_to_nodes[entry_net].append(branch1)
+            elif broot1 and not branch2:
+                k2 = _pt_key(ex, ey)
+                if entry_net:
+                    net_to_nodes[entry_net].append(k2)
+                bus_attached_branches[broot1].append(k2)
+            elif broot2 and not branch1:
+                k1 = _pt_key(sx, sy)
+                if entry_net:
+                    net_to_nodes[entry_net].append(k1)
+                bus_attached_branches[broot2].append(k1)
+
+        for pin_info in resolved_pins:
+            pk = pin_info["pt_key"]
+            if pk in point_to_seg_node:
+                continue
+            broot = _hit_bus_root(pin_info["x"], pin_info["y"])
+            if broot:
+                bus_attached_branches[broot].append(pk)
+
+        # 先跑一次同名归并，使贴在 BUSENTRY / 分支导线上的网络名立即反映到主 uf
+        for net_name, nodes in net_to_nodes.items():
+            if not nodes:
+                continue
+            first = nodes[0]
+            for node in nodes[1:]:
+                uf.union(first, node)
+
+        root_explicit_pre: dict[str, set[str]] = defaultdict(set)
+        for net_name, nodes in net_to_nodes.items():
+            for node in nodes:
+                root_explicit_pre[uf.find(node)].add(net_name)
+
+        for broot, branch_nodes in bus_attached_branches.items():
+            if not branch_nodes:
+                continue
+            bnames = bus_root_names.get(broot, set())
+            branch_nets: set[str] = set()
+            for bn in branch_nodes:
+                branch_nets.update(root_explicit_pre.get(uf.find(bn), set()))
+            is_multi = len(branch_nets) > 1 or any(_is_multibit_bus_name(bn) for bn in bnames)
+            if is_multi:
+                continue
+
+            if len(bnames) == 1:
+                single_bnet = next(iter(bnames))
+                if not branch_nets or branch_nets == {single_bnet}:
+                    first_n = branch_nodes[0]
+                    for bn in branch_nodes[1:]:
+                        uf.union(first_n, bn)
+                    net_to_nodes[single_bnet].extend(branch_nodes)
+            elif not bnames and len(branch_nets) == 1:
+                only_net = next(iter(branch_nets))
+                first_n = branch_nodes[0]
+                for bn in branch_nodes[1:]:
+                    uf.union(first_n, bn)
+                net_to_nodes[only_net].extend(branch_nodes)
+            elif not bnames and not branch_nets and len(branch_nodes) >= 2:
+                first_n = branch_nodes[0]
+                for bn in branch_nodes[1:]:
+                    uf.union(first_n, bn)
+
+        # 总线归并补充节点后，再次执行同名合并确保跨总线分支互联
+        for net_name, nodes in net_to_nodes.items():
+            if not nodes:
+                continue
+            first = nodes[0]
+            for node in nodes[1:]:
+                uf.union(first, node)
+
     # 重新收集每个连通分量的显式网络名
     root_to_explicit_name: dict[str, str] = {}
     for net_name, nodes in net_to_nodes.items():
@@ -394,13 +585,18 @@ def extract_sheet_netlist(sheet: dict[str, Any]) -> dict[str, Any]:
 
     nets: list[dict[str, Any]] = []
     unconnected: list[dict[str, Any]] = []
+    no_connect_pins: list[dict[str, Any]] = []
     auto_idx = 0
 
     for root, pin_list in groups.items():
         explicit_name = root_to_explicit_name.get(root)
         if not explicit_name:
             if len(pin_list) <= 1:
-                unconnected.extend(pin_list)
+                for pin_item in pin_list:
+                    if pin_item.get("no_connect"):
+                        no_connect_pins.append(pin_item)
+                    else:
+                        unconnected.append(pin_item)
                 continue
             auto_idx += 1
             net_name = f"N${auto_idx}"
@@ -422,6 +618,7 @@ def extract_sheet_netlist(sheet: dict[str, Any]) -> dict[str, Any]:
         "schematic": sheet.get("schematic") or "",
         "nets": nets,
         "unconnected_pins": unconnected,
+        "no_connect_pins": no_connect_pins,
         "resolved_pin_count": len(resolved_pins),
         "global_nets": sorted({str(f["net"]) for f in net_flag_nodes if f.get("net")}),
     }
@@ -433,6 +630,7 @@ def build_project_topology(parsed_project: dict[str, Any]) -> dict[str, Any]:
     merged_nets: dict[str, dict[str, Any]] = {}
     comp_index: dict[str, dict[str, Any]] = {}
     all_unconnected: list[dict[str, Any]] = []
+    all_no_connect: list[dict[str, Any]] = []
     global_net_set: set[str] = set()
 
     for sch_idx, sch in enumerate(parsed_project.get("schematics") or []):
@@ -448,6 +646,15 @@ def build_project_topology(parsed_project: dict[str, Any]) -> dict[str, Any]:
                 "raw_comp_id": pin["comp_id"],
             }
             for pin in s_res["unconnected_pins"]
+        )
+        all_no_connect.extend(
+            {
+                "sheet": s_res["sheet"],
+                **pin,
+                "comp_id": f"{scope_prefix}{pin['comp_id']}",
+                "raw_comp_id": pin["comp_id"],
+            }
+            for pin in (s_res.get("no_connect_pins") or [])
         )
 
         # 建立器件基础索引（按图页索引加命名空间前缀防止跨页局部 ID 碰撞覆盖）
@@ -514,6 +721,20 @@ def build_project_topology(parsed_project: dict[str, Any]) -> dict[str, Any]:
                         "pin_name": pin["pin_name"],
                         "pin_type": pin["pin_type"],
                         "net": None,
+                        "no_connect": False,
+                    }
+                )
+
+        for pin in s_res.get("no_connect_pins") or []:
+            scoped_cid = f"{scope_prefix}{pin['comp_id']}"
+            if scoped_cid in comp_index:
+                comp_index[scoped_cid]["pins"].append(
+                    {
+                        "pin_num": pin["pin_num"],
+                        "pin_name": pin["pin_name"],
+                        "pin_type": pin["pin_type"],
+                        "net": None,
+                        "no_connect": True,
                     }
                 )
 
@@ -525,6 +746,7 @@ def build_project_topology(parsed_project: dict[str, Any]) -> dict[str, Any]:
         "nets": merged_nets,
         "components": comp_index,
         "unconnected_pins": all_unconnected,
+        "no_connect_pins": all_no_connect,
         "global_nets": sorted(global_net_set),
     }
 
@@ -1466,18 +1688,19 @@ def extract_mcu_pinmap(
             topology,
             components_by_des,
         )
-        pin_mappings.append(
-            {
-                "pin_num": pin["pin_num"],
-                "pin_name": pin["pin_name"],
-                "net": net_name,
-                "role": role,
-                "software_gpio": software_gpio,
-                "peers": peers,
-                "polarity_summary": polarity_summary,
-                "drive_hints": drive_hints,
-            }
-        )
+        pin_entry = {
+            "pin_num": pin["pin_num"],
+            "pin_name": pin["pin_name"],
+            "net": net_name,
+            "role": role,
+            "software_gpio": software_gpio,
+            "peers": peers,
+            "polarity_summary": polarity_summary,
+            "drive_hints": drive_hints,
+        }
+        if pin.get("no_connect"):
+            pin_entry["no_connect"] = True
+        pin_mappings.append(pin_entry)
 
     connected_count = sum(1 for m in pin_mappings if m["net"] is not None)
     return {
@@ -1520,6 +1743,45 @@ def _extract_expected_package_pin_count(footprint: str | None) -> int | None:
             if 4 <= cnt <= 1024:
                 return cnt
     return None
+
+
+_MOUNTING_HOLE_DES_RE = re.compile(r"^(?:MH|MHOLE|HOLE|MTG)\d*$", re.IGNORECASE)
+_MOUNTING_HOLE_KEYWORDS = (
+    "MOUNTING HOLE",
+    "MOUNTING_HOLE",
+    "MOUNTING-HOLE",
+    "MHOLE",
+    "FIDUCIAL",
+    "安装孔",
+    "定位孔",
+    "机械孔",
+    "螺丝孔",
+    "固定孔",
+    "光学定位",
+)
+
+
+def _is_mechanical_mounting_hole(comp: dict[str, Any], sym: dict[str, Any] | None) -> bool:
+    """判断器件是否为 0 电气引脚的纯机械安装孔/定位孔，豁免缺封装/缺 C 码误报。"""
+    if not isinstance(sym, dict) or len(sym.get("pins") or []) > 0:
+        return False
+    des = str(comp.get("designator") or "").strip()
+    if des and _MOUNTING_HOLE_DES_RE.match(des):
+        return True
+    attrs = comp.get("attributes") or {}
+    text = " ".join(
+        str(x or "")
+        for x in (
+            comp.get("name"),
+            comp.get("footprint"),
+            attrs.get("DeviceName"),
+            attrs.get("Description"),
+            attrs.get("LCSC Part Name"),
+            attrs.get("Value"),
+            attrs.get("Comment"),
+        )
+    ).upper()
+    return any(kw in text for kw in _MOUNTING_HOLE_KEYWORDS)
 
 
 def run_schematic_diagnostics(
@@ -1620,10 +1882,13 @@ def run_schematic_diagnostics(
                         "multipart": bool(sym.get("multipart", False)),
                     }
                 )
-            if not comp.get("footprint"):
-                missing_footprint.append(des or comp["id"])
-            if not comp.get("lcsc_id"):
-                missing_lcsc.append(des or comp["id"])
+            else:
+                sym = syms.get(comp.get("symbol_uuid") or "")
+            if not _is_mechanical_mounting_hole(comp, sym if isinstance(sym, dict) and sym else None):
+                if not comp.get("footprint"):
+                    missing_footprint.append(des or comp["id"])
+                if not comp.get("lcsc_id"):
+                    missing_lcsc.append(des or comp["id"])
             p_cls = comp.get("part_class") or "Unknown"
             part_class_counts[p_cls] += 1
 
@@ -1823,7 +2088,7 @@ def run_schematic_diagnostics(
                 if not cpins:
                     continue
                 connected_pins = [cp for cp in cpins if cp.get("net") is not None]
-                unconnected_pins = [cp for cp in cpins if cp.get("net") is None]
+                unconnected_pins = [cp for cp in cpins if cp.get("net") is None and not cp.get("no_connect")]
                 if not connected_pins or not unconnected_pins:
                     continue
                 unique_nets = {str(cp.get("net") or "") for cp in connected_pins if cp.get("net")}
@@ -2543,6 +2808,7 @@ def analyze_project(
         "component_count": len(topology["components"]),
         "net_count": len(topology["nets"]),
         "unconnected_pin_count": len(topology["unconnected_pins"]),
+        "no_connect_pin_count": len(topology.get("no_connect_pins") or []),
         "mcu": mcu,
         "mcu_candidates": list_mcu_candidates(topology),
         "diagnostics": diagnostics,
