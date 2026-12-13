@@ -514,6 +514,58 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertFalse(bad_json["ok"])
             self.assertEqual(bad_json["code"], "EPRO2_CORRUPTED")
 
+    def test_cli_board_option_switches_and_rejects_unknown_board(self) -> None:
+        """验证 CLI analyze --board 切换板卡以及无效板卡返回退出码 2。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "cli_multiboard"
+            (root / "sch" / "S1").mkdir(parents=True, exist_ok=True)
+            (root / "sch" / "S2").mkdir(parents=True, exist_ok=True)
+            index_obj = {
+                "name": "CliBoardTest",
+                "profile": {
+                    "boards": {
+                        "b1": {"uuid": "b1", "title": "BoardAlpha", "zIndex": 1},
+                        "b2": {"uuid": "b2", "title": "BoardBeta", "zIndex": 2},
+                    },
+                    "schematics": {
+                        "s1": {"uuid": "s1", "name": "S1", "board": "b1"},
+                        "s2": {"uuid": "s2", "name": "S2", "board": "b2"},
+                    },
+                    "pcbs": {},
+                },
+            }
+            (root / "CliBoardTest.eprj3").write_text(json.dumps(index_obj), encoding="utf-8")
+            base_sym = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym1"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"docType":2}|',
+            ]
+            for i in range(1, 9):
+                base_sym.extend([
+                    f'{{"type":"PIN","ticket":{10 + i * 3},"id":"p{i}"}}||{{"x":-20,"y":{i * 10}}}|',
+                    f'{{"type":"ATTR","ticket":{11 + i * 3},"id":"pa{i}"}}||{{"parentId":"p{i}","key":"Pin Number","value":"{i}"}}|',
+                    f'{{"type":"ATTR","ticket":{12 + i * 3},"id":"pb{i}"}}||{{"parentId":"p{i}","key":"Pin Name","value":"GPIO{i}"}}|',
+                ])
+            for sch_name, mcu_name in (("S1", "STM32F103C8T6"), ("S2", "ESP32-S3")):
+                lines = base_sym + [
+                    '{"type":"DOCHEAD","ticket":100}||{"docType":"SCH_PAGE"}|',
+                    '{"type":"META","ticket":101,"id":"META"}||{"title":"P1"}|',
+                    '{"type":"COMPONENT","ticket":102,"id":"u1"}||{"x":100,"y":100}|',
+                    '{"type":"ATTR","ticket":103,"id":"ua1"}||{"parentId":"u1","key":"Designator","value":"U1"}|',
+                    f'{{"type":"ATTR","ticket":104,"id":"ua2"}}||{{"parentId":"u1","key":"Manufacturer Part","value":"{mcu_name}"}}|',
+                    '{"type":"ATTR","ticket":105,"id":"ua3"}||{"parentId":"u1","key":"Symbol","value":"sym1"}|',
+                ]
+                (root / "sch" / sch_name / "P1.esch2").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            c1, o1, _ = _run_cli(["analyze", str(root), "--compact", "--board", "BoardBeta", "--json"])
+            self.assertEqual(c1, 0, o1)
+            d1 = json.loads(o1)
+            self.assertEqual(d1["selected_board"], "BoardBeta")
+            self.assertEqual(d1["mcu"]["name"], "ESP32-S3")
+
+            c2, o2, _ = _run_cli(["analyze", str(root), "--board", "MissingBoard", "--json"])
+            self.assertEqual(c2, 2)
+            self.assertFalse(json.loads(o2)["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -381,7 +381,10 @@ def _parse_embedded_symbol(rows: list[tuple[dict[str, Any], Any]]) -> tuple[str,
     meta_list = records_by_type.get("META", [])
     meta_doc_type = meta_list[0][1].get("docType") if meta_list else None
     canvas_list = records_by_type.get("CANVAS", [])
-    sym_y_dir = "up" if (canvas_list and canvas_list[0][1].get("yAxisDirection") == "up") else "down"
+    canvas_data = canvas_list[0][1] if canvas_list else {}
+    sym_y_dir = "up" if canvas_data.get("yAxisDirection") == "up" else "down"
+    origin_x = _to_float(canvas_data.get("originX"))
+    origin_y = _to_float(canvas_data.get("originY"))
     attr_map = _extract_attr_map(records_by_type)
 
     pins: list[dict[str, Any]] = []
@@ -397,13 +400,15 @@ def _parse_embedded_symbol(rows: list[tuple[dict[str, Any], Any]]) -> tuple[str,
         pin_raw_ydir = pin_data.get("yAxisDirection")
         pin_y_dir = pin_raw_ydir if pin_raw_ydir in ("up", "down") else sym_y_dir
 
-        # 兼容 x/y 与 dotX/dotY 两种坐标键名；Power(18)/Port(19) 符号以原点为连接点
+        # 兼容 x/y 与 dotX/dotY 两种坐标键名；Power(18)/Port(19) 符号以原点为连接点；
+        # 若符号自身带非零 CANVAS 原点偏移，需扣除 (originX, originY) 后再套用实例变换。
         if meta_doc_type in (18, 19):
             px, py = 0.0, 0.0
         else:
             raw_x = pin_data.get("x") if "x" in pin_data else pin_data.get("dotX")
             raw_y = pin_data.get("y") if "y" in pin_data else pin_data.get("dotY")
-            px, py = _to_float(raw_x), _to_float(raw_y)
+            px = _to_float(raw_x) - origin_x
+            py = _to_float(raw_y) - origin_y
 
         pins.append(
             {
@@ -926,8 +931,12 @@ def _redact_temp_root_in_result(result: dict[str, Any], tmp_root: Path, archive_
             warn["file"] = _rewrite(warn["file"])
 
 
-def _parse_eprj3_directory(root_dir: Path, resolved_from_subdir: bool) -> dict[str, Any]:
-    """解析已定位的 .eprj3 工程根目录。"""
+def _parse_eprj3_directory(
+    root_dir: Path,
+    resolved_from_subdir: bool,
+    board: str | None = None,
+) -> dict[str, Any]:
+    """解析已定位的 .eprj3 工程根目录（支持多 BOARD 工程单板隔离与指定板卡切换）。"""
 
     index_files = sorted(root_dir.glob("*.eprj3"))
     esch_files = sorted(root_dir.glob("sch/*/*.esch2"))
@@ -968,20 +977,32 @@ def _parse_eprj3_directory(root_dir: Path, resolved_from_subdir: bool) -> dict[s
             )
 
     profile = project_meta.get("profile") if isinstance(project_meta.get("profile"), dict) else {}
-    valid_boards = set((profile.get("boards") or {}).keys()) if isinstance(profile.get("boards"), dict) else set()
+    boards_profile = profile.get("boards") if isinstance(profile.get("boards"), dict) else {}
+    valid_boards = set(boards_profile.keys())
     sch_profile = profile.get("schematics") if isinstance(profile.get("schematics"), dict) else {}
     pcb_profile = profile.get("pcbs") if isinstance(profile.get("pcbs"), dict) else {}
 
-    bound_sch_titles = {
-        str(item.get("name") or "").strip()
-        for item in sch_profile.values()
-        if isinstance(item, dict) and item.get("board") in valid_boards and str(item.get("name") or "").strip()
-    }
-    bound_pcb_titles = {
-        str(item.get("title") or "").strip()
-        for item in pcb_profile.values()
-        if isinstance(item, dict) and item.get("board") in valid_boards and str(item.get("title") or "").strip()
-    }
+    sch_name_to_board: dict[str, str] = {}
+    bound_sch_titles: set[str] = set()
+    for item in sch_profile.values():
+        if not isinstance(item, dict):
+            continue
+        b_uid = str(item.get("board") or "").strip()
+        s_name = str(item.get("name") or "").strip()
+        if b_uid in valid_boards and s_name:
+            bound_sch_titles.add(s_name)
+            sch_name_to_board[s_name] = b_uid
+
+    pcb_title_to_board: dict[str, str] = {}
+    bound_pcb_titles: set[str] = set()
+    for item in pcb_profile.values():
+        if not isinstance(item, dict):
+            continue
+        b_uid = str(item.get("board") or "").strip()
+        p_title = str(item.get("title") or "").strip()
+        if b_uid in valid_boards and p_title:
+            bound_pcb_titles.add(p_title)
+            pcb_title_to_board[p_title] = b_uid
 
     schematics: list[dict[str, Any]] = []
     pcbs: list[dict[str, Any]] = []
@@ -995,7 +1016,10 @@ def _parse_eprj3_directory(root_dir: Path, resolved_from_subdir: bool) -> dict[s
         sch_dir_name = esch_file.parent.name
         if bound_sch_titles and sch_dir_name not in bound_sch_titles and not parsed.components:
             continue
-        schematics.append({"schematic": sch_dir_name, **parsed.to_dict()})
+        sch_dict = {"schematic": sch_dir_name, **parsed.to_dict()}
+        if sch_dir_name in sch_name_to_board:
+            sch_dict["board_uuid"] = sch_name_to_board[sch_dir_name]
+        schematics.append(sch_dict)
 
     for epcb_file in epcb_files:
         parsed = parse_log_document(epcb_file)
@@ -1007,13 +1031,81 @@ def _parse_eprj3_directory(root_dir: Path, resolved_from_subdir: bool) -> dict[s
         is_bound_pcb = epcb_file.stem in bound_pcb_titles or (pcb_title and pcb_title in bound_pcb_titles)
         if bound_pcb_titles and not is_bound_pcb and not parsed.components and not has_pad_nets:
             continue
-        pcbs.append(parsed.to_dict())
+        pcb_dict = parsed.to_dict()
+        matched_board = pcb_title_to_board.get(epcb_file.stem) or pcb_title_to_board.get(pcb_title)
+        if matched_board:
+            pcb_dict["board_uuid"] = matched_board
+        pcbs.append(pcb_dict)
 
     for epan_file in epan_files:
         parsed = parse_log_document(epan_file)
         warnings.extend(asdict(w) for w in parsed.warnings)
         if not parsed.deleted:
             panels.append(parsed.to_dict())
+
+    # 多 BOARD 隔离与按板卡名称/UUID 选择
+    board_stats: dict[str, dict[str, Any]] = {}
+    for b_uid, b_item in boards_profile.items():
+        if not isinstance(b_item, dict):
+            continue
+        b_title = str(b_item.get("title") or b_uid).strip() or str(b_uid)
+        raw_z = b_item.get("zIndex")
+        z_idx = float(raw_z) if isinstance(raw_z, (int, float)) else 999999.0
+        board_stats[str(b_uid)] = {
+            "uuid": str(b_uid),
+            "title": b_title,
+            "zIndex": z_idx,
+            "comp_count": 0,
+            "pcb_count": 0,
+            "sch_names": {s for s, bu in sch_name_to_board.items() if bu == b_uid},
+        }
+
+    for sch_item in schematics:
+        b_uid = sch_item.get("board_uuid")
+        if b_uid and b_uid in board_stats:
+            board_stats[b_uid]["comp_count"] += len(sch_item.get("components") or [])
+
+    for pcb_item in pcbs:
+        b_uid = pcb_item.get("board_uuid")
+        if b_uid and b_uid in board_stats:
+            has_pad_nets = any(rec.get("type") == "PAD_NET" for rec in (pcb_item.get("records") or {}).values())
+            if pcb_item.get("components") or has_pad_nets:
+                board_stats[b_uid]["pcb_count"] += 1
+
+    active_boards = [b for b in board_stats.values() if b["comp_count"] > 0]
+    active_boards.sort(key=lambda b: (-b["comp_count"], b["zIndex"], b["title"].lower()))
+    available_boards: list[str] = []
+    seen_board_titles: set[str] = set()
+    for b in active_boards:
+        if b["title"] not in seen_board_titles:
+            seen_board_titles.add(b["title"])
+            available_boards.append(b["title"])
+
+    selected_board_entry: dict[str, Any] | None = None
+    if board is not None and str(board).strip():
+        want_board = str(board).strip().lower()
+        for b in active_boards:
+            if (
+                b["title"].lower() == want_board
+                or b["uuid"].lower() == want_board
+                or any(sn.lower() == want_board for sn in b["sch_names"])
+            ):
+                selected_board_entry = b
+                break
+        if selected_board_entry is None:
+            hint_boards = ", ".join(available_boards) if available_boards else "无多板定义"
+            raise ValueError(f"未在工程中找到指定板卡 '{board}'（可选板卡: {hint_boards}）")
+    elif active_boards:
+        selected_board_entry = active_boards[0]
+
+    selected_board: str | None = None
+    if selected_board_entry is not None:
+        sel_uuid = selected_board_entry["uuid"]
+        selected_board = selected_board_entry["title"]
+        schematics = [s for s in schematics if s.get("board_uuid") == sel_uuid]
+        sel_pcbs = [p for p in pcbs if p.get("board_uuid") == sel_uuid]
+        if sel_pcbs:
+            pcbs = sel_pcbs
 
     total_components = sum(len(s.get("components") or []) for s in schematics)
     has_index = bool(index_files)
@@ -1086,6 +1178,8 @@ def _parse_eprj3_directory(root_dir: Path, resolved_from_subdir: bool) -> dict[s
         "project_root": str(root_dir),
         "index_file": str(index_files[0]) if index_files else None,
         "resolved_from_subdir": resolved_from_subdir,
+        "selected_board": selected_board,
+        "available_boards": available_boards,
         "project_meta": project_meta,
         "schematics": schematics,
         "pcbs": pcbs,
@@ -1096,14 +1190,14 @@ def _parse_eprj3_directory(root_dir: Path, resolved_from_subdir: bool) -> dict[s
     }
 
 
-def parse_eprj3_project(project_path: str | Path) -> dict[str, Any]:
+def parse_eprj3_project(project_path: str | Path, board: str | None = None) -> dict[str, Any]:
     """扫描并解析 .eprj3 文件夹工程或原生 .epro2 / .epru 归档，返回结构化工程摘要、文件清单与告警。"""
     target = Path(project_path)
     if is_epro2_path(target):
         if not target.exists() or not target.is_file():
             raise FileNotFoundError(f"工程文件不存在: {target}")
         with open_epro2_as_eprj3_dir(target) as tmp_root:
-            result = _parse_eprj3_directory(tmp_root, resolved_from_subdir=False)
+            result = _parse_eprj3_directory(tmp_root, resolved_from_subdir=False, board=board)
             _redact_temp_root_in_result(result, tmp_root, target)
             result["project_root"] = str(target)
             result["index_file"] = str(target)
@@ -1111,4 +1205,4 @@ def parse_eprj3_project(project_path: str | Path) -> dict[str, Any]:
             return result
 
     root_dir, resolved_from_subdir = _resolve_project_root(target)
-    return _parse_eprj3_directory(root_dir, resolved_from_subdir=resolved_from_subdir)
+    return _parse_eprj3_directory(root_dir, resolved_from_subdir=resolved_from_subdir, board=board)

@@ -2355,9 +2355,10 @@ def analyze_project(
     mcu_designator: str | None = None,
     include_layout_preview: bool = True,
     include_review_summary: bool = False,
+    board: str | None = None,
 ) -> dict[str, Any]:
     """对 .eprj3 工程执行端到端解析、网表拓扑提取、MCU 引脚映射与体检。"""
-    parsed = parse_eprj3_project(project_path)
+    parsed = parse_eprj3_project(project_path, board=board)
     topology = build_project_topology(parsed)
     mcu = extract_mcu_pinmap(topology, mcu_designator=mcu_designator)
     pcb_consistency = _check_pcb_net_consistency(parsed, topology)
@@ -2370,6 +2371,8 @@ def analyze_project(
         "project_root": parsed["project_root"],
         "index_file": parsed.get("index_file"),
         "resolved_from_subdir": bool(parsed.get("resolved_from_subdir")),
+        "selected_board": parsed.get("selected_board"),
+        "available_boards": parsed.get("available_boards") or [],
         "file_checklist": parsed.get("file_checklist") or [],
         "project_health": health,
         "has_pcb": bool(health.get("has_pcb")),

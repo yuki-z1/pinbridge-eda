@@ -882,9 +882,10 @@ def generate_firmware_bundle(
     llm_model_name: str | None = None,
     llm_full_suite: bool = False,
     llm_targets: list[str] | None = None,
+    board: str | None = None,
 ) -> dict[str, Any]:
     """端到端分析 .eprj3 工程，执行分级安全门禁并写出 board_pins.h、bringup_test.c 与 report.md。"""
-    analysis = analyze_project(project_path, mcu_designator=mcu_designator)
+    analysis = analyze_project(project_path, mcu_designator=mcu_designator, board=board)
     out_path = Path(out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
 

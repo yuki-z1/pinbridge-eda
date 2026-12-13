@@ -1154,6 +1154,127 @@ class TestTopologyEngine(unittest.TestCase):
             self.assertEqual(len(typos), 1)
             self.assertEqual(set(typos[0]["targets"]), {"UART_TX", "URAT_TX"})
 
+    def test_symbol_canvas_origin_offset_and_multiboard_isolation(self) -> None:
+        """验证符号非零 CANVAS 原点扣偏接网，以及多 BOARD 工程单板隔离与显式切板。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "multiboard_origin"
+            (root / "sch" / "MainSch").mkdir(parents=True, exist_ok=True)
+            (root / "sch" / "AuxSch").mkdir(parents=True, exist_ok=True)
+            (root / "pcb").mkdir(parents=True, exist_ok=True)
+
+            index_obj = {
+                "name": "MultiBoardDemo",
+                "format": "folder",
+                "profile": {
+                    "boards": {
+                        "b1": {"uuid": "b1", "title": "MainBoard", "zIndex": 1},
+                        "b2": {"uuid": "b2", "title": "AuxBoard", "zIndex": 2},
+                    },
+                    "schematics": {
+                        "s1": {"uuid": "s1", "name": "MainSch", "board": "b1"},
+                        "s2": {"uuid": "s2", "name": "AuxSch", "board": "b2"},
+                    },
+                    "pcbs": {
+                        "p1": {"uuid": "p1", "title": "MainPCB", "board": "b1"},
+                        "p2": {"uuid": "p2", "title": "AuxPCB", "board": "b2"},
+                    },
+                },
+            }
+            (root / "MultiBoardDemo.eprj3").write_text(json.dumps(index_obj, ensure_ascii=False), encoding="utf-8")
+
+            # 带非零 CANVAS 原点 (-50, 20) 的 MCU 符号：引脚1在(-90, 0) -> 扣偏后(-40, -20)
+            sym_lines = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_off"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"docType":2}|',
+                '{"type":"CANVAS","ticket":3,"id":"CANVAS"}||{"originX":-50,"originY":20}|',
+                '{"type":"PIN","ticket":4,"id":"p1"}||{"x":-90,"y":0}|',
+                '{"type":"ATTR","ticket":5,"id":"pa1"}||{"parentId":"p1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":6,"id":"pa2"}||{"parentId":"p1","key":"Pin Name","value":"GPIO1"}|',
+            ]
+            for idx in range(2, 9):
+                pname = f"GPIO{idx}" if idx <= 6 else ("VCC" if idx == 7 else "GND")
+                sym_lines.extend([
+                    f'{{"type":"PIN","ticket":{10 + idx * 3},"id":"p{idx}"}}||{{"x":-90,"y":{idx * 10}}}|',
+                    f'{{"type":"ATTR","ticket":{11 + idx * 3},"id":"pa{idx}n"}}||{{"parentId":"p{idx}","key":"Pin Number","value":"{idx}"}}|',
+                    f'{{"type":"ATTR","ticket":{12 + idx * 3},"id":"pa{idx}m"}}||{{"parentId":"p{idx}","key":"Pin Name","value":"{pname}"}}|',
+                ])
+
+            # MainSch 有 2 个器件 U1 (STM32) + R1；实例在 (690, -180)，引脚1实际世界坐标应为 (650, -200)
+            main_sch = sym_lines + [
+                '{"type":"DOCHEAD","ticket":100}||{"docType":"SCH_PAGE"}|',
+                '{"type":"META","ticket":101,"id":"META"}||{"title":"Core User"}|',
+                '{"type":"COMPONENT","ticket":102,"id":"m_u1"}||{"x":690,"y":-180}|',
+                '{"type":"ATTR","ticket":103,"id":"mu1a"}||{"parentId":"m_u1","key":"Designator","value":"U1"}|',
+                '{"type":"ATTR","ticket":104,"id":"mu1b"}||{"parentId":"m_u1","key":"Manufacturer Part","value":"STM32F103C8T6"}|',
+                '{"type":"ATTR","ticket":105,"id":"mu1c"}||{"parentId":"m_u1","key":"Symbol","value":"sym_off"}|',
+                '{"type":"COMPONENT","ticket":106,"id":"m_r1"}||{"x":640,"y":-180}|',
+                '{"type":"ATTR","ticket":107,"id":"mr1a"}||{"parentId":"m_r1","key":"Designator","value":"R1"}|',
+                '{"type":"ATTR","ticket":108,"id":"mr1b"}||{"parentId":"m_r1","key":"Symbol","value":"sym_off"}|',
+                '{"type":"WIRE","ticket":110,"id":"mw1"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":111,"id":"ml1"}||{"startX":650,"startY":-200,"endX":600,"endY":-200,"lineGroup":"mw1"}|',
+                '{"type":"ATTR","ticket":112,"id":"mwa1"}||{"parentId":"mw1","key":"NET","value":"MAIN_SIG"}|',
+            ]
+            # AuxSch 同样有 U1 (ESP32)（位号同为 U1，验证默认隔离不冲突，切板后可切到 AuxBoard）
+            aux_sch = sym_lines + [
+                '{"type":"DOCHEAD","ticket":200}||{"docType":"SCH_PAGE"}|',
+                '{"type":"META","ticket":201,"id":"META"}||{"title":"AuxSheet"}|',
+                '{"type":"COMPONENT","ticket":202,"id":"a_u1"}||{"x":690,"y":-180}|',
+                '{"type":"ATTR","ticket":203,"id":"au1a"}||{"parentId":"a_u1","key":"Designator","value":"U1"}|',
+                '{"type":"ATTR","ticket":204,"id":"au1b"}||{"parentId":"a_u1","key":"Manufacturer Part","value":"ESP32-S3"}|',
+                '{"type":"ATTR","ticket":205,"id":"au1c"}||{"parentId":"a_u1","key":"Symbol","value":"sym_off"}|',
+                '{"type":"WIRE","ticket":210,"id":"aw1"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":211,"id":"al1"}||{"startX":650,"startY":-200,"endX":600,"endY":-200,"lineGroup":"aw1"}|',
+                '{"type":"ATTR","ticket":212,"id":"awa1"}||{"parentId":"aw1","key":"NET","value":"AUX_SIG"}|',
+            ]
+            (root / "sch" / "MainSch" / "P1.esch2").write_text("\n".join(main_sch) + "\n", encoding="utf-8")
+            (root / "sch" / "AuxSch" / "P1.esch2").write_text("\n".join(aux_sch) + "\n", encoding="utf-8")
+
+            # 两套独立 PCB（MainPCB 配 MAIN_SIG，AuxPCB 配 AUX_SIG）
+            (root / "pcb" / "MainPCB.epcb2").write_text(
+                "\n".join([
+                    '{"type":"DOCHEAD","ticket":1}||{"docType":"PCB"}|',
+                    '{"type":"META","ticket":2,"id":"META"}||{"title":"MainPCB"}|',
+                    '{"type":"COMPONENT","ticket":3,"id":"pu1"}||{"x":0,"y":0}|',
+                    '{"type":"ATTR","ticket":4,"id":"pa1"}||{"parentId":"pu1","key":"Designator","value":"U1"}|',
+                    '{"type":"COMPONENT","ticket":5,"id":"pr1"}||{"x":10,"y":0}|',
+                    '{"type":"ATTR","ticket":6,"id":"pa2"}||{"parentId":"pr1","key":"Designator","value":"R1"}|',
+                    '{"type":"PAD_NET","ticket":7,"id":["PAD_NET","pu1","1","e1"]}||{"padNet":"MAIN_SIG"}|',
+                    '{"type":"PAD_NET","ticket":8,"id":["PAD_NET","pr1","1","e2"]}||{"padNet":"MAIN_SIG"}|',
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            (root / "pcb" / "AuxPCB.epcb2").write_text(
+                "\n".join([
+                    '{"type":"DOCHEAD","ticket":1}||{"docType":"PCB"}|',
+                    '{"type":"META","ticket":2,"id":"META"}||{"title":"AuxPCB"}|',
+                    '{"type":"COMPONENT","ticket":3,"id":"pu1"}||{"x":0,"y":0}|',
+                    '{"type":"ATTR","ticket":4,"id":"pa1"}||{"parentId":"pu1","key":"Designator","value":"U1"}|',
+                    '{"type":"PAD_NET","ticket":5,"id":["PAD_NET","pu1","1","e1"]}||{"padNet":"AUX_SIG"}|',
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            default_res = analyze_project(root, include_layout_preview=False)
+            self.assertEqual(default_res["selected_board"], "MainBoard")
+            self.assertEqual(default_res["available_boards"], ["MainBoard", "AuxBoard"])
+            self.assertEqual(default_res["component_count"], 2)
+            self.assertEqual(default_res["mcu"]["name"], "STM32F103C8T6")
+            self.assertEqual(default_res["mcu"]["connected_pins"], 1)
+            self.assertEqual(default_res["mcu"]["pins"][0]["net"], "MAIN_SIG")
+            self.assertTrue(default_res["pcb_consistency"]["ok"])
+            dup_issues = [i for i in default_res["diagnostics"]["issues"] if i["code"] == "DUPLICATE_DESIGNATOR"]
+            self.assertEqual(dup_issues, [])
+
+            aux_res = analyze_project(root, include_layout_preview=False, board="AuxBoard")
+            self.assertEqual(aux_res["selected_board"], "AuxBoard")
+            self.assertEqual(aux_res["component_count"], 1)
+            self.assertEqual(aux_res["mcu"]["name"], "ESP32-S3")
+            self.assertEqual(aux_res["mcu"]["pins"][0]["net"], "AUX_SIG")
+            self.assertTrue(aux_res["pcb_consistency"]["ok"])
+
+            with self.assertRaises(ValueError):
+                analyze_project(root, board="NonExistBoard")
+
 
 if __name__ == "__main__":
     unittest.main()

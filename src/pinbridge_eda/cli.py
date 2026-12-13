@@ -193,6 +193,7 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
         mcu_designator=getattr(args, "mcu", None),
         include_layout_preview=not slim_mode,
         include_review_summary=review_mode,
+        board=getattr(args, "board", None),
     )
     live_data: dict[str, Any] | None = None
     drc_items: list[Any] | None = None
@@ -294,6 +295,7 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         llm_client_fn=llm_client_fn,
         max_llm_retries=args.max_retries,
         mcu_designator=getattr(args, "mcu", None),
+        board=getattr(args, "board", None),
     )
     compact = {k: v for k, v in result.items() if k != "analysis"}
     compact["project_name"] = result["analysis"].get("project_name")
@@ -349,7 +351,11 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     if source_path is not None and not source_path.is_file():
         raise FileNotFoundError(f"待校验的源文件不存在: {source_path}")
 
-    analysis = analyze_project(proj_path, mcu_designator=getattr(args, "mcu", None))
+    analysis = analyze_project(
+        proj_path,
+        mcu_designator=getattr(args, "mcu", None),
+        board=getattr(args, "board", None),
+    )
     header_text = header_path.read_text(encoding="utf-8")
     verify_res = verify_generated_header(header_text, analysis.get("mcu"))
     syntax_res = check_c_syntax(header_path, source_path)
@@ -587,6 +593,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_analyze.add_argument("project_dir", nargs="?", help=".eprj3 工程目录、索引文件或 .epro2 压缩包路径")
     p_analyze.add_argument("--project", dest="project_opt", help="工程目录、.eprj3 索引或 .epro2 路径（位置参数别名）")
     p_analyze.add_argument("--mcu", help="手动指定主控芯片位号（如 U1）")
+    p_analyze.add_argument("--board", help="多 BOARD 工程中指定要分析的板卡名称（默认自动选择主板）")
     p_analyze.add_argument("--live", action="store_true", help="同时连接活跃编辑器会话获取在线网表与 SCH_Drc")
     p_analyze.add_argument("--session", help="指定 lceda-pro 会话 ID")
     p_analyze.add_argument(
@@ -606,6 +613,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("project_dir", nargs="?", help=".eprj3 工程目录、索引文件或 .epro2 压缩包路径")
     p_gen.add_argument("--project", dest="project_opt", help="工程目录、.eprj3 索引或 .epro2 路径（位置参数别名）")
     p_gen.add_argument("--mcu", help="手动指定主控芯片位号（如 U1）")
+    p_gen.add_argument("--board", help="多 BOARD 工程中指定要分析的板卡名称（默认自动选择主板）")
     p_gen.add_argument("--out", required=True, help="输出目录")
     p_gen.add_argument("--allow-warnings", action="store_true", help="忽略安全门禁阻断强制生成")
     p_gen.add_argument("--provider", help="可选预置模型厂商 ID（启用 LLM 生成 + 网表一致性门禁自修复闭环）")
@@ -622,6 +630,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_verify.add_argument("--header", required=True, help="待校验的 board_pins.h 文件路径")
     p_verify.add_argument("--source", help="可选的配套 .c 源文件路径（例如 bringup_test.c）")
     p_verify.add_argument("--mcu", help="手动指定主控芯片位号（如 U1）")
+    p_verify.add_argument("--board", help="多 BOARD 工程中指定要校验的板卡名称（默认自动选择主板）")
     p_verify.add_argument("--json", action="store_true", help="输出结构化 JSON")
     p_verify.set_defaults(func=_cmd_verify)
 

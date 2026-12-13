@@ -755,6 +755,29 @@ class TestFirmwareGenAndVerifier(unittest.TestCase):
         self.assertIn("#define PIN_UART0_TX_GPIO_BIT 37U", hdr)
         self.assertIn("#define PIN_UART0_TX_GPIO_MASK (1ULL << 37)", hdr)
 
+    def test_verify_generated_header_supports_spaces_in_sheet_or_net_names(self) -> None:
+        """验证含空格图页名匿名网络（如 Core User:N$1）可被 @pinbridge 注释正则完整匹配。"""
+        mcu_pinmap = {
+            "designator": "U1",
+            "pins": [
+                {"pin_num": "73", "pin_name": "GPIO73", "net": "Core User:N$4", "role": "GPIO"},
+                {"pin_num": "74", "pin_name": "GPIO74", "net": "LED_STATUS", "role": "LED"},
+            ],
+        }
+        hdr = "\n".join(
+            [
+                "#ifndef T_SPACE_H",
+                "#define T_SPACE_H",
+                "#define PIN_CORE_USER_N_4_NUM 73 /* @pinbridge pin=73 net=Core User:N$4 */",
+                "#define PIN_LED_STATUS_NUM 74 /* @pinbridge pin=74 net=LED_STATUS */",
+                "#endif",
+            ]
+        )
+        res = verify_generated_header(hdr, mcu_pinmap)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["checked_pins"], 2)
+        self.assertEqual(res["signal_coverage"], 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()
