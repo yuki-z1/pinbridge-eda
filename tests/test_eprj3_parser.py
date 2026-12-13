@@ -641,6 +641,54 @@ class TestEprj3Parser(unittest.TestCase):
             self.assertEqual(by_des["U2"], "SOT-23-5")
             self.assertEqual(by_des["R1"], "1206")
 
+    def test_drawing_frame_doc_type_20_with_designator_and_short_symbol_split(self) -> None:
+        """验证带位号的 meta_doc_type=20 图框被彻底拦截，且 meta_doc_type=22 短接桥分流至 short_bridges。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "frame_and_short_demo"
+            (proj / "sch" / "Main").mkdir(parents=True, exist_ok=True)
+            (proj / "FrameShort.eprj3").write_text(json.dumps({"name": "FrameShort"}), encoding="utf-8")
+
+            sch_lines = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_frame20"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"title":"Frame_A4","docType":20}|',
+                '{"type":"DOCHEAD","ticket":10}||{"docType":"SYMBOL","uuid":"sym_short22"}|',
+                '{"type":"META","ticket":11,"id":"META"}||{"title":"Short-Symbol","docType":22}|',
+                '{"type":"PIN","ticket":12,"id":"sp1"}||{"x":-10,"y":0}|',
+                '{"type":"ATTR","ticket":13,"id":"sa1"}||{"parentId":"sp1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":14,"id":"sa2"}||{"parentId":"sp1","key":"Pin Name","value":"1"}|',
+                '{"type":"PIN","ticket":15,"id":"sp2"}||{"x":10,"y":0}|',
+                '{"type":"ATTR","ticket":16,"id":"sa3"}||{"parentId":"sp2","key":"Pin Number","value":"2"}|',
+                '{"type":"ATTR","ticket":17,"id":"sa4"}||{"parentId":"sp2","key":"Pin Name","value":"2"}|',
+                '{"type":"DOCHEAD","ticket":20}||{"docType":"SYMBOL","uuid":"sym_res"}|',
+                '{"type":"META","ticket":21,"id":"META"}||{"title":"RES","docType":2}|',
+                '{"type":"PIN","ticket":22,"id":"rp1"}||{"x":-10,"y":0}|',
+                '{"type":"ATTR","ticket":23,"id":"ra1"}||{"parentId":"rp1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":24,"id":"ra2"}||{"parentId":"rp1","key":"Pin Name","value":"1"}|',
+                '{"type":"DOCHEAD","ticket":30}||{"docType":"SCH_PAGE"}|',
+                '{"type":"META","ticket":31,"id":"META"}||{"title":"P1"}|',
+                # 带位号 A 的图框（meta_doc_type == 20）必须被彻底过滤
+                '{"type":"COMPONENT","ticket":40,"id":"frm1"}||{"x":0,"y":0}|',
+                '{"type":"ATTR","ticket":41,"id":"fa1"}||{"parentId":"frm1","key":"Designator","value":"A"}|',
+                '{"type":"ATTR","ticket":42,"id":"fa2"}||{"parentId":"frm1","key":"Name","value":"Frame_A4"}|',
+                '{"type":"ATTR","ticket":43,"id":"fa3"}||{"parentId":"frm1","key":"Symbol","value":"sym_frame20"}|',
+                # Short-Symbol 短接桥必须分流至 short_bridges，不进入 components
+                '{"type":"COMPONENT","ticket":50,"id":"sh1"}||{"x":100,"y":0}|',
+                '{"type":"ATTR","ticket":51,"id":"sha1"}||{"parentId":"sh1","key":"Name","value":"Short-Symbol"}|',
+                '{"type":"ATTR","ticket":52,"id":"sha2"}||{"parentId":"sh1","key":"Symbol","value":"sym_short22"}|',
+                # 真实电阻 R1 保留
+                '{"type":"COMPONENT","ticket":60,"id":"r1"}||{"x":200,"y":0}|',
+                '{"type":"ATTR","ticket":61,"id":"r1a1"}||{"parentId":"r1","key":"Designator","value":"R1"}|',
+                '{"type":"ATTR","ticket":62,"id":"r1a2"}||{"parentId":"r1","key":"Symbol","value":"sym_res"}|',
+                '{"type":"ATTR","ticket":63,"id":"r1a3"}||{"parentId":"r1","key":"Supplier Footprint","value":"0603"}|',
+            ]
+            (proj / "sch" / "Main" / "P1.esch2").write_text("\n".join(sch_lines) + "\n", encoding="utf-8")
+
+            parsed = parse_eprj3_project(proj)
+            sch = parsed["schematics"][0]
+            self.assertEqual([c["designator"] for c in sch["components"]], ["R1"])
+            self.assertEqual(len(sch["short_bridges"]), 1)
+            self.assertEqual(sch["short_bridges"][0]["id"], "sh1")
+
 
 if __name__ == "__main__":
     unittest.main()

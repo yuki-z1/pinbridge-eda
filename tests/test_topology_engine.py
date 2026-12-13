@@ -1641,6 +1641,299 @@ class TestTopologyEngine(unittest.TestCase):
             self.assertIn(frozenset({"SD_CD", "SD_CMD"}), typos)
             self.assertIn(frozenset({"UART_TX", "URAT_TX"}), typos)
 
+    def test_short_symbol_bridging_merges_nets_and_pcb_aliases_without_bom_pollution(self) -> None:
+        """验证 Short-Symbol 短接桥合并两侧网络与别名并剥离 BOM/PCB 误报，同时能检出 PCB 真未短接分裂。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "short_bridge_demo"
+            (root / "sch" / "Main").mkdir(parents=True, exist_ok=True)
+            (root / "pcb").mkdir(parents=True, exist_ok=True)
+            (root / "ShortBridge.eprj3").write_text(json.dumps({"name": "ShortBridge"}), encoding="utf-8")
+
+            sch_lines = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_short"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"title":"Short-Symbol","docType":22}|',
+                '{"type":"PIN","ticket":3,"id":"sp1"}||{"x":-10,"y":0}|',
+                '{"type":"ATTR","ticket":4,"id":"sa1"}||{"parentId":"sp1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":5,"id":"sa2"}||{"parentId":"sp1","key":"Pin Name","value":"1"}|',
+                '{"type":"PIN","ticket":6,"id":"sp2"}||{"x":10,"y":0}|',
+                '{"type":"ATTR","ticket":7,"id":"sa3"}||{"parentId":"sp2","key":"Pin Number","value":"2"}|',
+                '{"type":"ATTR","ticket":8,"id":"sa4"}||{"parentId":"sp2","key":"Pin Name","value":"2"}|',
+                '{"type":"DOCHEAD","ticket":10}||{"docType":"SYMBOL","uuid":"sym_2p"}|',
+                '{"type":"META","ticket":11,"id":"META"}||{"docType":2}|',
+                '{"type":"PIN","ticket":12,"id":"p1"}||{"x":0,"y":0}|',
+                '{"type":"ATTR","ticket":13,"id":"pa1"}||{"parentId":"p1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":14,"id":"pa2"}||{"parentId":"p1","key":"Pin Name","value":"1"}|',
+                '{"type":"PIN","ticket":15,"id":"p2"}||{"x":0,"y":20}|',
+                '{"type":"ATTR","ticket":16,"id":"pa3"}||{"parentId":"p2","key":"Pin Number","value":"2"}|',
+                '{"type":"ATTR","ticket":17,"id":"pa4"}||{"parentId":"p2","key":"Pin Name","value":"2"}|',
+                '{"type":"DOCHEAD","ticket":30}||{"docType":"SCH_PAGE"}|',
+                '{"type":"META","ticket":31,"id":"META"}||{"title":"P1"}|',
+                # U1 与 R1：1 脚通过短接桥连接 PA8 <-> SENSOR_SCL，2 脚通过短接桥连接 VCC50 <-> VCC_AUX
+                '{"type":"COMPONENT","ticket":32,"id":"u1"}||{"x":0,"y":0}|',
+                '{"type":"ATTR","ticket":33,"id":"u1a"}||{"parentId":"u1","key":"Designator","value":"U1"}|',
+                '{"type":"ATTR","ticket":34,"id":"u1b"}||{"parentId":"u1","key":"Symbol","value":"sym_2p"}|',
+                '{"type":"ATTR","ticket":35,"id":"u1c"}||{"parentId":"u1","key":"Supplier Footprint","value":"SOP-2"}|',
+                '{"type":"ATTR","ticket":36,"id":"u1d"}||{"parentId":"u1","key":"LCSC Part Name","value":"C1001"}|',
+                '{"type":"ATTR","ticket":37,"id":"u1e"}||{"parentId":"u1","key":"Supplier Part","value":"C1001"}|',
+                '{"type":"COMPONENT","ticket":40,"id":"r1"}||{"x":200,"y":0}|',
+                '{"type":"ATTR","ticket":41,"id":"r1a"}||{"parentId":"r1","key":"Designator","value":"R1"}|',
+                '{"type":"ATTR","ticket":42,"id":"r1b"}||{"parentId":"r1","key":"Symbol","value":"sym_2p"}|',
+                '{"type":"ATTR","ticket":43,"id":"r1c"}||{"parentId":"r1","key":"Supplier Footprint","value":"0603"}|',
+                '{"type":"ATTR","ticket":44,"id":"r1d"}||{"parentId":"r1","key":"Supplier Part","value":"C1002"}|',
+                # 导线 PA8 (0,0)->(40,0) 与 SENSOR_SCL (60,0)->(200,0)，中间 (50,0) 放短接桥 b1
+                '{"type":"WIRE","ticket":50,"id":"w1"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":51,"id":"l1"}||{"startX":0,"startY":0,"endX":40,"endY":0,"lineGroup":"w1"}|',
+                '{"type":"ATTR","ticket":52,"id":"wa1"}||{"parentId":"w1","key":"NET","value":"PA8"}|',
+                '{"type":"WIRE","ticket":53,"id":"w2"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":54,"id":"l2"}||{"startX":60,"startY":0,"endX":200,"endY":0,"lineGroup":"w2"}|',
+                '{"type":"ATTR","ticket":55,"id":"wa2"}||{"parentId":"w2","key":"NET","value":"SENSOR_SCL"}|',
+                '{"type":"COMPONENT","ticket":56,"id":"b1"}||{"x":50,"y":0}|',
+                '{"type":"ATTR","ticket":57,"id":"ba1"}||{"parentId":"b1","key":"Name","value":"Short-Symbol"}|',
+                '{"type":"ATTR","ticket":58,"id":"ba2"}||{"parentId":"b1","key":"Symbol","value":"sym_short"}|',
+                # 导线 VCC50 (0,20)->(40,20) 与 VCC_AUX (60,20)->(200,20)，中间 (50,20) 放短接桥 b2
+                '{"type":"WIRE","ticket":60,"id":"w3"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":61,"id":"l3"}||{"startX":0,"startY":20,"endX":40,"endY":20,"lineGroup":"w3"}|',
+                '{"type":"ATTR","ticket":62,"id":"wa3"}||{"parentId":"w3","key":"NET","value":"VCC50"}|',
+                '{"type":"WIRE","ticket":63,"id":"w4"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":64,"id":"l4"}||{"startX":60,"startY":20,"endX":200,"endY":20,"lineGroup":"w4"}|',
+                '{"type":"ATTR","ticket":65,"id":"wa4"}||{"parentId":"w4","key":"NET","value":"VCC_AUX"}|',
+                '{"type":"COMPONENT","ticket":66,"id":"b2"}||{"x":50,"y":20}|',
+                '{"type":"ATTR","ticket":67,"id":"ba3"}||{"parentId":"b2","key":"Name","value":"Short-Symbol"}|',
+                '{"type":"ATTR","ticket":68,"id":"ba4"}||{"parentId":"b2","key":"Symbol","value":"sym_short"}|',
+            ]
+            # PCB 两端均使用其中任一等价别名（SENSOR_SCL 与 VCC50），应判定一致
+            pcb_ok_lines = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"PCB"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"title":"PCB1"}|',
+                '{"type":"COMPONENT","ticket":3,"id":"pu1"}||{"x":0,"y":0}|',
+                '{"type":"ATTR","ticket":4,"id":"pa1"}||{"parentId":"pu1","key":"Designator","value":"U1"}|',
+                '{"type":"COMPONENT","ticket":5,"id":"pr1"}||{"x":10,"y":0}|',
+                '{"type":"ATTR","ticket":6,"id":"pa2"}||{"parentId":"pr1","key":"Designator","value":"R1"}|',
+                '{"type":"PAD_NET","ticket":7,"id":["PAD_NET","pu1","1","e1"]}||{"padNet":"SENSOR_SCL"}|',
+                '{"type":"PAD_NET","ticket":8,"id":["PAD_NET","pr1","1","e2"]}||{"padNet":"SENSOR_SCL"}|',
+                '{"type":"PAD_NET","ticket":9,"id":["PAD_NET","pu1","2","e3"]}||{"padNet":"VCC50"}|',
+                '{"type":"PAD_NET","ticket":10,"id":["PAD_NET","pr1","2","e4"]}||{"padNet":"VCC50"}|',
+            ]
+            (root / "sch" / "Main" / "P1.esch2").write_text("\n".join(sch_lines) + "\n", encoding="utf-8")
+            (root / "pcb" / "PCB1.epcb2").write_text("\n".join(pcb_ok_lines) + "\n", encoding="utf-8")
+
+            res = analyze_project(root, include_layout_preview=True)
+            self.assertEqual(res["component_count"], 2)
+            self.assertEqual(res["net_count"], 2)
+            self.assertEqual(res["unconnected_pin_count"], 0)
+            self.assertTrue(res["pcb_consistency"]["ok"], res["pcb_consistency"])
+            self.assertEqual(res["pcb_consistency"]["matched_pins"], 4)
+            codes = {i["code"] for i in res["diagnostics"]["issues"]}
+            self.assertNotIn("MISSING_FOOTPRINT", codes)
+            self.assertNotIn("MISSING_LCSC_ID", codes)
+            self.assertNotIn("SINGLE_PIN_NET", codes)
+
+            # 负例：PCB 上将本应短接合并的两端分配为两个不同网络，仍须检出 PCB 不一致
+            pcb_split_lines = list(pcb_ok_lines)
+            pcb_split_lines[7] = '{"type":"PAD_NET","ticket":8,"id":["PAD_NET","pr1","1","e2"]}||{"padNet":"PA8"}|'
+            (root / "pcb" / "PCB1.epcb2").write_text("\n".join(pcb_split_lines) + "\n", encoding="utf-8")
+            res_split = analyze_project(root, include_layout_preview=False)
+            self.assertFalse(res_split["pcb_consistency"]["ok"])
+            self.assertGreaterEqual(res_split["pcb_consistency"]["mismatch_count"], 1)
+
+    def test_mcu_detection_description_not_short_circuited_with_mspm0_and_nordic_ports(self) -> None:
+        """验证 MSPM0、Description 内写 nRF52840 与 P0.xx/Axx 端口识别，且外设描述不误判无 MCU 板。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+
+            # Case A: MSPM0 主控含 A02/A25/B10/B20 脚
+            p_mspm0 = base / "mspm0_proj"
+            (p_mspm0 / "sch" / "Main").mkdir(parents=True, exist_ok=True)
+            (p_mspm0 / "Mspm0.eprj3").write_text(json.dumps({"name": "Mspm0"}), encoding="utf-8")
+            mspm0_pins = ["A02", "A25", "B10", "B20", "PA14", "PB05", "GND", "VCC"]
+            lines_a = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_m0"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"docType":2}|',
+            ]
+            for idx, pname in enumerate(mspm0_pins, start=1):
+                lines_a.extend([
+                    f'{{"type":"PIN","ticket":{10 + idx * 3},"id":"mp{idx}"}}||{{"x":0,"y":{idx * 10}}}|',
+                    f'{{"type":"ATTR","ticket":{11 + idx * 3},"id":"ma{idx}n"}}||{{"parentId":"mp{idx}","key":"Pin Number","value":"{idx}"}}|',
+                    f'{{"type":"ATTR","ticket":{12 + idx * 3},"id":"ma{idx}m"}}||{{"parentId":"mp{idx}","key":"Pin Name","value":"{pname}"}}|',
+                ])
+            lines_a.extend([
+                '{"type":"DOCHEAD","ticket":100}||{"docType":"SCH_PAGE"}|',
+                '{"type":"META","ticket":101,"id":"META"}||{"title":"P1"}|',
+                '{"type":"COMPONENT","ticket":102,"id":"u1"}||{"x":100,"y":0}|',
+                '{"type":"ATTR","ticket":103,"id":"ua1"}||{"parentId":"u1","key":"Designator","value":"U1"}|',
+                '{"type":"ATTR","ticket":104,"id":"ua2"}||{"parentId":"u1","key":"Name","value":"DEVKIT-MSPM0G3507"}|',
+                '{"type":"ATTR","ticket":105,"id":"ua3"}||{"parentId":"u1","key":"Symbol","value":"sym_m0"}|',
+            ])
+            (p_mspm0 / "sch" / "Main" / "P1.esch2").write_text("\n".join(lines_a) + "\n", encoding="utf-8")
+            res_a = analyze_project(p_mspm0, include_layout_preview=False)
+            self.assertIsNotNone(res_a["mcu"])
+            self.assertEqual(res_a["mcu"]["designator"], "U1")
+
+            # Case B: LCSC Part Name 非空但仅 Description 含 nRF52840，且含 P0.26/P1.11 双位端口
+            p_nrf = base / "nrf_desc_proj"
+            (p_nrf / "sch" / "Main").mkdir(parents=True, exist_ok=True)
+            (p_nrf / "NrfDesc.eprj3").write_text(json.dumps({"name": "NrfDesc"}), encoding="utf-8")
+            nrf_pins = ["P0.26", "P1.11", "P0.03", "P1.06", "AI0", "XL1", "GND", "VCC"]
+            lines_b = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_nrf"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"docType":2}|',
+            ]
+            for idx, pname in enumerate(nrf_pins, start=1):
+                lines_b.extend([
+                    f'{{"type":"PIN","ticket":{10 + idx * 3},"id":"np{idx}"}}||{{"x":0,"y":{idx * 10}}}|',
+                    f'{{"type":"ATTR","ticket":{11 + idx * 3},"id":"na{idx}n"}}||{{"parentId":"np{idx}","key":"Pin Number","value":"{idx}"}}|',
+                    f'{{"type":"ATTR","ticket":{12 + idx * 3},"id":"na{idx}m"}}||{{"parentId":"np{idx}","key":"Pin Name","value":"{pname}"}}|',
+                ])
+            lines_b.extend([
+                '{"type":"DOCHEAD","ticket":100}||{"docType":"SCH_PAGE"}|',
+                '{"type":"META","ticket":101,"id":"META"}||{"title":"P1"}|',
+                '{"type":"COMPONENT","ticket":102,"id":"u1"}||{"x":100,"y":0}|',
+                '{"type":"ATTR","ticket":103,"id":"ua1"}||{"parentId":"u1","key":"Designator","value":"U1"}|',
+                '{"type":"ATTR","ticket":104,"id":"ua2"}||{"parentId":"u1","key":"Name","value":"RF-MOD-840"}|',
+                '{"type":"ATTR","ticket":105,"id":"ua3"}||{"parentId":"u1","key":"LCSC Part Name","value":"RF-MOD-840"}|',
+                '{"type":"ATTR","ticket":106,"id":"ua4"}||{"parentId":"u1","key":"Description","value":"BLE module based on nRF52840 SoC"}|',
+                '{"type":"ATTR","ticket":107,"id":"ua5"}||{"parentId":"u1","key":"Symbol","value":"sym_nrf"}|',
+            ])
+            (p_nrf / "sch" / "Main" / "P1.esch2").write_text("\n".join(lines_b) + "\n", encoding="utf-8")
+            res_b = analyze_project(p_nrf, include_layout_preview=False)
+            self.assertIsNotNone(res_b["mcu"])
+            self.assertEqual(res_b["mcu"]["designator"], "U1")
+
+            # Case C: 无 MCU 外设板（含 Description 提到 STM32 的 CH340 桥接芯片）不得误判为主控
+            p_nomcu = base / "nomcu_desc_proj"
+            (p_nomcu / "sch" / "Main").mkdir(parents=True, exist_ok=True)
+            (p_nomcu / "NoMcu.eprj3").write_text(json.dumps({"name": "NoMcu"}), encoding="utf-8")
+            ch_pins = ["UD+", "UD-", "TXD", "RXD", "VCC", "GND", "V3", "XI"]
+            lines_c = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_ch"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"docType":2}|',
+            ]
+            for idx, pname in enumerate(ch_pins, start=1):
+                lines_c.extend([
+                    f'{{"type":"PIN","ticket":{10 + idx * 3},"id":"cp{idx}"}}||{{"x":0,"y":{idx * 10}}}|',
+                    f'{{"type":"ATTR","ticket":{11 + idx * 3},"id":"ca{idx}n"}}||{{"parentId":"cp{idx}","key":"Pin Number","value":"{idx}"}}|',
+                    f'{{"type":"ATTR","ticket":{12 + idx * 3},"id":"ca{idx}m"}}||{{"parentId":"cp{idx}","key":"Pin Name","value":"{pname}"}}|',
+                ])
+            lines_c.extend([
+                '{"type":"DOCHEAD","ticket":100}||{"docType":"SCH_PAGE"}|',
+                '{"type":"META","ticket":101,"id":"META"}||{"title":"P1"}|',
+                '{"type":"COMPONENT","ticket":102,"id":"u1"}||{"x":100,"y":0}|',
+                '{"type":"ATTR","ticket":103,"id":"ua1"}||{"parentId":"u1","key":"Designator","value":"U1"}|',
+                '{"type":"ATTR","ticket":104,"id":"ua2"}||{"parentId":"u1","key":"Name","value":"CH340N"}|',
+                '{"type":"ATTR","ticket":105,"id":"ua3"}||{"parentId":"u1","key":"Description","value":"USB-UART bridge for STM32 / ESP32 download"}|',
+                '{"type":"ATTR","ticket":106,"id":"ua4"}||{"parentId":"u1","key":"Symbol","value":"sym_ch"}|',
+            ])
+            (p_nomcu / "sch" / "Main" / "P1.esch2").write_text("\n".join(lines_c) + "\n", encoding="utf-8")
+            res_c = analyze_project(p_nomcu, include_layout_preview=False)
+            self.assertIsNone(res_c["mcu"])
+
+    def test_one_pin_screw_mounting_hole_filtering_without_masking_grounded_shield(self) -> None:
+        """验证 1 脚未连电螺丝孔豁免缺封装/缺 C 码/PCB 假差异，同时不放过真实接地单脚屏蔽罩。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "screw_hole_demo"
+            (root / "sch" / "Main").mkdir(parents=True, exist_ok=True)
+            (root / "pcb").mkdir(parents=True, exist_ok=True)
+            (root / "ScrewDemo.eprj3").write_text(json.dumps({"name": "ScrewDemo"}), encoding="utf-8")
+
+            sch_lines = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_1p"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"docType":2}|',
+                '{"type":"PIN","ticket":3,"id":"p1"}||{"x":0,"y":0}|',
+                '{"type":"ATTR","ticket":4,"id":"a1"}||{"parentId":"p1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":5,"id":"a2"}||{"parentId":"p1","key":"Pin Name","value":"1"}|',
+                '{"type":"DOCHEAD","ticket":20}||{"docType":"SCH_PAGE"}|',
+                '{"type":"META","ticket":21,"id":"META"}||{"title":"P1"}|',
+                # SCREW1: 1 脚螺丝孔（无封装/无 C 码、未连电、PCB 无焊盘）
+                '{"type":"COMPONENT","ticket":30,"id":"sc1"}||{"x":0,"y":0}|',
+                '{"type":"ATTR","ticket":31,"id":"sa1"}||{"parentId":"sc1","key":"Designator","value":"SCREW1"}|',
+                '{"type":"ATTR","ticket":32,"id":"sa2"}||{"parentId":"sc1","key":"Symbol","value":"sym_1p"}|',
+                # H1: 1 脚 M2螺丝（无 C 码、未连电、PCB 无焊盘）
+                '{"type":"COMPONENT","ticket":40,"id":"h1"}||{"x":100,"y":0}|',
+                '{"type":"ATTR","ticket":41,"id":"ha1"}||{"parentId":"h1","key":"Designator","value":"H1"}|',
+                '{"type":"ATTR","ticket":42,"id":"ha2"}||{"parentId":"h1","key":"Name","value":"M2螺丝"}|',
+                '{"type":"ATTR","ticket":43,"id":"ha3"}||{"parentId":"h1","key":"Symbol","value":"sym_1p"}|',
+                # SH1: 真实 1 脚接地屏蔽罩（连 GND、缺封装、缺 PCB 焊盘），必须仍报告
+                '{"type":"COMPONENT","ticket":50,"id":"sh1"}||{"x":200,"y":0}|',
+                '{"type":"ATTR","ticket":51,"id":"sha1"}||{"parentId":"sh1","key":"Designator","value":"SH1"}|',
+                '{"type":"ATTR","ticket":52,"id":"sha2"}||{"parentId":"sh1","key":"Name","value":"RF_SHIELD"}|',
+                '{"type":"ATTR","ticket":53,"id":"sha3"}||{"parentId":"sh1","key":"Symbol","value":"sym_1p"}|',
+                '{"type":"WIRE","ticket":60,"id":"wg"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":61,"id":"lg"}||{"startX":200,"startY":0,"endX":240,"endY":0,"lineGroup":"wg"}|',
+                '{"type":"ATTR","ticket":62,"id":"wga"}||{"parentId":"wg","key":"NET","value":"GND"}|',
+                # R1: 正常 1 脚占位器件已在 PCB 对齐（避免 PCB_PAD_NET 为空跳过比对）
+                '{"type":"COMPONENT","ticket":70,"id":"r1"}||{"x":300,"y":0}|',
+                '{"type":"ATTR","ticket":71,"id":"ra1"}||{"parentId":"r1","key":"Designator","value":"R1"}|',
+                '{"type":"ATTR","ticket":72,"id":"ra2"}||{"parentId":"r1","key":"Supplier Footprint","value":"0603"}|',
+                '{"type":"ATTR","ticket":73,"id":"ra3"}||{"parentId":"r1","key":"Supplier Part","value":"C1234"}|',
+                '{"type":"ATTR","ticket":74,"id":"ra4"}||{"parentId":"r1","key":"Symbol","value":"sym_1p"}|',
+                '{"type":"WIRE","ticket":75,"id":"wr"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":76,"id":"lr"}||{"startX":300,"startY":0,"endX":340,"endY":0,"lineGroup":"wr"}|',
+                '{"type":"ATTR","ticket":77,"id":"wra"}||{"parentId":"wr","key":"NET","value":"GND"}|',
+            ]
+            pcb_lines = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"PCB"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"title":"PCB1"}|',
+                '{"type":"COMPONENT","ticket":3,"id":"pr1"}||{"x":0,"y":0}|',
+                '{"type":"ATTR","ticket":4,"id":"pa1"}||{"parentId":"pr1","key":"Designator","value":"R1"}|',
+                '{"type":"PAD_NET","ticket":5,"id":["PAD_NET","pr1","1","e1"]}||{"padNet":"GND"}|',
+            ]
+            (root / "sch" / "Main" / "P1.esch2").write_text("\n".join(sch_lines) + "\n", encoding="utf-8")
+            (root / "pcb" / "PCB1.epcb2").write_text("\n".join(pcb_lines) + "\n", encoding="utf-8")
+
+            res = analyze_project(root, include_layout_preview=False)
+            issues_by_code = {i["code"]: i for i in res["diagnostics"]["issues"]}
+            self.assertEqual(issues_by_code["MISSING_FOOTPRINT"]["targets"], ["SH1"])
+            self.assertEqual(issues_by_code["MISSING_LCSC_ID"]["targets"], ["SH1"])
+            self.assertEqual(res["pcb_consistency"]["only_in_schematic"], ["SH1"])
+
+    def test_clock_frequency_digits_and_cross_port_typo_exemptions_preserve_real_typos(self) -> None:
+        """验证频率单位、十个位时钟后缀与跨端口同脚号命名降噪，同时保留真实拼写错误告警。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "clock_cross_port_typo"
+            (root / "sch" / "Main").mkdir(parents=True, exist_ok=True)
+            (root / "ClockTypo.eprj3").write_text(json.dumps({"name": "ClockTypo"}), encoding="utf-8")
+
+            sch_lines = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_2p"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"docType":2}|',
+                '{"type":"PIN","ticket":3,"id":"sp1"}||{"x":-20,"y":0}|',
+                '{"type":"ATTR","ticket":4,"id":"sa1"}||{"parentId":"sp1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":5,"id":"sa2"}||{"parentId":"sp1","key":"Pin Name","value":"1"}|',
+                '{"type":"PIN","ticket":6,"id":"sp2"}||{"x":20,"y":0}|',
+                '{"type":"ATTR","ticket":7,"id":"sa3"}||{"parentId":"sp2","key":"Pin Number","value":"2"}|',
+                '{"type":"ATTR","ticket":8,"id":"sa4"}||{"parentId":"sp2","key":"Pin Name","value":"2"}|',
+                '{"type":"DOCHEAD","ticket":20}||{"docType":"SCH_PAGE"}|',
+                '{"type":"META","ticket":21,"id":"META"}||{"title":"P1"}|',
+            ]
+            nets_to_place = [
+                "1HZ_OUT", "10HZ_OUT", "1KHZ_OUT",
+                "HT_SET", "HU_SET", "H_SET",
+                "MT_SET", "MU_SET", "M_SET",
+                "PA15", "PC15", "PB13", "PC13",
+                "UART_TX", "URAT_TX",
+                "SD_CD", "SD_CMD",
+                "OSC_IN", "OSD_IN",
+            ]
+            for idx, net_name in enumerate(nets_to_place, start=1):
+                y = idx * 20
+                sch_lines.extend([
+                    f'{{"type":"COMPONENT","ticket":{100 + idx * 5},"id":"r{idx}"}}||{{"x":100,"y":{y}}}|',
+                    f'{{"type":"ATTR","ticket":{101 + idx * 5},"id":"ra{idx}"}}||{{"parentId":"r{idx}","key":"Designator","value":"R{idx}"}}|',
+                    f'{{"type":"ATTR","ticket":{102 + idx * 5},"id":"rb{idx}"}}||{{"parentId":"r{idx}","key":"Symbol","value":"sym_2p"}}|',
+                    f'{{"type":"ATTR","ticket":{103 + idx * 5},"id":"rc{idx}"}}||{{"parentId":"r{idx}","key":"Supplier Footprint","value":"0603"}}|',
+                    f'{{"type":"WIRE","ticket":{200 + idx * 5},"id":"w{idx}"}}||{{"zIndex":1}}|',
+                    f'{{"type":"LINE","ticket":{201 + idx * 5},"id":"l{idx}"}}||{{"startX":120,"startY":{y},"endX":160,"endY":{y},"lineGroup":"w{idx}"}}|',
+                    f'{{"type":"ATTR","ticket":{202 + idx * 5},"id":"wa{idx}"}}||{{"parentId":"w{idx}","key":"NET","value":"{net_name}"}}|',
+                ])
+            (root / "sch" / "Main" / "P1.esch2").write_text("\n".join(sch_lines) + "\n", encoding="utf-8")
+
+            res = analyze_project(root, include_layout_preview=False)
+            typos = [frozenset(i["targets"]) for i in res["diagnostics"]["issues"] if i["code"] == "NET_TYPO_SUSPECT"]
+            self.assertEqual(len(typos), 3, res["diagnostics"]["issues"])
+            self.assertIn(frozenset({"UART_TX", "URAT_TX"}), typos)
+            self.assertIn(frozenset({"SD_CD", "SD_CMD"}), typos)
+            self.assertIn(frozenset({"OSC_IN", "OSD_IN"}), typos)
+
 
 if __name__ == "__main__":
     unittest.main()

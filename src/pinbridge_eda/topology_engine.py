@@ -11,7 +11,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from pinbridge_eda.eprj3_parser import parse_eprj3_project
+from pinbridge_eda.eprj3_parser import _parse_device_name_json, parse_eprj3_project
 
 _EPS = 0.1
 _SNAP_GRID_SIZE = 1.0
@@ -20,15 +20,21 @@ _MCU_KEYWORDS = (
     "STM32",
     "CH32",
     "ESP32",
+    "ESP8266",
     "RP2040",
     "RP2350",
     "R7FA",
     "F280",
     "F283",
     "TMS320",
+    "MSPM0",
     "STC",
     "ATMEGA",
+    "ATTINY",
+    "NRF51",
     "NRF52",
+    "NRF53",
+    "NRF54",
     "GD32",
     "AT32",
     "HK32",
@@ -37,12 +43,19 @@ _MCU_KEYWORDS = (
     "CW32",
     "PY32",
     "N32G",
+    "HC32",
+    "AIR001",
+    "AIR32",
+    "BL602",
+    "BL616",
+    "BL618",
     "SAMD",
     "ATSAM",
     "S32K",
     "MIMX",
     "LPC",
     "MSP430",
+    "STM8",
     "PIC1",
     "PIC2",
     "PIC3",
@@ -87,7 +100,7 @@ _NON_MCU_IC_KEYWORDS = (
     "PZ2.54",
 )
 _MCU_PIN_PORT_RE = re.compile(
-    r"^(?:P[A-K]\d{1,2}|GPIO\d{1,3}|IO\d{1,2}|GP[A-Z]\d+|P\d\.\d|P\d{3})$",
+    r"^(?:P[A-K]\d{1,2}|GPIO\d{1,3}|IO\d{1,2}|GP[A-Z]\d+|P\d\.\d{1,2}|P\d{3}|[AB]\d{2})$",
     re.IGNORECASE,
 )
 _MCU_DEBUG_PIN_TOKENS = ("SWDIO", "SWCLK", "SWO", "JTAG", "JTMS", "JTCK", "JTDI", "JTDO", "NRST", "MCLR")
@@ -121,6 +134,16 @@ _PAIRED_TOKEN_GROUPS = (
 )
 _COMPLEMENTARY_CH_RE = re.compile(r"^CH(\d+)(N)?$", re.IGNORECASE)
 _THREE_PHASE_SUFFIX_TOKENS = frozenset({"A", "B", "C"})
+_FREQ_TOKEN_RE = re.compile(r"^\d+(?:\.\d+)?(?:[KMG]?HZ)$", re.IGNORECASE)
+_CLOCK_DIGIT_TOKEN_GROUPS = (
+    frozenset({"H", "HT", "HU"}),
+    frozenset({"M", "MT", "MU"}),
+    frozenset({"S", "ST", "SU"}),
+    frozenset({"H", "M", "S"}),
+    frozenset({"HT", "MT", "ST"}),
+    frozenset({"HU", "MU", "SU"}),
+)
+_MCU_ALPHA_PORT_PIN_RE = re.compile(r"^P([A-K])(\d{1,2})$", re.IGNORECASE)
 
 
 class _UnionFind:
@@ -254,11 +277,21 @@ def _is_paired_or_indexed_variant(a: str, b: str) -> bool:
             mb = _COMPLEMENTARY_CH_RE.match(tb)
             if ma and mb and ma.group(1) == mb.group(1):
                 return True
+            if _FREQ_TOKEN_RE.match(ta) and _FREQ_TOKEN_RE.match(tb):
+                return True
+            ma_p = _MCU_ALPHA_PORT_PIN_RE.match(ta)
+            mb_p = _MCU_ALPHA_PORT_PIN_RE.match(tb)
+            if ma_p and mb_p and ma_p.group(2) == mb_p.group(2):
+                return True
             if len(toks_a) >= 2:
                 if idx_t == len(toks_a) - 1 and {ta, tb}.issubset(_THREE_PHASE_SUFFIX_TOKENS):
                     return True
                 pair_tok = frozenset({ta, tb})
-                if pair_tok in _PAIRED_TOKEN_SWAPS or any(pair_tok.issubset(grp) for grp in _PAIRED_TOKEN_GROUPS):
+                if (
+                    pair_tok in _PAIRED_TOKEN_SWAPS
+                    or any(pair_tok.issubset(grp) for grp in _PAIRED_TOKEN_GROUPS)
+                    or any(pair_tok.issubset(grp) for grp in _CLOCK_DIGIT_TOKEN_GROUPS)
+                ):
                     return True
     if len(ua) == len(ub):
         diffs = [i for i in range(len(ua)) if ua[i] != ub[i]]
@@ -282,6 +315,21 @@ def _is_multibit_bus_name(name: str) -> bool:
     return any(ch in text for ch in ("[", "]", "..", ":", ",", ";", "{", "}"))
 
 
+def _select_canonical_net_name(names: set[str], global_nets: set[str]) -> str:
+    """在短接合并产生的多个显式网络别名中，按稳定语义优先级选定唯一规范主名。"""
+    if len(names) == 1:
+        return next(iter(names))
+    return min(
+        names,
+        key=lambda n: (
+            1 if _MCU_PIN_PORT_RE.match(n) else 0,
+            0 if n in global_nets else 1,
+            0 if (_is_ground_net(n) or _is_power_rail_net(n)) else 1,
+            n,
+        ),
+    )
+
+
 def extract_sheet_netlist(sheet: dict[str, Any]) -> dict[str, Any]:
     """从单张已解析原理图字典中恢复精确电气网表与悬空引脚。"""
     uf = _UnionFind()
@@ -292,6 +340,7 @@ def extract_sheet_netlist(sheet: dict[str, Any]) -> dict[str, Any]:
     floating_labels = sheet.get("floating_net_labels") or []
     net_flag_nodes = sheet.get("net_flag_nodes") or []
     no_connect_nodes = sheet.get("no_connect_nodes") or []
+    short_bridges = sheet.get("short_bridges") or []
     components = sheet.get("components") or []
 
     nc_comp_pin_keys: set[tuple[str, str]] = set()
@@ -461,18 +510,52 @@ def extract_sheet_netlist(sheet: dict[str, Any]) -> dict[str, Any]:
             resolved_pins.append(pin_info)
             comp_pin_buckets[pk].append(pin_info)
 
-    # 同坐标引脚及微偏移直连引脚互联
+    # 5a. 计算 Short-Symbol 短接桥世界坐标引脚（不进入普通器件引脚清单）
+    bridge_pin_groups: list[list[tuple[str, float, float]]] = []
+    for bridge in short_bridges:
+        sym = embedded_symbols.get(bridge.get("symbol_uuid") or "")
+        if not sym:
+            continue
+        pins_raw = sym.get("pins") or []
+        b_part_id = bridge.get("part_id") or ""
+        if sym.get("multipart") and b_part_id:
+            filtered = [p for p in pins_raw if p.get("part_id") == b_part_id]
+            if filtered:
+                pins_raw = filtered
+        b_y_dir = str(bridge.get("y_axis_direction") or sheet.get("y_axis_direction") or "down")
+        sym_y_dir = str(sym.get("y_axis_direction") or b_y_dir)
+        pts: list[tuple[str, float, float]] = []
+        for pin in pins_raw:
+            pin_y_dir = str(pin.get("y_axis_direction") or sym_y_dir)
+            local_px = float(pin["x"])
+            local_py = float(pin["y"])
+            if pin_y_dir != b_y_dir:
+                local_py = -local_py
+            wx, wy = transform_pin_tip(
+                local_px,
+                local_py,
+                float(bridge.get("x", 0.0)),
+                float(bridge.get("y", 0.0)),
+                float(bridge.get("rotation", 0.0)),
+                bool(bridge.get("is_mirror", False)),
+                y_axis_direction=b_y_dir,
+            )
+            pts.append((_pt_key(wx, wy), wx, wy))
+        if pts:
+            bridge_pin_groups.append(pts)
+
+    # 同坐标引脚及微偏移直连引脚互联（含短接桥引脚坐标吸附）
     unique_pin_pts: dict[str, tuple[float, float]] = {}
     for pk, bucket in comp_pin_buckets.items():
         if len(bucket) > 1:
             uf.find(pk)
         unique_pin_pts[pk] = (bucket[0]["x"], bucket[0]["y"])
+    for pts in bridge_pin_groups:
+        for pk, px, py in pts:
+            unique_pin_pts.setdefault(pk, (px, py))
     _union_near_pts(unique_pin_pts)
 
-    # 引脚匹配导线端点、线段内部 T 型交点及邻近网络符
-    for pin_info in resolved_pins:
-        pk = pin_info["pt_key"]
-        px, py = pin_info["x"], pin_info["y"]
+    def _connect_point_to_wires_and_flags(pk: str, px: float, py: float) -> None:
         if flag_grid:
             cx, cy = _grid_cell(px, py)
             for dx_c in (-1, 0, 1):
@@ -482,7 +565,7 @@ def extract_sheet_netlist(sheet: dict[str, Any]) -> dict[str, Any]:
                             uf.union(pk, fk)
         if pk in point_to_seg_node:
             uf.union(pk, point_to_seg_node[pk])
-            continue
+            return
         for seg in wire_segments:
             sx, sy = float(seg["start_x"]), float(seg["start_y"])
             ex, ey = float(seg["end_x"]), float(seg["end_y"])
@@ -491,9 +574,21 @@ def extract_sheet_netlist(sheet: dict[str, Any]) -> dict[str, Any]:
                 and min(sy, ey) - _EPS <= py <= max(sy, ey) + _EPS
                 and _point_to_segment_dist(px, py, sx, sy, ex, ey) < _EPS
             ):
-                k1 = _pt_key(sx, sy)
-                uf.union(pk, k1)
-                break
+                uf.union(pk, _pt_key(sx, sy))
+                return
+
+    # 引脚匹配导线端点、线段内部 T 型交点及邻近网络符
+    for pin_info in resolved_pins:
+        _connect_point_to_wires_and_flags(pin_info["pt_key"], pin_info["x"], pin_info["y"])
+
+    # 将短接桥各脚连接至所在导线/网络符，并在并查集中短接两端成为同一等效网络
+    for pts in bridge_pin_groups:
+        for pk, px, py in pts:
+            _connect_point_to_wires_and_flags(pk, px, py)
+        if len(pts) >= 2:
+            head_pk = pts[0][0]
+            for tail_pk, _, _ in pts[1:]:
+                uf.union(head_pk, tail_pk)
 
     # 5b. 总线 BUS 与 BUSENTRY 连通归并（按同名隔离多路总线，避免不同信号被误短接）
     if bus_segments or bus_entries:
@@ -641,11 +736,12 @@ def extract_sheet_netlist(sheet: dict[str, Any]) -> dict[str, Any]:
             for node in nodes[1:]:
                 uf.union(first, node)
 
-    # 重新收集每个连通分量的显式网络名
-    root_to_explicit_name: dict[str, str] = {}
+    # 重新收集每个连通分量的显式网络名集合（保留短接合并产生的多网络别名）
+    sheet_global_nets = {str(f["net"]) for f in net_flag_nodes if f.get("net")}
+    root_to_explicit_names: dict[str, set[str]] = defaultdict(set)
     for net_name, nodes in net_to_nodes.items():
         for node in nodes:
-            root_to_explicit_name.setdefault(uf.find(node), net_name)
+            root_to_explicit_names[uf.find(node)].add(net_name)
 
     groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for pin_info in resolved_pins:
@@ -657,8 +753,8 @@ def extract_sheet_netlist(sheet: dict[str, Any]) -> dict[str, Any]:
     auto_idx = 0
 
     for root, pin_list in groups.items():
-        explicit_name = root_to_explicit_name.get(root)
-        if not explicit_name:
+        explicit_names = root_to_explicit_names.get(root)
+        if not explicit_names:
             if len(pin_list) <= 1:
                 for pin_item in pin_list:
                     if pin_item.get("no_connect"):
@@ -669,14 +765,17 @@ def extract_sheet_netlist(sheet: dict[str, Any]) -> dict[str, Any]:
             auto_idx += 1
             net_name = f"N${auto_idx}"
             is_auto = True
+            aliases = [net_name]
         else:
-            net_name = explicit_name
+            net_name = _select_canonical_net_name(explicit_names, sheet_global_nets)
             is_auto = False
+            aliases = sorted(explicit_names)
 
         nets.append(
             {
                 "name": net_name,
                 "auto": is_auto,
+                "aliases": aliases,
                 "pins": pin_list,
             }
         )
@@ -688,24 +787,55 @@ def extract_sheet_netlist(sheet: dict[str, Any]) -> dict[str, Any]:
         "unconnected_pins": unconnected,
         "no_connect_pins": no_connect_pins,
         "resolved_pin_count": len(resolved_pins),
-        "global_nets": sorted({str(f["net"]) for f in net_flag_nodes if f.get("net")}),
+        "short_bridge_count": len(short_bridges),
+        "global_nets": sorted(sheet_global_nets),
     }
 
 
 def build_project_topology(parsed_project: dict[str, Any]) -> dict[str, Any]:
     """跨页聚合整个 .eprj3 工程的电气网表拓扑与器件引脚映射。"""
+    schematics = parsed_project.get("schematics") or []
     sheet_results: list[dict[str, Any]] = []
+    global_net_set: set[str] = set()
+    for sch in schematics:
+        s_res = extract_sheet_netlist(sch)
+        sheet_results.append(s_res)
+        global_net_set.update(s_res["global_nets"])
+
+    # 跨页聚合短接桥产生的网络别名等价类，选定统一的工程级规范主名
+    alias_uf = _UnionFind()
+    for s_res in sheet_results:
+        for net_entry in s_res["nets"]:
+            if net_entry.get("auto"):
+                continue
+            aliases = [str(a).strip() for a in (net_entry.get("aliases") or [net_entry["name"]]) if str(a).strip()]
+            if aliases:
+                head_a = aliases[0]
+                alias_uf.find(head_a)
+                for tail_a in aliases[1:]:
+                    alias_uf.union(head_a, tail_a)
+
+    alias_groups: dict[str, set[str]] = defaultdict(set)
+    for item_name in list(alias_uf.parent.keys()):
+        alias_groups[alias_uf.find(item_name)].add(item_name)
+
+    alias_to_canon: dict[str, str] = {}
+    canon_to_aliases: dict[str, list[str]] = {}
+    for aset in alias_groups.values():
+        canon = _select_canonical_net_name(aset, global_net_set)
+        canon_to_aliases[canon] = sorted(aset)
+        if aset & global_net_set:
+            global_net_set.add(canon)
+        for a in aset:
+            alias_to_canon[a] = canon
+
     merged_nets: dict[str, dict[str, Any]] = {}
     comp_index: dict[str, dict[str, Any]] = {}
     all_unconnected: list[dict[str, Any]] = []
     all_no_connect: list[dict[str, Any]] = []
-    global_net_set: set[str] = set()
 
-    for sch_idx, sch in enumerate(parsed_project.get("schematics") or []):
+    for sch_idx, (sch, s_res) in enumerate(zip(schematics, sheet_results)):
         scope_prefix = f"s{sch_idx}:"
-        s_res = extract_sheet_netlist(sch)
-        sheet_results.append(s_res)
-        global_net_set.update(s_res["global_nets"])
         all_unconnected.extend(
             {
                 "sheet": s_res["sheet"],
@@ -749,14 +879,21 @@ def build_project_topology(parsed_project: dict[str, Any]) -> dict[str, Any]:
         for net_entry in s_res["nets"]:
             raw_name = net_entry["name"]
             is_auto = net_entry["auto"]
-            # 自动匿名网络加上图页前缀防止跨页误合并
-            global_key = f"{s_res['sheet']}:{raw_name}" if is_auto and s_res["sheet"] else raw_name
+            # 自动匿名网络加上图页前缀防止跨页误合并；显式网络归并到短接等价规范主名
+            if is_auto:
+                global_key = f"{s_res['sheet']}:{raw_name}" if s_res["sheet"] else raw_name
+                net_aliases = [global_key]
+            else:
+                global_key = alias_to_canon.get(raw_name, raw_name)
+                net_aliases = canon_to_aliases.get(global_key, [global_key])
+            is_global_pwr = global_key in global_net_set or any(a in global_net_set for a in net_aliases)
             bucket = merged_nets.setdefault(
                 global_key,
                 {
                     "name": global_key,
                     "auto": is_auto,
-                    "is_global_power": global_key in global_net_set,
+                    "aliases": net_aliases,
+                    "is_global_power": is_global_pwr,
                     "pins": [],
                 },
             )
@@ -830,7 +967,7 @@ def _has_hw_token(text: str, keywords: tuple[str, ...]) -> bool:
     return any(re.search(rf"(?<![A-Z0-9]){re.escape(kw)}(?![A-Z0-9])", upper) for kw in keywords)
 
 
-_GPIO_ALIAS_RE = re.compile(r"^(?:P[A-K]\d{1,2}|GPIO\d{1,2}|IO\d{1,2})$", re.IGNORECASE)
+_GPIO_ALIAS_RE = re.compile(r"^(?:P[A-K]\d{1,2}|GPIO\d{1,3}|IO\d{1,2}|P\d\.\d{1,2})$", re.IGNORECASE)
 _DEBUG_HW_TOKENS = (
     "SWDIO",
     "SWCLK",
@@ -1128,23 +1265,42 @@ def _is_explicit_non_mcu_ic(comp: dict[str, Any]) -> bool:
             attrs.get("LCSC Part Name"),
             attrs.get("Description"),
             attrs.get("Manufacturer Part"),
+            _parse_device_name_json(attrs.get("DeviceName")),
         )
     ).upper()
     return any(kw in text for kw in _NON_MCU_IC_KEYWORDS)
 
 
+def _extract_mcu_text_signals(comp: dict[str, Any]) -> tuple[bool, bool, bool]:
+    """联合检索主识别字段与 Description，避免被 LCSC Part Name 短路同时防止外设描述误判为主控。"""
+    attrs = comp.get("attributes") or {}
+    des_upper = str(comp.get("designator") or "").strip().upper()
+    is_ic_des = not des_upper or des_upper.startswith(("U", "IC"))
+    primary_text = " ".join(
+        str(x or "")
+        for x in (
+            comp.get("name"),
+            attrs.get("LCSC Part Name"),
+            attrs.get("Manufacturer Part"),
+            _parse_device_name_json(attrs.get("DeviceName")),
+        )
+    ).upper()
+    desc_text = str(attrs.get("Description") or "").upper()
+    has_cpu_attrs = any(k in attrs for k in ("CPU Core", "Program Storage Size", "Program Memory Type"))
+    is_explicit_non_mcu = _is_explicit_non_mcu_ic(comp)
+    has_primary_kw = any(kw in primary_text for kw in _MCU_KEYWORDS)
+    has_desc_kw = any(kw in desc_text for kw in _MCU_KEYWORDS) and is_ic_des and not is_explicit_non_mcu
+    has_mcu_kw = has_primary_kw or has_desc_kw
+    return has_cpu_attrs, has_mcu_kw, is_explicit_non_mcu
+
+
 def _score_mcu_component(comp: dict[str, Any]) -> int:
     """为主控候选器件计算启发式得分。"""
     pins = comp.get("pins") or []
-    attrs = comp.get("attributes") or {}
-    name_upper = str(comp.get("name") or "").upper()
-    desc_upper = str(attrs.get("LCSC Part Name") or attrs.get("Description") or "").upper()
     des_upper = str(comp.get("designator") or "").strip().upper()
-
-    has_cpu_attrs = any(k in attrs for k in ("CPU Core", "Program Storage Size", "Program Memory Type"))
-    has_mcu_kw = any(kw in name_upper or kw in desc_upper for kw in _MCU_KEYWORDS)
+    has_cpu_attrs, has_mcu_kw, is_explicit_non_mcu = _extract_mcu_text_signals(comp)
     has_pin_evidence = _has_mcu_pin_evidence(comp)
-    is_non_mcu = _is_explicit_non_mcu_ic(comp) and not has_cpu_attrs and not has_mcu_kw
+    is_non_mcu = is_explicit_non_mcu and not has_cpu_attrs and not has_mcu_kw
 
     score = min(len(pins), 64)
     if has_cpu_attrs:
@@ -1696,16 +1852,12 @@ def extract_mcu_pinmap(
             if len(pins) < 8:
                 continue
             des_upper = str(grp.get("designator") or "").strip().upper()
-            attrs = grp.get("attributes") or {}
-            name_upper = str(grp.get("name") or "").upper()
-            desc_upper = str(attrs.get("LCSC Part Name") or attrs.get("Description") or "").upper()
-            has_cpu_attrs = any(k in attrs for k in ("CPU Core", "Program Storage Size", "Program Memory Type"))
-            has_mcu_kw = any(kw in name_upper or kw in desc_upper for kw in _MCU_KEYWORDS)
+            has_cpu_attrs, has_mcu_kw, is_explicit_non_mcu = _extract_mcu_text_signals(grp)
             is_ic_des = not des_upper or des_upper.startswith(("U", "IC"))
             if not (
                 has_cpu_attrs
                 or has_mcu_kw
-                or (is_ic_des and not _is_explicit_non_mcu_ic(grp) and _has_mcu_pin_evidence(grp))
+                or (is_ic_des and not is_explicit_non_mcu and _has_mcu_pin_evidence(grp))
             ):
                 continue
             score = _score_mcu_component(grp)
@@ -1813,7 +1965,8 @@ def _extract_expected_package_pin_count(footprint: str | None) -> int | None:
     return None
 
 
-_MOUNTING_HOLE_DES_RE = re.compile(r"^(?:MH|MHOLE|HOLE|MTG)\d*$", re.IGNORECASE)
+_MOUNTING_HOLE_DES_RE = re.compile(r"^(?:MH|MHOLE|HOLE|MTG|SCREW)\d*$", re.IGNORECASE)
+_SCREW_HOLE_TEXT_RE = re.compile(r"(?:M\d+(?:\.\d+)?\s*螺丝|螺丝孔|SCREW\s*HOLE)", re.IGNORECASE)
 _MOUNTING_HOLE_KEYWORDS = (
     "MOUNTING HOLE",
     "MOUNTING_HOLE",
@@ -1830,26 +1983,36 @@ _MOUNTING_HOLE_KEYWORDS = (
 
 
 def _is_mechanical_mounting_hole(comp: dict[str, Any], sym: dict[str, Any] | None) -> bool:
-    """判断器件是否为 0 电气引脚的纯机械安装孔/定位孔，豁免缺封装/缺 C 码误报。"""
-    if not isinstance(sym, dict) or len(sym.get("pins") or []) > 0:
+    """判断器件是否为 <= 1 脚的机械安装孔/定位孔/螺丝孔，豁免缺封装/缺 C 码误报。"""
+    if isinstance(sym, dict):
+        sym_pins = sym.get("pins") or []
+    elif "pins" in comp:
+        sym_pins = comp.get("pins") or []
+    else:
+        return False
+    if len(sym_pins) > 1:
         return False
     des = str(comp.get("designator") or "").strip()
     if des and _MOUNTING_HOLE_DES_RE.match(des):
         return True
     attrs = comp.get("attributes") or {}
+    pin_part_ids = [str(p.get("part_id") or "") for p in sym_pins if isinstance(p, dict)]
     text = " ".join(
         str(x or "")
         for x in (
             comp.get("name"),
             comp.get("footprint"),
+            comp.get("part_id"),
+            *pin_part_ids,
             attrs.get("DeviceName"),
             attrs.get("Description"),
             attrs.get("LCSC Part Name"),
             attrs.get("Value"),
             attrs.get("Comment"),
         )
-    ).upper()
-    return any(kw in text for kw in _MOUNTING_HOLE_KEYWORDS)
+    )
+    upper_text = text.upper()
+    return any(kw in upper_text for kw in _MOUNTING_HOLE_KEYWORDS) or bool(_SCREW_HOLE_TEXT_RE.search(text))
 
 
 def run_schematic_diagnostics(
@@ -2246,7 +2409,7 @@ def _check_pcb_net_consistency(
         }
 
     sch_nets = topology.get("nets") or {}
-    sch_pins_by_des: dict[str, dict[str, tuple[str, bool]]] = defaultdict(dict)
+    sch_pins_by_des: dict[str, dict[str, tuple[str, bool, tuple[str, ...]]]] = defaultdict(dict)
     for comp in (topology.get("components") or {}).values():
         des = str(comp.get("designator") or "").strip()
         if not des:
@@ -2256,25 +2419,45 @@ def _check_pcb_net_consistency(
             if not pnum:
                 continue
             net = str(pin.get("net") or "").strip()
-            is_auto = bool((sch_nets.get(net) or {}).get("auto")) if net else False
-            sch_pins_by_des[des][pnum] = (net, is_auto)
+            net_entry = sch_nets.get(net) or {} if net else {}
+            is_auto = bool(net_entry.get("auto")) if net else False
+            aliases_tuple = tuple(net_entry.get("aliases") or ([net] if net else []))
+            sch_pins_by_des[des][pnum] = (net, is_auto, aliases_tuple)
+
+    mech_hole_designators: set[str] = set()
+    for sch in parsed_project.get("schematics") or []:
+        syms = sch.get("embedded_symbols") or {}
+        for comp in sch.get("components") or []:
+            des = str(comp.get("designator") or "").strip()
+            if not des:
+                continue
+            sym = syms.get(comp.get("symbol_uuid") or "")
+            if _is_mechanical_mounting_hole(comp, sym if isinstance(sym, dict) and sym else None):
+                mech_hole_designators.add(des)
+
+    unwired_mech_holes = {
+        des
+        for des in mech_hole_designators
+        if all(not snet for snet, _, _ in sch_pins_by_des.get(des, {}).values())
+    }
 
     sch_des = set(sch_pins_by_des.keys())
     pcb_des_with_pads = set(pcb_pads_by_des.keys())
     pcb_non_electrical = sorted(pcb_all_designators - pcb_des_with_pads)
-    only_in_sch = sorted(sch_des - pcb_des_with_pads)
+    only_in_sch = sorted((sch_des - pcb_des_with_pads) - unwired_mech_holes)
     only_in_pcb = sorted(pcb_des_with_pads - sch_des)
 
     checked_pins = 0
     matched_pins = 0
     mismatches: list[dict[str, Any]] = []
     auto_net_pcb_groups: dict[str, set[str]] = defaultdict(set)
+    short_net_pcb_groups: dict[str, set[str]] = defaultdict(set)
 
     for des in sorted(sch_des & pcb_des_with_pads):
         sp = sch_pins_by_des[des]
         pp = pcb_pads_by_des[des]
         for pnum in sorted(sp, key=lambda x: (0, int(x)) if x.isdigit() else (1, x)):
-            snet, is_auto = sp[pnum]
+            snet, is_auto, aliases_tuple = sp[pnum]
             if pnum not in pp:
                 if snet:
                     checked_pins += 1
@@ -2319,8 +2502,12 @@ def _check_pcb_net_consistency(
                     auto_net_pcb_groups[snet].update(pnets)
                     matched_pins += 1
             else:
-                if snet in pnets:
+                alias_set = set(aliases_tuple) if aliases_tuple else {snet}
+                hit_nets = pnets & alias_set
+                if hit_nets:
                     matched_pins += 1
+                    if len(alias_set) > 1:
+                        short_net_pcb_groups[snet].update(hit_nets)
                 else:
                     mismatches.append(
                         {
@@ -2341,6 +2528,18 @@ def _check_pcb_net_consistency(
                     "schematic_net": auto_net,
                     "pcb_net": ",".join(sorted(pcb_net_set)),
                     "reason": "同一原理图匿名网络在 PCB 上映射到多个不同网络名",
+                }
+            )
+
+    for short_net, pcb_net_set in sorted(short_net_pcb_groups.items()):
+        if len(pcb_net_set) > 1:
+            mismatches.append(
+                {
+                    "designator": "*",
+                    "pin_num": "*",
+                    "schematic_net": short_net,
+                    "pcb_net": ",".join(sorted(pcb_net_set)),
+                    "reason": "同一原理图短接等效网络在 PCB 上映射到多个不同网络名",
                 }
             )
 

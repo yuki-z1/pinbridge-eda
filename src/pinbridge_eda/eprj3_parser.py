@@ -251,6 +251,7 @@ class ParsedLogDocument:
     no_connect_nodes: list[dict[str, Any]] = field(default_factory=list)
     bus_segments: list[dict[str, Any]] = field(default_factory=list)
     bus_entries: list[dict[str, Any]] = field(default_factory=list)
+    short_bridges: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[ParseWarning] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -310,8 +311,16 @@ def _parse_device_name_json(raw_device_name: Any) -> str:
     return ""
 
 
-def _is_drawing_frame(attrs: dict[str, Any], device_name: str, designator: str) -> bool:
+def _is_drawing_frame(
+    attrs: dict[str, Any],
+    device_name: str,
+    designator: str,
+    sym_info: dict[str, Any] | None = None,
+) -> bool:
     """判断 COMPONENT 是否为图纸边框而非真实电路器件。"""
+    meta_doc_type = sym_info.get("meta_doc_type") if isinstance(sym_info, dict) else None
+    if meta_doc_type == 20:
+        return True
     if designator:
         return False
     if device_name.startswith("Drawing-Symbol"):
@@ -338,6 +347,25 @@ def _is_annotation_only_component(
     if upper_names & {"DIFF_PAIR", "DIFFERENTIAL-PAIRS-FLAG"}:
         return True
     return False
+
+
+def _is_short_bridge_component(
+    sym_info: dict[str, Any] | None,
+    attrs: dict[str, Any],
+    device_name: str,
+    designator: str,
+) -> bool:
+    """判断 COMPONENT 是否为 Short-Symbol（meta_doc_type == 22）电气短接桥图元。"""
+    meta_doc_type = sym_info.get("meta_doc_type") if isinstance(sym_info, dict) else None
+    if meta_doc_type == 22:
+        return True
+    if designator or attrs.get("Global Net Name"):
+        return False
+    upper_names = {
+        str(device_name or "").strip().upper(),
+        str(attrs.get("Name") or "").strip().upper(),
+    }
+    return bool(upper_names & {"SHORT-SYMBOL", "SHORT_SYMBOL"})
 
 
 _INSTANCE_IE_PIN_RE = re.compile(r"^ie(\d+)$", re.IGNORECASE)
@@ -736,12 +764,29 @@ def parse_log_document(path: str | Path) -> ParsedLogDocument:
 
         designator = str(comp_data.get("designator") or merged_attrs.get("Designator") or "").strip()
         device_name = _parse_device_name_json(merged_attrs.get("DeviceName"))
+        sym_info = doc.embedded_symbols.get(sym_uuid)
 
-        if _is_drawing_frame(merged_attrs, device_name, designator):
+        if _is_drawing_frame(merged_attrs, device_name, designator, sym_info=sym_info):
             continue
 
-        sym_info = doc.embedded_symbols.get(sym_uuid)
         if _is_annotation_only_component(sym_info, merged_attrs, device_name, designator):
+            continue
+
+        if _is_short_bridge_component(sym_info, merged_attrs, device_name, designator):
+            doc.short_bridges.append(
+                {
+                    "id": comp_id,
+                    "designator": designator,
+                    "name": device_name or str(merged_attrs.get("Name") or "Short-Symbol").strip(),
+                    "x": cx,
+                    "y": cy,
+                    "rotation": rot,
+                    "is_mirror": is_mirror,
+                    "symbol_uuid": sym_uuid,
+                    "part_id": part_id,
+                    "y_axis_direction": comp_y_dir,
+                }
+            )
             continue
 
         # 电源/全局端口符号（无位号，优先读取 Global Net Name，缺失时对 docType:18/19 回退名称）
