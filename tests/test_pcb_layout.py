@@ -1,0 +1,218 @@
+"""Synthetic, self-contained PCB log fixtures."""
+import contextlib
+import io
+import json
+import shutil
+import tempfile
+import unittest
+import uuid
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+from pinbridge_eda.cli import main
+from pinbridge_eda.firmware_gen import generate_firmware_bundle, render_markdown_report
+from pinbridge_eda.llm_client import NON_MULTIMODAL_NOTICE_ZH, resolve_model_vision_capability
+from pinbridge_eda.pcb_layout import (
+    check_pcb_layout, extract_pcb_layout, inspect_and_render_pcb_layout,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def row(kind, ident, **data):
+    return json.dumps(dict(type=kind, id=ident, ticket=1)) + "||" + json.dumps(data) + "|"
+
+
+def head(kind, key):
+    return row("DOCHEAD", key, docType=kind, uuid=key)
+
+
+def pad(key, x, y, **kwargs):
+    return row("PAD", key, num=key, centerX=x, centerY=y, layerId=1,
+               defaultPad=dict(padType="RECT", width=30, height=20), **kwargs)
+
+
+def footprint(key="f", span=80, *extra):
+    return [head("FOOTPRINT", key), row("CANVAS","c",originX=10, originY=5),
+            row("META","name",title="part"), pad("1",20,25,padAngle=90),
+            pad("2",20+span,25), *extra]
+
+
+def part(key, x=0, y=0, layer=1, angle=0, fp="f"):
+    return row("COMPONENT",key,designator=key,x=x,y=y,layerId=layer,angle=angle,attrs={"Footprint":fp})
+
+
+def line(layer, y, x=0, end=120):
+    return row("LINE",str(layer),layerId=layer,startX=x,startY=y,endX=end,endY=y,width=2)
+
+
+class LayoutTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.gettempdir()) / uuid.uuid4().hex
+        self.root.mkdir()
+        self.addCleanup(shutil.rmtree, self.root)
+        self.index = self.root/"demo.eprj3"
+        self.index.write_text('{"profile":{}}')
+        (self.root/"pcb").mkdir()
+        (self.root/"sch").mkdir()
+        (self.root/"sch"/"s.esch2").write_text(head("SCH","s"))
+        self.out = self.root/"views"
+
+    def board(self, *items, fp=None, name="b"):
+        rows = (footprint() if fp is None else fp) + [head("PCB",name), *items]
+        (self.root/"pcb"/(name+".epcb2")).write_text("\n".join(rows))
+
+    def check(self, *items, **kwargs):
+        self.board(*items, **kwargs)
+        return check_pcb_layout(extract_pcb_layout(self.root))["issues"]
+
+    def cli(self, *args):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            status = main([*map(str,args),"--json"])
+        self.assertEqual(status, 0, buf.getvalue()[:200])
+        return json.loads(buf.getvalue())
+
+    def test_transforms(self):
+        for layer, coords in [(1, [(10,20),(-20,10),(-10,-20),(20,-10)]),
+                              (2, [(10,-20),(20,10),(-10,20),(-20,-10)])]:
+            for i, (x,y) in enumerate(coords):
+                self.board(part("R1",100,50,layer,i*90))
+                c = extract_pcb_layout(self.index)["components"][0]
+                p = c["pads"][0]
+                self.assertEqual((p["cx"],p["cy"],p["layer"]), (100+x,50+y,layer))
+                self.assertEqual(p["angle"], i*90+(90 if layer==1 else -90))
+                w,h = (15,10) if i%2 else (10,15)
+                self.assertEqual(p["bbox"], dict(x1=100+x-w,y1=50+y-h,x2=100+x+w,y2=50+y+h))
+                self.assertEqual(c["body_bbox"], c["pad_bbox"])
+
+    def test_board_selection_and_deleted(self):
+        self.board(row("DELETE_DOC","d"),part("X"),name="a")
+        self.board(name="aa")
+        self.board(part("R1"))
+        self.board(part("R2"),name="c")
+        self.assertEqual(extract_pcb_layout(self.root)["components"][0]["id"],"R1")
+        self.index.write_text(json.dumps(dict(profile=dict(
+            boards={"one":{"pcb":"b"},"two":{"pcb":"c"}},pcbs={"c":{"name":"second"}}))))
+        self.assertEqual(extract_pcb_layout(self.root,"two")["components"][0]["id"],"R2")
+
+    def test_overlap(self):
+        hit, = self.check(part("R1"),part("R2",3))
+        self.assertEqual(hit["code"],"PCB_COMPONENT_OVERLAP_SUSPECT")
+        self.assertEqual(hit["reason"],"pad_overlap")
+        self.assertFalse(self.check(part("R1"),part("R2",layer=2)))
+        fp = footprint()+[head("FOOTPRINT","single"),pad("a",10,20),head("FOOTPRINT","empty")]
+        self.assertFalse(self.check(part("R1"),part("H1",fp="single"),part("QRCODE",fp="empty"),
+                                    part("TP1"),part("LOGO1"),fp=fp))
+
+    def test_body_and_nesting(self):
+        frame = row("POLY","shape",layerId=48,path=["R",0,70,135,100,0,0])
+        hit, = self.check(part("R1"),part("R2",y=40),fp=footprint("f",80,frame))
+        self.assertEqual(hit["reason"],"body_overlap")
+        self.assertFalse(self.check(part("J1",fp="big"),part("C1",120),fp=footprint()+footprint("big",400)))
+
+    def test_silk(self):
+        text = row("STRING","t",layerId=3,x=10,y=20,text="A<&",fontSize=15)
+        hit, = self.check(part("R1"),text,line(3,20,65))
+        self.assertEqual(hit["code"],"PCB_SILKSCREEN_ON_PAD")
+        self.assertEqual(hit["pad_nums"],["1","2"])
+        self.assertEqual(len(hit["silk_samples"]),2)
+        self.assertFalse(self.check(part("R1"),line(9,20),line(10,20),line(4,20),line(3,34)))
+        self.assertFalse(self.check(part("R1"),fp=footprint("f",80,line(3,31,0,40))))
+        hit, = self.check(part("R1",layer=2),fp=footprint("f",80,line(3,25)))
+        self.assertEqual(hit["side"],"bottom")
+
+    def test_attr_and_paths(self):
+        self.board(row("COMPONENT","k",isMirror=True),
+                   row("ATTR","a",parentId="k",key="Footprint",value="f"),
+                   row("ATTR","b",parentId="k",key="Designator",value="R7",valueVisible=True,
+                       layerId=4,x=10,y=-20),
+                   row("POLY","outline",layerId=11,path=["R",0,50,300,100,0,0]),
+                   row("ARC","arc",layerId=15,startX=0,startY=0,endX=20,endY=0,angle=-180),
+                   row("POLY","p",layerId=1,path=[0,0,"L",20,0,"ARC",180,40,0]),
+                   row("VIA","v",centerX=60,centerY=10,holeDiameter=6,viaDiameter=12))
+        layout = extract_pcb_layout(self.root)
+        self.assertEqual(layout["board_bbox"],dict(x1=0,y1=-50,x2=300,y2=50))
+        self.assertEqual(layout["vias"][0]["hole_width"],6)
+        self.assertEqual(len(layout["traces"]),2)
+        self.assertEqual(check_pcb_layout(layout)["issues"][0]["target_label"],"R7")
+
+    def test_free_pads_and_side_filter(self):
+        standalone = row("PAD","free",layerId=12,centerX=10,centerY=20,
+                         defaultPad=dict(padType="CIRCLE",width=24,height=24))
+        hits = self.check(standalone,line(3,20),line(4,20))
+        self.assertEqual({h["side"] for h in hits},{"top","bottom"})
+        self.assertEqual({h["target_label"] for h in hits},{"PAD_GRID_0_0"})
+        self.assertFalse(self.check(standalone,line(3,20,10,14)))
+
+    def test_no_local_identifiers(self):
+        for path in (ROOT/"src/pinbridge_eda/pcb_layout.py", Path(__file__)):
+            source = path.read_text(encoding="utf8")
+            self.assertNotRegex(source, r"(?i)[a-z]:[\\/]Users[\\/]")
+            self.assertNotRegex(source, r"(?:[零0] *幻觉|A[I] *增强)")
+
+    def test_skip(self):
+        result = inspect_and_render_pcb_layout(self.root,self.out)
+        self.assertTrue(result["pcb_skipped"])
+        self.assertFalse(result["has_pcb"])
+        self.assertIsNone(result["overview_svg"])
+        self.assertEqual(result["crops"],[])
+        self.assertEqual(result["issue_counts"]["total"],0)
+
+    def test_views(self):
+        self.board(part("R1"),part("R2"),line(3,20),
+                   row("STRING","t",layerId=3,x=900,y=10,text="far<&"))
+        result = self.cli("pcb-view","--project",self.root,"--out-dir",self.out,"--max-crops",1)
+        self.assertEqual(result["total_issue_count"],3)
+        crop, = result["crops"]
+        self.assertEqual(crop["tag"],"overlap")
+        self.assertNotIn("far",Path(crop["path"]).read_text(encoding="utf8"))
+        for path in [result["overview_svg"],crop["path"]]:
+            svg = Path(path).read_text(encoding="utf8")
+            root = ET.fromstring(svg)
+            self.assertEqual(root.tag,"{http://www.w3.org/2000/svg}svg")
+            x,y,w,h = map(float,root.get("viewBox").split())
+            self.assertGreaterEqual(w,220)
+            self.assertIn("stroke-dasharray",svg)
+            self.assertIn(" mm",svg)
+            if path == crop["path"]:
+                b = crop["view_bbox"]
+                self.assertEqual((x,w),(b["x1"],b["x2"]-b["x1"]))
+                self.assertAlmostEqual(y,-b["y2"]-.06*w)
+                self.assertAlmostEqual(h,b["y2"]-b["y1"]+.12*w)
+
+    def test_cli_and_report(self):
+        self.board(part("U1"),line(3,20))
+        compact = self.cli("analyze",self.root,"--compact")
+        self.assertNotIn("layout_check",compact)
+        self.assertNotIn("visual_review",compact)
+        review = self.cli("analyze",self.root,"--review")
+        self.assertFalse(review["visual_review"]["visual_reviewed"])
+        self.assertFalse(self.out.exists())
+        review = self.cli("analyze",self.root,"--review","--pcb-view-dir",self.out)
+        self.assertNotIn("pads",review["layout_check"])
+        self.assertIn("PCB_SILKSCREEN_ON_PAD",[d["code"] for d in review["drc_zh"]])
+        slim = self.cli("analyze",self.root,"--compact","--pcb-view-dir",self.out)
+        self.assertEqual(slim["layout_check"]["issue_counts"]["silkscreen_on_pad"],1)
+        self.assertNotIn("silk_lines",slim["layout_check"])
+        result = generate_firmware_bundle(self.root,self.out,pcb_view_dir=self.out)
+        self.assertTrue(Path(result["files"]["pcb_overview"]).is_file())
+        report = Path(result["files"]["report"]).read_text(encoding="utf8")
+        self.assertIn(NON_MULTIMODAL_NOTICE_ZH,report)
+        self.assertIn("crop_1_silk.svg",report)
+        self.assertIn("未执行 PCB 局部实图视觉复核",render_markdown_report({"has_pcb":True},[]))
+        self.assertIn("未执行 PCB 局部实图视觉复核",(ROOT/"skills/pinbridge-eda/SKILL.md").read_text(encoding="utf8"))
+
+    def test_models(self):
+        providers = self.cli("bench","--list-providers")["providers"]
+        self.assertEqual(len(providers),12)
+        self.assertEqual(sum(p["supports_vision"] for p in providers),7)
+        matrix = json.loads((ROOT/"benchmarks/models_matrix.example.json").read_text(encoding="utf8"))
+        self.assertEqual(len(matrix["models"]),17)
+        for entry in matrix["models"]:
+            result = resolve_model_vision_capability(entry["provider_id"],entry["model"])
+            self.assertIsInstance(entry["supports_vision"],bool)
+            self.assertIs(result["supports_vision"],entry["supports_vision"])
+            self.assertFalse(result["visual_reviewed"])
+        self.assertEqual(resolve_model_vision_capability("openai","custom")["supports_vision"],"unknown")
+        self.assertIs(resolve_model_vision_capability("deepseek","deepseek-v4",True)["supports_vision"],True)

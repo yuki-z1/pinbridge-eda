@@ -183,6 +183,32 @@ def _compact_analyze_payload(payload: dict[str, Any], keep_review: bool = False)
     return payload
 
 
+def _print_layout(result: dict[str, Any]) -> None:
+    if result["pcb_skipped"]:
+        print("无有效 PCB，已跳过图面检查。")
+        return
+    counts = result["issue_counts"]
+    print(f"坐标初筛发现疑似重叠 {counts['overlap']} 项，丝印压盘 {counts['silkscreen_on_pad']} 项")
+    print(f"总览 {result['overview_svg']}")
+    for crop in result["crops"]:
+        print(f"#{crop['index']} {crop['summary']}  {crop['path']}")
+    print(result["visual_review"]["notice_zh"])
+
+
+def _cmd_pcb_view(args: argparse.Namespace) -> int:
+    from .pcb_layout import inspect_and_render_pcb_layout
+
+    result = inspect_and_render_pcb_layout(
+        _resolve_project_arg(args), args.out_dir, board=args.board, max_crops=args.max_crops,
+        provider_id=args.provider, model=args.model,
+    )
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        _print_layout(result)
+    return 0
+
+
 def _cmd_analyze(args: argparse.Namespace) -> int:
     proj_path = _resolve_project_arg(args)
     compact = bool(getattr(args, "compact", False))
@@ -233,6 +259,25 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
     }
     if slim_mode:
         payload = _compact_analyze_payload(payload, keep_review=review_mode)
+
+    if args.pcb_view_dir:
+        from .pcb_layout import inspect_and_render_pcb_layout
+
+        check = inspect_and_render_pcb_layout(proj_path, args.pcb_view_dir, board=args.board)
+        payload["layout_check"] = check
+        drc_zh.extend(translate_drc_violations(diagnostics=check))
+        if not args.json:
+            _print_layout(check)
+    elif review_mode and analysis.get("has_pcb") and not analysis.get("pcb_skipped"):
+        from .llm_client import resolve_model_vision_capability
+
+        payload["visual_review"] = resolve_model_vision_capability()
+        payload["visual_review"]["notice_zh"] = (
+            "未指定 --pcb-view-dir，未运行图面排版初筛，未执行 PCB 局部实图视觉复核。"
+            "器件空间错层与丝印人工可读性待人工确认。"
+        )
+        if not args.json:
+            print(payload["visual_review"]["notice_zh"])
 
     if live_hint:
         payload["live_fallback_hint"] = live_hint
@@ -304,6 +349,8 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         allow_warnings=args.allow_warnings,
         llm_client_fn=llm_client_fn,
         max_llm_retries=args.max_retries,
+        pcb_view_dir=args.pcb_view_dir,
+        llm_model_name=args.model if args.pcb_view_dir else None,
         mcu_designator=getattr(args, "mcu", None),
         board=getattr(args, "board", None),
     )
@@ -507,6 +554,7 @@ def _cmd_bench(args: argparse.Namespace) -> int:
                 "vendor": meta["vendor"],
                 "tier": meta.get("tier", "economy"),
                 "default_model": meta["default_model"],
+                "supports_vision": bool(meta.get("supports_vision", False)),
                 "env_key": meta["env_key"],
                 "base_url": meta["base_url"],
             }
@@ -518,7 +566,7 @@ def _cmd_bench(args: argparse.Namespace) -> int:
             print("已预置多厂商模型模板:")
             for item in providers:
                 print(
-                    f"  - {item['id']:<18} | {item['tier']:<8} | {item['vendor']:<18} | model={item['default_model']} | env={item['env_key']}"
+                    f"  - {item['id']:<18} | {item['tier']:<8} | {item['vendor']:<18} | model={item['default_model']} | env={item['env_key']} [vision={'yes' if item['supports_vision'] else 'no'}]"
                 )
             print(
                 "\n合规提醒: Token Plan / Coding Plan 等订阅套餐（含 sk-sp- 密钥与订阅专属端点）"
@@ -597,6 +645,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_probe.add_argument("--json", action="store_true", help="输出结构化 JSON")
     p_probe.set_defaults(func=_cmd_probe)
 
+    view = sub.add_parser("pcb-view", help="离线 PCB 图面初筛与 SVG 渲染")
+    view.add_argument("project_dir", nargs="?")
+    view.add_argument("--project", dest="project_opt")
+    view.add_argument("--out-dir", required=True)
+    view.add_argument("--board")
+    view.add_argument("--max-crops", type=int, default=8)
+    view.add_argument("--provider", help="仅标注模型能力，不调用网络")
+    view.add_argument("--model")
+    view.add_argument("--json", action="store_true")
+    view.set_defaults(func=_cmd_pcb_view)
+
     p_analyze = sub.add_parser(
         "analyze",
         help="解析 .eprj3 / .epro2 工程网表、识别主控引脚并执行假连接体检",
@@ -626,6 +685,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="中档供电审查输出模式：在精简拓扑外额外保留 power_summary 与 key_components，跳过庞大 wires 与 layout_preview",
     )
     p_analyze.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    p_analyze.add_argument("--pcb-view-dir", help="离线生成 PCB 总览和局部 SVG 的目录")
     p_analyze.set_defaults(func=_cmd_analyze)
 
     p_gen = sub.add_parser("generate", help="生成 board_pins.h、bringup_test.c、report.md 并执行引脚网表校验")
@@ -641,6 +701,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("--proxy", help="可选 HTTP/HTTPS 代理，如 http://127.0.0.1:8080")
     p_gen.add_argument("--max-retries", type=int, default=1, help="LLM 门禁自修复最大重试次数")
     p_gen.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    p_gen.add_argument("--pcb-view-dir", help="离线生成 PCB 总览和局部 SVG 的目录")
     p_gen.set_defaults(func=_cmd_generate)
 
     p_verify = sub.add_parser("verify", help="对外部编程宿主编写的 board_pins.h / C 代码执行网表一致性与编译校验")

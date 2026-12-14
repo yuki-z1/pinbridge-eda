@@ -150,6 +150,10 @@ description: >-
 
 ---
 
+## 非多模态/未知模型诚实降级
+
+不得阻塞离线主流程。图面检查须报告坐标初筛结果和生成的 SVG 路径，明确声明“未执行 PCB 局部实图视觉复核”。即使模型支持看图，离线 CLI 仍未验证器件空间错层和丝印人工可读性，请人工查看局部视图。无有效板图时说明已跳过。
+
 ## 标准 4 步作业闭环
 
 1. **第 1 步 · 按需取数与工程怀疑**：
@@ -167,6 +171,8 @@ description: >-
 
 | 场景 | 标准命令 | 说明 |
 | :--- | :--- | :--- |
+| PCB 图面初筛 | `pcb-view "<dir>" --out-dir <dir> --json` | 输出总览与局部 SVG，可用 --board 选板 |
+| 供电与图面审查 | `analyze "<dir>" --review --pcb-view-dir <dir> --json` | 返回 layout_check 坐标告警与视图路径 |
 | 精简查板（AI 写代码首选） | `analyze "<dir_or_epro2>" --compact --json` | 支持 `.eprj3` 目录与 `.epro2` 文件；~7–12 KB，省略全量清单与 `layout_preview` |
 | 供电审查（中档防爆上下文） | `analyze "<dir>" --review --json` | ~10–25 KB，保留 `--compact` 全部内容及 `power_summary` / `key_components`，剔除 `wires` 与坐标 |
 | 完整查板（全量坐标/图元） | `analyze "<dir>" --json` | 输出全量 `components`、`key_components`、`power_summary`、`wires`、`bounds` |

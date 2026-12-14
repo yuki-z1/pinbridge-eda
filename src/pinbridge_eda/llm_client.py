@@ -41,6 +41,7 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
         "env_key": "DASHSCOPE_API_KEY",
         "default_model": "qwen4-max",
+        "supports_vision": True,
         "tier": "flagship",
         "subscription_endpoints": SUBSCRIPTION_ENDPOINTS["aliyun_qwen"],
     },
@@ -49,6 +50,7 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "base_url": "https://api.moonshot.cn/v1",
         "env_key": "MOONSHOT_API_KEY",
         "default_model": "kimi-k3.1-pro",
+        "supports_vision": True,
         "tier": "flagship",
     },
     "deepseek": {
@@ -56,6 +58,7 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "base_url": "https://api.deepseek.com/v1",
         "env_key": "DEEPSEEK_API_KEY",
         "default_model": "deepseek-chat",
+        "supports_vision": False,
         "tier": "economy",
     },
     "zhipu_glm": {
@@ -63,6 +66,7 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "base_url": "https://open.bigmodel.cn/api/paas/v4",
         "env_key": "ZHIPU_API_KEY",
         "default_model": "glm-5.4",
+        "supports_vision": True,
         "tier": "flagship",
     },
     "minimax": {
@@ -70,6 +74,7 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "base_url": "https://api.minimaxi.com/v1",
         "env_key": "MINIMAX_API_KEY",
         "default_model": "MiniMax-M4",
+        "supports_vision": True,
         "tier": "flagship",
     },
     "bytedance_doubao": {
@@ -77,6 +82,7 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "base_url": "https://ark.cn-beijing.volces.com/api/v3",
         "env_key": "ARK_API_KEY",
         "default_model": "doubao-pro-32k",
+        "supports_vision": False,
         "tier": "flagship",
         "subscription_endpoints": SUBSCRIPTION_ENDPOINTS["bytedance_doubao"],
     },
@@ -85,6 +91,7 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "base_url": "https://api.stepfun.com/v1",
         "env_key": "STEPFUN_API_KEY",
         "default_model": "step-2-16k",
+        "supports_vision": False,
         "tier": "economy",
     },
     "tencent_hunyuan": {
@@ -92,6 +99,7 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "base_url": "https://api.hunyuan.cloud.tencent.com/v1",
         "env_key": "HUNYUAN_API_KEY",
         "default_model": "hunyuan-turbos-latest",
+        "supports_vision": False,
         "tier": "economy",
     },
     "xiaomi_mimo": {
@@ -99,6 +107,7 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "base_url": "https://api.xiaomimimo.com/v1",
         "env_key": "XIAOMI_MIMO_API_KEY",
         "default_model": "mimo-v2",
+        "supports_vision": False,
         "tier": "economy",
     },
     "openai": {
@@ -106,6 +115,7 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "base_url": "https://api.openai.com/v1",
         "env_key": "OPENAI_API_KEY",
         "default_model": "gpt-6.3-astra",
+        "supports_vision": True,
         "tier": "flagship",
     },
     "google_gemini": {
@@ -113,6 +123,7 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
         "env_key": "GEMINI_API_KEY",
         "default_model": "gemini-4-carbon",
+        "supports_vision": True,
         "tier": "flagship",
     },
     "anthropic_claude": {
@@ -120,9 +131,43 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "base_url": "https://api.anthropic.com/v1",
         "env_key": "ANTHROPIC_API_KEY",
         "default_model": "claude-sonnet-5-5",
+        "supports_vision": True,
         "tier": "flagship",
     },
 }
+
+
+NON_MULTIMODAL_NOTICE_ZH = (
+    "当前模型未启用/不支持看图，本次仅完成基于 .epcb2 坐标的排版初筛，未执行 PCB 局部实图视觉复核"
+    "（器件空间错层与丝印人工可读性未验证），请人工查看生成的 SVG 局部视图或切换多模态模型复核。"
+)
+
+
+def resolve_model_vision_capability(
+    provider_id: str | None = None, model: str | None = None,
+    explicit_supports_vision: bool | None = None,
+) -> dict[str, Any]:
+    name = (model or "").strip().lower()
+    capability: bool | str = "unknown"
+    if isinstance(explicit_supports_vision, bool):
+        capability = explicit_supports_vision
+    elif name.startswith(("deepseek-v4", "step-2-", "hunyuan-turbos-")) or name in {
+        "deepseek-reasoner", "glm-4-flash",
+    }:
+        capability = False
+    elif name in {"gpt-6-luna", "gemini-4-hydrogen", "claude-opus-5-5", "qwen3.8-flash"}:
+        capability = True
+    else:
+        for preset in PROVIDER_PRESETS.values():
+            if preset["default_model"].lower() == name:
+                capability = preset["supports_vision"]
+                break
+    return {
+        "provider_id": provider_id, "model": model, "supports_vision": capability,
+        "vision_status": {True: "supported", False: "unsupported"}.get(capability, "unknown"),
+        "visual_reviewed": False, "honest_degradation": True,
+        "notice_zh": NON_MULTIMODAL_NOTICE_ZH,
+    }
 
 
 def dedupe_model_ids(models: Iterable[Any]) -> list[str]:

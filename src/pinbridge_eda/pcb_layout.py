@@ -1,0 +1,624 @@
+"""Offline PCB geometry in mil, with a right-handed, Y-up board plane."""
+from __future__ import annotations
+
+import json
+import math
+import re
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+from xml.etree import ElementTree as ET
+
+from .eprj3_parser import (
+    _extract_attr_map, _merge_subdoc_records, _resolve_project_root,
+    _strip_inner_line, _to_float as num,
+)
+from .epro2_loader import is_epro2_path, is_legacy_epro_path, open_epro2_as_eprj3_dir
+from .llm_client import resolve_model_vision_capability
+
+MIL_PER_MM = 39.37007874
+FLIP = {1: 2, 2: 1, 3: 4, 4: 3, 9: 10, 10: 9}
+GROUPS = ("components", "pads", "vias", "outlines", "traces", "silk_texts", "silk_lines", "shapes")
+
+
+def _box(points):
+    xs, ys = zip(*points)
+    return dict(x1=min(xs), y1=min(ys), x2=max(xs), y2=max(ys))
+
+
+def _union(boxes):
+    return _box((b[x], b[y]) for b in boxes for x, y in (("x1", "y1"), ("x2", "y2")))
+
+
+def _size(b):
+    return b["x2"] - b["x1"], b["y2"] - b["y1"]
+
+
+def _area(b):
+    return math.prod(_size(b))
+
+
+def _expand(b, x, y=None):
+    y = x if y is None else y
+    return dict(x1=b["x1"]-x, y1=b["y1"]-y, x2=b["x2"]+x, y2=b["y2"]+y)
+
+
+def _inset(b, d, limit):
+    w, h = _size(b)
+    return _expand(b, -min(d, w*limit), -min(d, h*limit))
+
+
+def _intersection(a, b):
+    x, y = max(a["x1"], b["x1"]), max(a["y1"], b["y1"])
+    u, v = min(a["x2"], b["x2"]), min(a["y2"], b["y2"])
+    if x <= u and y <= v:
+        return dict(x1=x, y1=y, x2=u, y2=v)
+
+
+def _rotate(x, y, angle):
+    r = math.radians(angle)
+    c, s = round(math.cos(r), 15), round(math.sin(r), 15)
+    return x*c-y*s, x*s+y*c
+
+
+def _rect(x, y, w, h, angle):
+    return [(x+u, y+v) for u, v in
+            (_rotate(i*w/2, j*h/2, angle) for i, j in ((-1,-1),(1,-1),(1,1),(-1,1),(-1,-1)))]
+
+
+def _arc(start, end, sweep):
+    if not sweep or abs(sweep) >= 360 or start == end:
+        return [end]
+    x, y = start
+    u, v = end
+    k = .5 / math.tan(math.radians(sweep)/2)
+    cx, cy = (x+u)/2-(v-y)*k, (y+v)/2+(u-x)*k
+    n = max(1, math.ceil(abs(sweep)/5))
+    return [(cx+a, cy+b) for a, b in
+            (_rotate(x-cx, y-cy, sweep*i/n) for i in range(1, n))] + [end]
+
+
+def _path(data):
+    if not isinstance(data, list) or not data:
+        return []
+    if isinstance(data[0], dict):
+        return [(num(p.get("x")), num(p.get("y"))) for p in data if isinstance(p, dict)]
+    if isinstance(data[0], list):
+        return [tuple(map(num, p)) for p in data if len(p) == 2]
+    if data[0] == "R" and len(data) >= 5:
+        x, y, w, h = map(num, data[1:5])
+        return _rect(x+w/2, y-h/2, w, h, num(data[5]) if len(data)>5 else 0)
+    if data[0] == "CIRCLE" and len(data) >= 4:
+        x, y, r = map(num, data[1:4])
+        return [(x+a, y+b) for a, b in (_rotate(r, 0, i) for i in range(0, 361, 5))]
+    points = []
+    i = 0
+    while i < len(data):
+        if data[i] in ("L", "M"):
+            i += 1
+        elif data[i] == "ARC" and points and i+3 < len(data):
+            points.extend(_arc(points[-1], (num(data[i+2]), num(data[i+3])), num(data[i+1])))
+            i += 4
+        elif data[i] == "Z" and points:
+            points.append(points[0])
+            i += 1
+        elif i+1 < len(data):
+            points.append((num(data[i]), num(data[i+1])))
+            i += 2
+        else:
+            break
+    return points
+
+
+def _documents(path, warnings):
+    rows = []
+    head = {}
+    with path.open(encoding="utf-8-sig") as stream:
+        for line_no, line in enumerate(stream, 1):
+            if not line.strip():
+                continue
+            try:
+                raw, inner = line.split("||", 1)
+                header = json.loads(raw)
+                value = json.loads(_strip_inner_line(inner.strip()) or "null")
+            except ValueError:
+                warnings.append(f"{path.name} 第 {line_no} 行无法解析")
+                continue
+            if not isinstance(header, dict):
+                warnings.append(f"{path.name} 第 {line_no} 行缺少记录头")
+                continue
+            if header.get("type") == "DOCHEAD":
+                if rows:
+                    yield head, rows
+                head, rows = value if isinstance(value, dict) else {}, []
+            rows.append((header, value))
+    if rows:
+        yield head, rows
+
+
+def _records(rows):
+    deleted, merged = _merge_subdoc_records(rows)
+    records = defaultdict(list)
+    if not deleted:
+        for (kind, key), (_, _, data) in merged.items():
+            if isinstance(data, dict):
+                records[kind].append((key, data))
+    return records
+
+
+def _entries(items):
+    if isinstance(items, list):
+        items = {str(i): v for i, v in enumerate(items)}
+    for key, value in (items or {}).items():
+        meta = value if isinstance(value, dict) else {"name": value}
+        yield meta, {str(v) for v in (key, meta.get("name"), meta.get("title"),
+                                      meta.get("uuid"), meta.get("id")) if v}
+
+
+def _board_filter(profile, board):
+    boards = list(_entries(profile.get("boards")))
+    pcbs = list(_entries(profile.get("pcbs")))
+    if not boards:
+        if not board:
+            return set()
+        for pcb, keys in pcbs:
+            if board in keys or board in (pcb.get("board"), pcb.get("boardName")):
+                return keys
+        return {board}
+    for meta, names in boards:
+        if board and board not in names:
+            continue
+        refs = meta.get("pcbs") or meta.get("pcb") or meta.get("pcbUuid") or []
+        if isinstance(refs, dict) and ("uuid" in refs or "id" in refs):
+            ids = {str(refs.get("uuid") or refs.get("id"))}
+        elif isinstance(refs, (list, dict)):
+            ids = {name for _, keys in _entries(refs) for name in keys}
+        else:
+            ids = {str(refs)}
+        for pcb, keys in pcbs:
+            owner = pcb.get("board") or pcb.get("boardUuid") or pcb.get("boardId") or pcb.get("boardName")
+            if ids & keys or str(owner) in names:
+                ids.update(keys)
+        if ids:
+            return ids
+        if board:
+            return names
+    if board:
+        raise ValueError(f"找不到板卡 {board}")
+    return set()
+
+
+def extract_pcb_layout(project_path: str | Path, board: str | None = None) -> dict[str, Any]:
+    if is_epro2_path(project_path) or is_legacy_epro_path(project_path):
+        with open_epro2_as_eprj3_dir(project_path) as directory:
+            return extract_pcb_layout(directory, board)
+    target = Path(project_path)
+    root, _ = _resolve_project_root(target)
+    index = target if target.is_file() else next(root.glob("*.eprj3"), None)
+    layout = dict(has_pcb=False, pcb_skipped=True, warnings=[], board_bbox=None,
+                  **{key: [] for key in GROUPS})
+    profile = {}
+    if index:
+        try:
+            profile = json.loads(index.read_text(encoding="utf-8-sig")).get("profile") or {}
+        except ValueError:
+            layout["warnings"].append("无法读取工程索引")
+    selected = _board_filter(profile, board)
+    paths = sorted((root/"pcb").rglob("*.epcb2"))
+    if selected:
+        paths.sort(key=lambda path: path.stem not in selected)
+    for path in paths:
+        footprints = {}
+        for head, rows in _documents(path, layout["warnings"]):
+            kind = head.get("docType", "PCB")
+            if kind == "FOOTPRINT":
+                footprints[head.get("uuid")] = _records(rows)
+            elif kind == "PCB":
+                records = _records(rows)
+                title = _first(records, "META").get("title")
+                if selected and not selected.intersection((path.stem, head.get("uuid"), title)):
+                    continue
+                if not any(records[k] for k in ("COMPONENT", "PAD", "LINE", "POLY")):
+                    continue
+                layout.update(has_pcb=True, pcb_skipped=False)
+                _populate(layout, records, footprints)
+                return layout
+    return layout
+
+
+def _first(records, kind):
+    return next((item for _, item in records.get(kind, [])), {})
+
+
+def _populate(layout, records, footprints):
+    attrs = _extract_attr_map(records)
+    for key, item in records["COMPONENT"]:
+        attr = {**(item.get("attrs") or {}), **attrs.get(key, {})}
+        uuid = attr.get("Footprint") or item.get("footprintUuid") or ""
+        fp = footprints.get(uuid, {})
+        bottom = num(item.get("layerId")) == 2 or bool(item.get("isMirror"))
+        x, y = num(item.get("x")), num(item.get("y"))
+        comp = dict(id=key, layerId=int(num(item.get("layerId"), 1)), isMirror=bool(item.get("isMirror")),
+                    designator=attr.get("Designator") or item.get("designator") or key,
+                    footprint_uuid=uuid, footprint=_first(fp, "META").get("title", ""),
+                    name=attr.get("Name") or item.get("name") or "", x=x, y=y,
+                    angle=num(item.get("angle", item.get("rotation"))),
+                    side="bottom" if bottom else "top", pads=[])
+        if not fp:
+            layout["warnings"].append(f"{comp['designator']} 缺少封装几何")
+        frames = _geometry(layout, fp, comp)
+        pads = comp["pads"]
+        box = _union(p["bbox"] for p in pads) if pads else _box([(x, y)])
+        bodies = [b for layer, b in frames if layer == 48]
+        comp.update(pad_bbox=box, has_l48=bool(bodies))
+        if not bodies:
+            w, h = _size(box)
+            for _, frame in frames:
+                u, v = _size(_union([box, frame]))
+                if u <= 1.6*w+30 and v <= 1.6*h+30:
+                    bodies.append(frame)
+        body = _union([box, *bodies]) if pads or not bodies else _union(bodies)
+        comp.update(body_bbox=body, bbox=body)
+        layout["components"].append(comp)
+    _geometry(layout, records)
+    boxes = [g["bbox"] for group in GROUPS for g in layout[group]]
+    layout["board_bbox"] = _union(g["bbox"] for g in layout["outlines"]) if layout["outlines"] else _union(boxes or [_box([(0,0)])])
+
+
+def _geometry(layout, records, comp=None):
+    canvas = _first(records, "CANVAS") if comp else {}
+    ox, oy = num(canvas.get("originX")), num(canvas.get("originY"))
+    bottom = bool(comp and comp["side"] == "bottom")
+    sign = -1 if bottom else 1
+    rotation = comp["angle"] if comp else 0
+    frames = []
+
+    def world(x, y):
+        if not comp:
+            return num(x), num(y)
+        u, v = _rotate(num(x)-ox, sign*(num(y)-oy), rotation)
+        return comp["x"]+u, comp["y"]+v
+
+    for kind in ("PAD", "VIA", "LINE", "ARC", "POLY", "FILL", "STRING", "ATTR"):
+        for key, d in records.get(kind, []):
+            layer = int(num(d.get("layerId"), 12))
+            if bottom:
+                layer = FLIP.get(layer, layer)
+            owner = comp["id"] if comp else d.get("parentId")
+            g = dict(layer=layer, layerId=layer, owner=owner, id=key)
+            angle = rotation + sign*num(d.get("padAngle", d.get("angle", d.get("rotation"))))
+            if kind in ("PAD", "VIA"):
+                x, y = world(d.get("centerX", d.get("x")), d.get("centerY", d.get("y")))
+                pad = d.get("defaultPad") or d
+                hole = d.get("hole") or {}
+                hw = num(hole.get("width", d.get("holeDiameter")))
+                hh = num(hole.get("height")) or hw
+                w = num(pad.get("width", d.get("viaDiameter"))) or hw
+                h = num(pad.get("height")) or w
+                points = _path(pad.get("points"))
+                if points:
+                    points = [(x+u, y+v) for u, v in (_rotate(a, sign*b, angle) for a,b in points)]
+                shape = "ELLIPSE" if kind == "VIA" else str(pad.get("padType", "RECT")).upper()
+                bbox = _box(points or _rect(x, y, w, h, angle))
+                if shape in ("CIRCLE", "ELLIPSE", "ROUND"):
+                    a, b = _rotate(1, 0, angle)
+                    bbox = _expand(_box([(x,y)]), math.hypot(a*w,b*h)/2, math.hypot(b*w,a*h)/2)
+                g.update(cx=x, cy=y, width=w, height=h, angle=angle, bbox=bbox,
+                         num=str(d.get("num", "")), padType=shape, points=points,
+                         radius=num(pad.get("radius")), hole=hole, hole_width=hw, hole_height=hh,
+                         designator=comp["designator"] if comp else "")
+                layout["pads" if kind == "PAD" else "vias"].append(g)
+                if comp and kind == "PAD":
+                    comp["pads"].append(g)
+                continue
+            if kind in ("STRING", "ATTR"):
+                if layer not in (3,4) or (kind == "ATTR" and (comp or not d.get("valueVisible"))):
+                    continue
+                text = str(d.get("value") or d.get("text") or d.get("string") or "")
+                if not text or d.get("x") in (None, "") or d.get("y") in (None, ""):
+                    continue
+                x, y = world(d["x"], d["y"])
+                h = num(d.get("fontSize")) or 40
+                w = h*sum(.62 if c.isascii() else .95 for c in text)
+                origin = str(d.get("origin", "CENTER_MIDDLE")).upper()
+                dx = w/2 if "LEFT" in origin else -w/2 if "RIGHT" in origin else 0
+                dy = h/2 if "BOTTOM" in origin else -h/2 if "TOP" in origin else 0
+                u, v = _rotate(dx, sign*dy, angle)
+                g.update(text=text, cx=x+u, cy=y+v, height=h, width=w, angle=angle,
+                         mirror=bottom ^ bool(d.get("isMirror")),
+                         bbox=_box(_rect(x+u, y+v, .85*w, .78*h, angle)))
+                layout["silk_texts"].append(g)
+                continue
+            if kind in ("LINE", "ARC"):
+                a = (num(d.get("startX")), num(d.get("startY")))
+                b = (num(d.get("endX")), num(d.get("endY")))
+                points = [a] + (_arc(a, b, num(d.get("angle"))) if kind == "ARC" else [b])
+            else:
+                points = _path(d.get("path") or d.get("points"))
+            if len(points) < 2:
+                continue
+            points = [world(*p) for p in points]
+            g.update(points=points, bbox=_box(points), width=num(d.get("width")) or 1, fill=kind=="FILL")
+            if comp and layer in (48, 9, 10, 3, 4):
+                frames.append((layer, g["bbox"]))
+            if layer in (3, 4):
+                layout["silk_lines"].append(g)
+            elif layer == 11:
+                layout["outlines"].append(g)
+            elif layer in (1, 2) or 15 <= layer <= 30:
+                layout["traces"].append(g)
+            elif layer in (9, 10, 48):
+                layout["shapes"].append(g)
+    return frames
+
+def _candidate(c):
+    if len(c["pads"]) < 2:
+        return False
+    label = c["designator"]
+    desc = " ".join((label, c["name"], c["footprint"], c["footprint_uuid"]))
+    return not (re.search("QRCODE|FIDUCIAL|MARK|TESTPOINT|HOLE|MOUNT|SCREW|LOGO", desc, re.I)
+                or (len(c["pads"]) <= 2 and re.fullmatch(r"(TP|MH|H|FID|MK|M)\d*", label, re.I)))
+
+
+def _collision(a, b):
+    if not _intersection(a["body_bbox"], b["body_bbox"]):
+        return
+    for p in a["pads"]:
+        for q in b["pads"]:
+            hit = _intersection(_inset(p["bbox"], 1.5, .4), _inset(q["bbox"], 1.5, .4))
+            if hit and min(_size(hit)) >= 3 and _area(hit) >= 16:
+                return "pad_overlap", hit
+    small, large = sorted((a,b), key=lambda c: _area(c["body_bbox"]))
+    s, l = small["body_bbox"], large["body_bbox"]
+    inside = _intersection(s, large["pad_bbox"])
+    if (inside and max(_size(large["pad_bbox"])) >= 250 and _area(s) < .35*_area(l)
+            and _area(inside) >= .85*_area(s)):
+        return
+    x, y = _inset(s,4,.35), _inset(l,4,.35)
+    hit = _intersection(x, y)
+    threshold = .30 if a["has_l48"] and b["has_l48"] else .45
+    if hit and min(_size(hit)) >= 12 and _area(hit) >= threshold*min(_area(x), _area(y)):
+        return "body_overlap", hit
+
+
+def _crosses(a, b, core, pad, own):
+    """Liang-Barsky interval, then closest point on the original segment."""
+    x, y = a
+    dx, dy = b[0]-x, b[1]-y
+    length = math.hypot(dx, dy)
+    limit = 8 if own else 6
+    if length < limit:
+        return False
+    lo, hi = 0., 1.
+    for p, q in ((-dx,x-core["x1"]), (dx,core["x2"]-x),
+                 (-dy,y-core["y1"]), (dy,core["y2"]-y)):
+        if p < 0:
+            lo = max(lo, q/p)
+        elif p > 0:
+            hi = min(hi, q/p)
+        elif q < 0:
+            return False
+    if (hi-lo)*length + 1e-9 < limit:
+        return False
+    if not own:
+        return True
+    u, v = pad["cx"]-x, pad["cy"]-y
+    t = min(1, max(0, (dx*u+dy*v)/length**2))
+    return math.hypot(u-t*dx, v-t*dy) < .25*min(_size(pad["bbox"]))
+
+
+def _silk_hits(g, p, core):
+    hit = _intersection(g["bbox"], core)
+    if not hit:
+        return False
+    if "text" in g:
+        return (_area(hit) >= .25*_area(core) or
+                hit["x1"] <= p["cx"] <= hit["x2"] and hit["y1"] <= p["cy"] <= hit["y2"])
+    own = p["owner"] and g["owner"] == p["owner"]
+    return any(_crosses(a,b,core,p,own) for a,b in zip(g["points"], g["points"][1:]))
+
+
+def _cells(box):
+    for x in range(math.floor(box["x1"]/200), math.floor(box["x2"]/200)+1):
+        for y in range(math.floor(box["y1"]/200), math.floor(box["y2"]/200)+1):
+            yield x,y
+
+
+def _priority(issue):
+    return ("pad_nums" in issue, -issue.get("overlap_area_mil2", len(issue.get("pad_nums", []))))
+
+
+def check_pcb_layout(layout: dict[str, Any]) -> dict[str, Any]:
+    issues = []
+    parts = sorted(filter(_candidate, layout["components"]), key=lambda c:c["body_bbox"]["x1"])
+    for i, a in enumerate(parts):
+        for j in range(i+1, len(parts)):
+            b = parts[j]
+            if b["body_bbox"]["x1"] > a["body_bbox"]["x2"]:
+                break
+            if a["side"] != b["side"]:
+                continue
+            collision = _collision(a,b)
+            if collision:
+                reason, hit = collision
+                labels = [a["designator"], b["designator"]]
+                issues.append(dict(code="PCB_COMPONENT_OVERLAP_SUSPECT", severity="warning",
+                                   side=a["side"], components=labels, targets=labels, reason=reason,
+                                   bbox=hit, overlap_area_mil2=_area(hit),
+                                   message=f"{labels[0]} 与 {labels[1]} 同面疑似重叠（{reason}）"))
+    overlap = len(issues)
+    # Keep oversized decorative frames out of the spatial grid.
+    grid = defaultdict(list)
+    silk = layout["silk_texts"] + layout["silk_lines"]
+    wide = defaultdict(list)
+    for g in silk:
+        w, h = _size(g["bbox"])
+        if (1+w/200)*(1+h/200) > 1024:
+            wide[g["layer"]].append(g)
+            continue
+        for cell in _cells(g["bbox"]):
+            grid[g["layer"], cell].append(g)
+    groups = {}
+    for p in layout["pads"]:
+        core = _inset(p["bbox"], max(2.5, .20*min(_size(p["bbox"]))), .42)
+        if min(_size(core)) <= 1:
+            continue
+        label = p["designator"] or f"PAD_GRID_{math.floor(p['cx']/200)}_{math.floor(p['cy']/200)}"
+        for layer, side in ((3,"top"), (4,"bottom")):
+            if p["layer"] not in (layer-2,12):
+                continue
+            seen = set()
+            for cell in _cells(core):
+                for g in grid.get((layer,cell), []) + wide[layer]:
+                    if id(g) in seen:
+                        continue
+                    seen.add(id(g))
+                    if not _silk_hits(g,p,core):
+                        continue
+                    issue = groups.setdefault((side,label), dict(
+                        code="PCB_SILKSCREEN_ON_PAD", severity="warning", side=side,
+                        target_label=label, components=[label], targets=[label], bbox=p["bbox"],
+                        pad_nums=[], silk_samples=[], message=f"{label} 的焊盘核心区存在丝印"))
+                    issue["bbox"] = _union([issue["bbox"], p["bbox"]])
+                    number = p["num"] or p["id"]
+                    if number not in issue["pad_nums"]:
+                        issue["pad_nums"].append(number)
+                    sample = g.get("text", f"LINE {g['id']}")[:80]
+                    if len(issue["silk_samples"]) < 6 and sample not in issue["silk_samples"]:
+                        issue["silk_samples"].append(sample)
+    issues.extend(groups.values())
+    issues.sort(key=_priority)
+    return dict(has_pcb=layout["has_pcb"], pcb_skipped=layout["pcb_skipped"], issues=issues,
+                issue_counts=dict(total=len(issues), overlap=overlap, silkscreen_on_pad=len(groups)),
+                stats={k:len(layout[k]) for k in GROUPS}, warnings=layout["warnings"],
+                board_bbox=layout["board_bbox"])
+
+
+def _viewport(b, crop):
+    w, h = _size(b)
+    margin = max(80, .6*max(w,h)) if crop else max(20, .04*max(w,h))
+    return _expand(b, max(margin,110-w/2), max(margin,110-h/2))
+
+
+def _draw(path, layout, view, markers, title):
+    x, y = view["x1"], -view["y2"]
+    w, h = _size(view)
+    unit = w/100
+    root = ET.Element("svg", xmlns="http://www.w3.org/2000/svg",
+                      viewBox=f"{x} {y-6*unit} {w} {h+12*unit}")
+
+    def put(parent, tag, **attrs):
+        return ET.SubElement(parent, tag, {k.replace("_","-"):str(v) for k,v in attrs.items()})
+
+    def rect(parent, b, **attrs):
+        bw, bh = _size(b)
+        return put(parent, "rect", x=b["x1"], y=-b["y2"], width=bw, height=bh, **attrs)
+
+    def label(parent, x, y, value, size, color, **attrs):
+        elem = put(parent, "text", x=x, y=y, font_size=size, fill=color,
+                   font_family="sans-serif", dominant_baseline="central", **attrs)
+        elem.text = re.sub(r"[\x00-\x08\x0b-\x1f\ufffe\uffff]", "", value)
+
+    put(root, "rect", x=x,y=y-6*unit,width=w,height=h+12*unit,fill="#0f172a")
+    label(root,x+unit,y-3*unit,title,2.3*unit,"#f8fafc")
+    for offset,color,name in ((52,"#ef4444","TOP"),(62,"#60a5fa","BOT"),(72,"#ef4444","OVERLAP"),(89,"#fb923c","SILK")):
+        label(root,x+offset*unit,y-3*unit,name,1.9*unit,color)
+    panel = put(root, "svg", x=x,y=y,width=w,height=h,viewBox=f"{x} {y} {w} {h}",overflow="hidden")
+    rect(panel, layout["board_bbox"], fill="#1e293b")
+
+    def visible(group):
+        return (g for g in layout[group] if _intersection(g["bbox"], view))
+
+    def line(g, color, opacity=1):
+        points = " ".join(f"{a:.5f},{-b:.5f}" for a,b in g["points"])
+        put(panel, "polyline", points=points, fill=color if g["fill"] else "none",
+            stroke=color, stroke_width=g["width"], stroke_linejoin="round",
+            stroke_linecap="round", opacity=opacity)
+
+    for g in sorted(visible("traces"), key=lambda g:{2:0,1:2}.get(g["layer"],1)):
+        layer = g["layer"]
+        line(g, {1:"#ef4444",2:"#2563eb"}.get(layer,"#cbd5e1"), .4 if layer>2 else .9)
+    for g in visible("shapes"):
+        line(g, "#94a3b8", .48)
+    for g in visible("outlines"):
+        line(g, "#eab308")
+    for group in ("pads", "vias"):
+        for p in visible(group):
+            color = "#a7f3d0" if group=="vias" else {1:"#fda4af",2:"#93c5fd"}.get(p["layer"],"#fde68a")
+            transform = f"translate({p['cx']} {-p['cy']}) rotate({-p['angle']})"
+            pw, ph = p["width"], p["height"]
+            if p["points"]:
+                put(panel,"polygon", points=" ".join(f"{a},{-b}" for a,b in p["points"]),fill=color)
+            elif p["padType"] in ("CIRCLE","ELLIPSE","ROUND"):
+                put(panel,"ellipse",rx=pw/2,ry=ph/2,fill=color,transform=transform)
+            else:
+                radius = min(pw,ph)/2 if p["padType"]=="OVAL" else p["radius"]
+                put(panel,"rect",x=-pw/2,y=-ph/2,width=pw,height=ph,rx=radius,fill=color,transform=transform)
+            if p["hole_width"]:
+                put(panel,"ellipse",rx=p["hole_width"]/2,ry=p["hole_height"]/2,
+                    fill="#0f172a",transform=transform)
+    for c in visible("components"):
+        rect(panel,c["bbox"],stroke="#94a3b8",stroke_width=.08*unit,fill="none")
+        label(panel,c["bbox"]["x1"],-c["bbox"]["y2"]-unit,c["designator"],1.4*unit,"#cbd5e1")
+    for g in visible("silk_lines"):
+        line(g, "#fff" if g["layer"]==3 else "#67e8f9")
+    for g in visible("silk_texts"):
+        transform = f"translate({g['cx']} {-g['cy']}) rotate({-g['angle']})"
+        if g["mirror"]:
+            transform += " scale(1 -1)"
+        label(panel,0,0,g["text"],g["height"],"#fff" if g["layer"]==3 else "#67e8f9",
+              transform=transform,text_anchor="middle",textLength=g["width"],lengthAdjust="spacingAndGlyphs")
+    for i, issue in markers:
+        b = _expand(issue["bbox"], .45*unit)
+        color = "#fb923c" if "pad_nums" in issue else "#ff3344"
+        rect(panel,b,fill="none",stroke=color,stroke_width=.35*unit,stroke_dasharray=f"{unit} {unit/2}")
+        label(panel,b["x1"],-b["y2"]-1.3*unit,f"#{i}",2.3*unit,color,font_weight="bold")
+    mm = 10**math.floor(math.log10(w*.25/MIL_PER_MM))
+    length = mm*MIL_PER_MM
+    put(root,"line",x1=x+unit,x2=x+unit+length,y1=y+h+3*unit,y2=y+h+3*unit,
+        stroke="#fff",stroke_width=.4*unit)
+    label(root,x+length+2*unit,y+h+3*unit,f"{mm:g} mm",2*unit,"#fff")
+    ET.ElementTree(root).write(path,encoding="utf-8",xml_declaration=True)
+
+
+def render_pcb_views(layout: dict[str, Any], check_result: dict[str, Any],
+                     out_dir: str | Path, *, max_crops: int = 8) -> dict[str, Any]:
+    result = dict(check_result, ok=True, overview_svg=None, crops=[], cropped_count=0,
+                  total_issue_count=len(check_result["issues"]), visual_review=resolve_model_vision_capability())
+    if not layout["has_pcb"]:
+        result["visual_review"]["notice_zh"] = "无有效板图，已跳过坐标初筛与视觉复核。"
+        return result
+    directory = Path(out_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    overview = directory/"pcb_overview.svg"
+    bounds = _union(g["bbox"] for group in GROUPS for g in layout[group])
+    markers = list(enumerate(sorted(result["issues"], key=_priority), 1))
+    _draw(overview, layout, _viewport(bounds, False), markers, "PCB  /  OVERVIEW")
+    result["overview_svg"] = str(overview)
+    for i, issue in markers[:max(0,max_crops)]:
+        tag = "silk" if "pad_nums" in issue else "overlap"
+        path = directory/f"crop_{i}_{tag}.svg"
+        view = _viewport(issue["bbox"], True)
+        _draw(path, layout, view, [(i,issue)], f"#{i}  /  {tag.upper()}  /  {issue['side'].upper()}")
+        result["crops"].append(dict(index=i, tag=tag, code=issue["code"], side=issue["side"],
+                                    path=str(path), bbox=issue["bbox"], view_bbox=view, summary=issue["message"]))
+    result["cropped_count"] = len(result["crops"])
+    return result
+
+
+def inspect_and_render_pcb_layout(
+    project_path: str | Path, out_dir: str | Path | None = None, *, board: str | None = None,
+    max_crops: int = 8, provider_id: str | None = None, model: str | None = None,
+    explicit_supports_vision: bool | None = None,
+) -> dict[str, Any]:
+    layout = extract_pcb_layout(project_path, board)
+    checked = check_pcb_layout(layout)
+    if out_dir is not None:
+        result = render_pcb_views(layout, checked, out_dir, max_crops=max_crops)
+    else:
+        result = dict(checked, ok=True, overview_svg=None, crops=[], cropped_count=0,
+                      total_issue_count=len(checked["issues"]))
+    result["visual_review"] = resolve_model_vision_capability(provider_id, model, explicit_supports_vision)
+    if result["pcb_skipped"]:
+        result["visual_review"]["notice_zh"] = "无有效板图，已跳过坐标初筛与视觉复核。"
+    return result

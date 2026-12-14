@@ -103,6 +103,8 @@ def translate_drc_violations(
         )
 
     fix_map = {
+        "PCB_COMPONENT_OVERLAP_SUSPECT": "请在嘉立创 EDA 中核对同面器件丝印、焊盘和 3D 封装高度间距，确认是否存在真实物理干涉。",
+        "PCB_SILKSCREEN_ON_PAD": "微调丝印位号或字符位置以避开焊盘开窗区域，避免贴片或焊接污染、丝印断字影响可读性。",
         "NET_CASE_MISMATCH": "将大小写不一致的网络标签统一为完全相同的拼写（例如全部改为 VCC_3V3），防止原理图看似相连实则断路。",
         "NET_TYPO_SUSPECT": "核对这两个高度相似的网络名是否属于手抖拼错（如 UART_TX 误写为 URAT_TX），统一后重新检查连通性。",
         "SINGLE_PIN_NET": "该命名网络全板仅连了 1 个引脚，极可能是网络标签拼错或漏连了对端器件，请定位后补连或删去多余标签。",
@@ -675,6 +677,41 @@ def _format_part_class_summary_zh(part_summary: dict[str, Any]) -> str:
     return "、".join(parts) if parts else "暂无统计"
 
 
+def _layout_report(analysis, layout_check=None, vision_info=None):
+    check = layout_check if layout_check is not None else analysis.get("layout_check")
+    if check is None and (not analysis.get("has_pcb") or analysis.get("pcb_skipped")):
+        return ""
+    from .llm_client import NON_MULTIMODAL_NOTICE_ZH
+
+    lines = ["", "## PCB 图面排版体检与视觉复核状态", ""]
+    if check and check.get("pcb_skipped"):
+        return "\n".join(lines + ["无有效板图，已跳过坐标初筛与视觉复核。", ""])
+    if check:
+        stats = check.get("stats", {})
+        counts = check["issue_counts"]
+        lines.extend([
+            f"- 器件 {stats.get('components', 0)}，焊盘 {stats.get('pads', 0)}，"
+            f"丝印文字 {stats.get('silk_texts', 0)}，丝印线 {stats.get('silk_lines', 0)}",
+            f"- 疑似重叠 {counts['overlap']} 项，丝印压盘 {counts['silkscreen_on_pad']} 项",
+        ])
+        for i, issue in enumerate(check["issues"], 1):
+            b = issue["bbox"]
+            lines.append(f"- #{i} {issue['side']} {issue['message']} "
+                         f"({b['x1']:.2f}, {b['y1']:.2f}) 至 ({b['x2']:.2f}, {b['y2']:.2f}) mil")
+        for warning in check.get("warnings", []):
+            lines.append(f"- {warning}")
+        if check.get("overview_svg"):
+            lines.append(f"- 总览 `{check['overview_svg']}`")
+        for crop in check.get("crops", []):
+            lines.append(f"- 局部 #{crop['index']} `{crop['path']}`")
+    vision = vision_info or (check or {}).get("visual_review") or analysis.get("visual_review") or {}
+    if not vision.get("visual_reviewed"):
+        lines.append(NON_MULTIMODAL_NOTICE_ZH if check else
+                     "当前模型未启用/不支持看图，未执行 PCB 局部实图视觉复核（器件空间错层与丝印人工可读性未验证）。"
+                     "本次未运行排版初筛，请用 --pcb-view-dir 生成 SVG 后人工查看或切换多模态模型复核。")
+    return "\n".join(lines + [""])
+
+
 def render_markdown_report(
     analysis: dict[str, Any],
     drc_zh: list[dict[str, Any]],
@@ -683,6 +720,8 @@ def render_markdown_report(
     blocking_reasons: list[str] | None = None,
     block_category: str | None = None,
     llm_meta: dict[str, Any] | None = None,
+    layout_check: dict[str, Any] | None = None,
+    vision_info: dict[str, Any] | None = None,
 ) -> str:
     """生成可读中文工程诊断与固件桥接报告（章节编号动态连续）。"""
     mcu = analysis.get("mcu")
@@ -813,7 +852,7 @@ def render_markdown_report(
         lines.append("- ✅ 所有器件均已绑定 PCB 封装与立创 C 码，可直接进入打样/SMT 核价。")
     lines.append("")
 
-    return "\n".join(lines)
+    return "\n".join(lines) + _layout_report(analysis, layout_check, vision_info)
 
 
 def _generate_bringup_with_llm(
@@ -907,6 +946,7 @@ def generate_firmware_bundle(
     llm_full_suite: bool = False,
     llm_targets: list[str] | None = None,
     board: str | None = None,
+    pcb_view_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """端到端分析 .eprj3 工程，执行分级安全门禁并写出 board_pins.h、bringup_test.c 与 report.md。"""
     analysis = analyze_project(project_path, mcu_designator=mcu_designator, board=board)
@@ -914,6 +954,17 @@ def generate_firmware_bundle(
     out_path.mkdir(parents=True, exist_ok=True)
 
     drc_zh = translate_drc_violations(drc_items=drc_items, diagnostics=analysis.get("diagnostics"))
+    layout_fields = {}
+    view_files = {}
+    if pcb_view_dir:
+        from .pcb_layout import inspect_and_render_pcb_layout
+
+        check = inspect_and_render_pcb_layout(project_path, pcb_view_dir, board=board, model=llm_model_name)
+        layout_fields["layout_check"] = check
+        analysis.update(layout_fields)
+        drc_zh.extend(translate_drc_violations(diagnostics=check))
+        if check["overview_svg"]:
+            view_files["pcb_overview"] = check["overview_svg"]
     block_category, blocking, guidance_zh = _classify_blocking_gate(analysis)
 
     # 文件不完整或完全无主控时，即便传了 --allow-warnings 也无法安全生成 board_pins.h
@@ -937,7 +988,8 @@ def generate_firmware_bundle(
             "pcb_skipped": bool(analysis.get("pcb_skipped")),
             "power_on_review": analysis.get("power_on_review"),
             "analysis": analysis,
-            "files": {"report": str(report_file)},
+            "files": {"report": str(report_file), **view_files},
+            **layout_fields,
         }
 
     header_file = out_path / "board_pins.h"
@@ -1053,6 +1105,7 @@ def generate_firmware_bundle(
                 raise LlmClientError("模型返回的诊断报告为空")
             resolved_rep_model = str(rep_resp.get("model") or llm_model_name or "configured-llm")
             report_text = prepend_llm_source_banner(rep_text, resolved_rep_model, is_markdown=True)
+            report_text += _layout_report(analysis)
             generated_files.append("report")
             report_rounds.append(
                 {
@@ -1125,7 +1178,9 @@ def generate_firmware_bundle(
             "source": str(source_file),
             "report": str(report_file),
             **extra_files,
+            **view_files,
         },
+        **layout_fields,
     }
     if llm_summary is not None:
         bundle["llm"] = llm_summary
