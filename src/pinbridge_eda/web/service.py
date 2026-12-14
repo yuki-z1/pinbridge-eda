@@ -657,6 +657,23 @@ def _empty_layout(vision=None, warnings=None) -> dict[str, Any]:
                                    visual_review_executed=False, visual_review_status="skipped"))
 
 
+def _web_layout_result(validated: Path, has_pcb: bool) -> dict[str, Any]:
+    try:
+        layout = _run_pcb_layout_for_web(validated)
+    except Exception:
+        layout = _empty_layout(_active_vision(load_models_store()))
+    else:
+        if layout.get("overview_url") or (not has_pcb and not layout.get("has_pcb")):
+            return layout
+
+    message = "PCB 图面生成失败，已降级跳过渲染（原工程含 PCB，请人工复核）。"
+    failed = _empty_layout(layout.get("visual_review"), layout.get("warnings") or [message])
+    failed.update(has_pcb=True, pcb_skipped=False, render_failed=True, error_message=message,
+                  visual_review_status="not_executed")
+    failed["visual_review"]["visual_review_status"] = "not_executed"
+    return failed
+
+
 def _run_pcb_layout_for_web(validated: Path) -> dict[str, Any]:
     vision = _active_vision(load_models_store())
     session_dir = Path(tempfile.mkdtemp(prefix="pinbridge_pcb_"))
@@ -753,10 +770,7 @@ def run_analyze(
     health = analysis.get("project_health") or {}
     layout_check = _empty_layout()
     if not health.get("is_orphan_index") and health.get("has_schematics"):
-        try:
-            layout_check = _run_pcb_layout_for_web(validated)
-        except Exception:
-            layout_check = _empty_layout(warnings=["PCB 图面生成失败，已跳过。"])
+        layout_check = _web_layout_result(validated, bool(analysis.get("has_pcb")))
         record_recent_project(
             {
                 "name": display_name,
@@ -1491,10 +1505,13 @@ def run_layout_check(project_path: str, kind: str = "sch") -> dict[str, Any]:
     first_sch = schematics[0] if schematics else None
 
     if kind == "pcb":
-        lc = _run_pcb_layout_for_web(validated)
+        lc = _web_layout_result(validated, bool(parsed.get("has_pcb") or health.get("has_pcb")))
         items = []
         response = dict(ok=True, kind=kind, has_pcb=lc["has_pcb"], pcb_skipped=lc["pcb_skipped"],
                         layout_check=lc, items=items)
+        if lc.get("render_failed"):
+            response.update(render_failed=True, error_message=lc["error_message"])
+            return response
         if not lc["has_pcb"]:
             response["message"] = "当前工程未发现 .epcb2 板图文件，已跳过 PCB 图面检查。"
             return response
@@ -1745,9 +1762,19 @@ def discover_models_for_web(payload: dict[str, Any]) -> dict[str, Any]:
     return res
 
 
+_MODELS_LOCK = threading.RLock()
+
+
 def mutate_models(payload: dict[str, Any]) -> dict[str, Any]:
     """保存、切换或删除本机模型配置，含 sk-sp- 与按量地址错配硬阻断。"""
     action = str(payload.get("action") or "save")
+    if action in {"test", "check_mismatch"}:
+        return _apply_model_action(payload, action)
+    with _MODELS_LOCK:
+        return _apply_model_action(payload, action)
+
+
+def _apply_model_action(payload: dict[str, Any], action: str) -> dict[str, Any]:
     store = load_models_store()
     configured: list[dict[str, Any]] = list(store.get("configured") or [])
     active = store.get("active")

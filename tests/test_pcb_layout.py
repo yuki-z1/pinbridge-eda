@@ -47,6 +47,32 @@ def line(layer, y, x=0, end=120):
 
 
 class LayoutTests(unittest.TestCase):
+    def test_default_board_rank_and_unbound_pcb(self):
+        boards = {"a": dict(title="Zulu", zIndex=0), "b": dict(title="Alpha", zIndex=1)}
+        profile = dict(boards=boards, schematics={k: dict(name=k, board=k) for k in boards},
+                       pcbs={"first": dict(title="first", board="a"), "second": dict(title="second", board="b")})
+        for key in boards:
+            folder = self.root / "sch" / key
+            folder.mkdir()
+            (folder / "P1.esch2").write_text("\n".join([head("SCH_PAGE", key), part("R1")]))
+        self.board(part("R1"), name="first")
+        self.board(part("R2"), name="second")
+
+        def selected(board=None):
+            self.index.write_text(json.dumps(dict(profile=profile)))
+            return [item["id"] for item in extract_pcb_layout(self.root, board)["components"]]
+
+        self.assertEqual(selected(), ["R1"])
+        boards["b"]["zIndex"] = 0
+        self.assertEqual(selected(), ["R2"])
+        boards["b"]["zIndex"] = 2
+        (self.root / "sch" / "b" / "P2.esch2").write_text("\n".join([head("SCH_PAGE", "p2"), part("R3")]))
+        self.assertEqual(selected(), ["R2"])
+        del profile["pcbs"]["second"]
+        self.assertEqual(selected(), [])
+        self.assertEqual(selected("Alpha"), [])
+        self.assertEqual(selected("Zulu"), ["R1"])
+
     def setUp(self):
         self.root = Path(tempfile.gettempdir()) / uuid.uuid4().hex
         self.root.mkdir()

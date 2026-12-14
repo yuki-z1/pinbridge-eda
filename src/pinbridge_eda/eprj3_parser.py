@@ -991,7 +991,7 @@ def parse_log_document(path: str | Path) -> ParsedLogDocument:
                 )
         elif str(key or "").strip().upper() == "NO_CONNECT":
             raw_val = payload.get("value")
-            if raw_val is False or str(raw_val or "").strip().lower() in {"no", "false", "0"}:
+            if raw_val is False or raw_val == 0 or str(raw_val).strip().lower() in {"no", "false", "0"}:
                 continue
             parent_id = str(payload.get("parentId") or payload.get("componentId") or payload.get("belongTo") or "").strip()
             comp_id, pin_id = _parse_instance_pin_parent(parent_id)
@@ -1207,6 +1207,36 @@ def _redact_temp_root_in_result(result: dict[str, Any], tmp_root: Path, archive_
             warn["file"] = _rewrite(warn["file"])
 
 
+def _rank_active_boards(
+    boards_profile: dict[str, Any],
+    sch_name_to_board: dict[str, str],
+    schematics: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    board_stats: dict[str, dict[str, Any]] = {}
+    for b_uid, b_item in boards_profile.items():
+        if not isinstance(b_item, dict):
+            continue
+        b_title = str(b_item.get("title") or b_uid).strip() or str(b_uid)
+        raw_z = b_item.get("zIndex")
+        z_idx = float(raw_z) if isinstance(raw_z, (int, float)) else 999999.0
+        board_stats[str(b_uid)] = {
+            "uuid": str(b_uid),
+            "title": b_title,
+            "zIndex": z_idx,
+            "comp_count": 0,
+            "sch_names": {s for s, bu in sch_name_to_board.items() if bu == b_uid},
+        }
+
+    for sch_item in schematics:
+        b_uid = sch_item.get("board_uuid")
+        if b_uid and b_uid in board_stats:
+            board_stats[b_uid]["comp_count"] += len(sch_item.get("components") or [])
+
+    active_boards = [b for b in board_stats.values() if b["comp_count"] > 0]
+    active_boards.sort(key=lambda b: (-b["comp_count"], b["zIndex"], b["title"].lower()))
+    return active_boards
+
+
 def _parse_eprj3_directory(
     root_dir: Path,
     resolved_from_subdir: bool,
@@ -1320,36 +1350,7 @@ def _parse_eprj3_directory(
             panels.append(parsed.to_dict())
 
     # 多 BOARD 隔离与按板卡名称/UUID 选择
-    board_stats: dict[str, dict[str, Any]] = {}
-    for b_uid, b_item in boards_profile.items():
-        if not isinstance(b_item, dict):
-            continue
-        b_title = str(b_item.get("title") or b_uid).strip() or str(b_uid)
-        raw_z = b_item.get("zIndex")
-        z_idx = float(raw_z) if isinstance(raw_z, (int, float)) else 999999.0
-        board_stats[str(b_uid)] = {
-            "uuid": str(b_uid),
-            "title": b_title,
-            "zIndex": z_idx,
-            "comp_count": 0,
-            "pcb_count": 0,
-            "sch_names": {s for s, bu in sch_name_to_board.items() if bu == b_uid},
-        }
-
-    for sch_item in schematics:
-        b_uid = sch_item.get("board_uuid")
-        if b_uid and b_uid in board_stats:
-            board_stats[b_uid]["comp_count"] += len(sch_item.get("components") or [])
-
-    for pcb_item in pcbs:
-        b_uid = pcb_item.get("board_uuid")
-        if b_uid and b_uid in board_stats:
-            has_pad_nets = any(rec.get("type") == "PAD_NET" for rec in (pcb_item.get("records") or {}).values())
-            if pcb_item.get("components") or has_pad_nets:
-                board_stats[b_uid]["pcb_count"] += 1
-
-    active_boards = [b for b in board_stats.values() if b["comp_count"] > 0]
-    active_boards.sort(key=lambda b: (-b["comp_count"], b["zIndex"], b["title"].lower()))
+    active_boards = _rank_active_boards(boards_profile, sch_name_to_board, schematics)
     available_boards: list[str] = []
     seen_board_titles: set[str] = set()
     for b in active_boards:
@@ -1380,8 +1381,7 @@ def _parse_eprj3_directory(
         selected_board = selected_board_entry["title"]
         schematics = [s for s in schematics if s.get("board_uuid") == sel_uuid]
         sel_pcbs = [p for p in pcbs if p.get("board_uuid") == sel_uuid]
-        if sel_pcbs:
-            pcbs = sel_pcbs
+        pcbs = sel_pcbs
 
     total_components = sum(len(s.get("components") or []) for s in schematics)
     has_index = bool(index_files)

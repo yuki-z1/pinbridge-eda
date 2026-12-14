@@ -26,6 +26,53 @@ def _run_cli(argv: list[str]) -> tuple[int, str, str]:
 
 
 class TestUnifiedCli(unittest.TestCase):
+    def test_text_analysis_modes_and_live_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            board = _build_synthetic_board(Path(tmp), include_faults=False)
+            for mode in ("--compact", "--review"):
+                code, out, err = _run_cli(["analyze", str(board), mode])
+                self.assertEqual(code, 0, err)
+                self.assertIn("PA0", out)
+            fetched = {"errors": ["fetch failed"], "drcViolations": [{"severity": "error"}]}
+            with patch("pinbridge_eda.cli.ensure_schematic_open"), patch(
+                "pinbridge_eda.cli.fetch_netlist_and_drc", return_value=fetched
+            ):
+                code, out, err = _run_cli(["analyze", str(board), "--live", "--session", "fake"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("fetch failed", out)
+            self.assertIn("[ERROR] EDA_DRC_1", out)
+
+    def test_highlight_cleanup_failure_is_one_json_document(self):
+        with (
+            patch("pinbridge_eda.cli.open_project", return_value={"sessionId": "fake"}),
+            patch("pinbridge_eda.cli.ensure_schematic_open", return_value={}),
+            patch("pinbridge_eda.cli.highlight_targets", return_value={"selected": True}),
+            patch("pinbridge_eda.cli.close_session", side_effect=RuntimeError("cleanup failed")),
+        ):
+            code, out, err = _run_cli(["highlight", "--project", "fake", "--close-after", "--nets", "A", "--json"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["cleanup_error"], "cleanup failed")
+
+    def test_generate_model_and_visual_notice(self):
+        from pinbridge_eda.llm_client import PROVIDER_PRESETS
+
+        result = {"ok": True, "analysis": {}, "files": {}, "layout_check": {
+            "pcb_skipped": False, "overview_svg": "overview.svg", "crops": [],
+            "issue_counts": {"overlap": 0, "silkscreen_on_pad": 0},
+            "visual_review": {"notice_zh": "未执行视觉复核"},
+        }}
+        args = ["generate", "fake", "--out", "out", "--provider", "deepseek"]
+        with patch("pinbridge_eda.cli.make_openai_client"), patch(
+            "pinbridge_eda.cli.generate_firmware_bundle", return_value=result
+        ) as generate:
+            for extra, expected in [([], PROVIDER_PRESETS["deepseek"]["default_model"]), (["--model", "custom"], "custom")]:
+                code, out, err = _run_cli(args + extra + ["--json"])
+                self.assertEqual(code, 0, err)
+                self.assertEqual(generate.call_args.kwargs["llm_model_name"], expected)
+            code, out, err = _run_cli(args + ["--pcb-view-dir", "views"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("未执行视觉复核", out)
+
     def test_analyze_and_generate_normal_and_faulty(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -52,6 +99,9 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertEqual(code, 1)
             bad_data = json.loads(out)
             self.assertTrue(bad_data["blocked"])
+            code, out, _ = _run_cli(["generate", str(faulty_proj), "--out", str(gen_bad_dir), "--allow-warnings", "--json"])
+            self.assertEqual(code, 1)
+            self.assertTrue(json.loads(out)["blocked"])
             self.assertGreaterEqual(len(bad_data["blocking_reasons"]), 1)
 
     def test_diff_and_bench_dry_run_and_list_providers(self) -> None:

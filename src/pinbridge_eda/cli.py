@@ -95,6 +95,7 @@ def _format_compact_peer(peer: dict[str, Any]) -> str:
 
 def _compact_analyze_payload(payload: dict[str, Any], keep_review: bool = False) -> dict[str, Any]:
     """深度压缩 analyze --compact / --review 输出体积，同时保留信号连接、极性与通电审查状态。"""
+    payload = payload.copy()
     payload["compact"] = True
     if keep_review:
         payload["review_mode"] = True
@@ -134,6 +135,7 @@ def _compact_analyze_payload(payload: dict[str, Any], keep_review: bool = False)
 
     mcu_obj = payload.get("mcu")
     if isinstance(mcu_obj, dict) and isinstance(mcu_obj.get("pins"), list):
+        mcu_obj = payload["mcu"] = mcu_obj.copy()
         unconnected_pins: list[str] = []
         compact_pins: list[dict[str, Any]] = []
         for p in mcu_obj["pins"]:
@@ -330,6 +332,8 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
             f"实时编辑器: session={live_data['session_id']} | 在线器件={live_data['component_count']} | "
             f"在联网表={'有' if live_data['has_netlist'] else '无'} | 在线 DRC 条目={live_data['drc_violation_count']}"
         )
+        if live_data.get("errors"):
+            print(f"在线获取错误: {live_data['errors']}")
     if live_hint:
         print(f"提示: {live_hint}")
     print(f"电气体检与诊断 ({len(drc_zh)} 项):")
@@ -356,7 +360,7 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         llm_client_fn=llm_client_fn,
         max_llm_retries=args.max_retries,
         pcb_view_dir=args.pcb_view_dir,
-        llm_model_name=args.model if args.pcb_view_dir else None,
+        llm_model_name=args.model or PROVIDER_PRESETS.get(args.provider, {}).get("default_model"),
         mcu_designator=getattr(args, "mcu", None),
         board=getattr(args, "board", None),
     )
@@ -377,6 +381,8 @@ def _cmd_generate(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(compact, ensure_ascii=False, indent=2))
     else:
+        if args.pcb_view_dir:
+            _print_layout(result["layout_check"])
         if result.get("blocked"):
             if result.get("block_category") == "NO_MCU_FOUND":
                 print("提示: 未检测到主控 MCU，已保留网表与 BOM 体检结果并自动跳过固件生成；如为冷门主控可通过 --mcu <位号> 手动指定。")
@@ -516,6 +522,7 @@ def _cmd_highlight(args: argparse.Namespace) -> int:
 
     opened_sid: str | None = None
     sid = args.session
+    cleanup_error = None
     try:
         if not sid:
             if args.project:
@@ -539,17 +546,25 @@ def _cmd_highlight(args: argparse.Namespace) -> int:
             "targets": {"components": comps, "pins": pins, "nets": nets},
             "highlight": hl_res,
         }
-        if args.json:
-            print(json.dumps(payload, ensure_ascii=False, indent=2))
-        else:
-            print(
-                f"画布高亮完成 (session={sid}): crossProbed={hl_res.get('crossProbed')}, "
-                f"selectedCount={hl_res.get('selectedCount')}, zoomed={hl_res.get('zoomed')}"
-            )
-        return 0 if (hl_res.get("crossProbed") or hl_res.get("selected")) else 1
     finally:
         if opened_sid and args.close_after:
-            close_session(opened_sid, destroy=True)
+            try:
+                close_session(opened_sid, destroy=True)
+            except Exception as exc:
+                cleanup_error = str(exc)
+
+    if cleanup_error is not None:
+        payload["cleanup_error"] = cleanup_error
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        print(
+            f"画布高亮完成 (session={sid}): crossProbed={hl_res.get('crossProbed')}, "
+            f"selectedCount={hl_res.get('selectedCount')}, zoomed={hl_res.get('zoomed')}"
+        )
+        if cleanup_error is not None:
+            print(f"会话清理失败: {cleanup_error}", file=sys.stderr)
+    return 0 if (hl_res.get("crossProbed") or hl_res.get("selected")) else 1
 
 
 def _cmd_bench(args: argparse.Namespace) -> int:
@@ -700,7 +715,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("--mcu", help="手动指定主控芯片位号（如 U1）")
     p_gen.add_argument("--board", help="多 BOARD 工程中指定要分析的板卡名称（默认自动选择主板）")
     p_gen.add_argument("--out", required=True, help="输出目录")
-    p_gen.add_argument("--allow-warnings", action="store_true", help="忽略安全门禁阻断强制生成")
+    p_gen.add_argument("--allow-warnings", action="store_true", help="仅人工放行 MCU_UNCONNECTED_SUSPECT 解析疑虑")
     p_gen.add_argument("--provider", help="可选预置模型厂商 ID（启用 LLM 生成 + 网表一致性门禁自修复闭环）")
     p_gen.add_argument("--model", help="覆盖默认模型名")
     p_gen.add_argument("--base-url", help="覆盖 API Base URL")

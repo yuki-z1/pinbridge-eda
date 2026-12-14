@@ -23,10 +23,10 @@
 | 页面 | 核心功能钩子 |
 | :--- | :--- |
 | `p-check`（电路体检） | `#compilerHint`（缺失 C 编译器温和提示）、`#hero`（主结论卡 + `#btnMcu` 换主控）、`#orphanCard`（空壳/缺文件真实引导卡）、`#diagList`（诊断卡）、`#canvasBox`（真实坐标 SVG 定位预览 + `#cvReset`）、`#btnSync`（同步到嘉立创画布）、`#savingCard`（SMT 省钱摘要） |
-| `p-code`（代码与报告） | `#fileList`（4 份核心产物 + 默认折叠 `#advGroupToggle`「高级功能」）、`#advBanner`（大模型免责与 Agent/Harness 引导及 Tooltip）、`#advGuideView`（未配置模型引导卡）、`#btnAdvGen`、`#traceSeg`（时间线/原始日志切换）、`#traceView`（校验轨迹时间线）、`#codeBox`（代码预览区）、`#btnCopy` / `#btnDl` |
+| `p-code`（代码与报告） | `#fileList`（4 份核心产物 + 默认折叠 `#advGroupToggle`「高级功能」）、`#advBanner`（大模型免责与 Agent/Harness 引导及 Tooltip）、`#advGuideView`（未配置模型引导卡）、`#btnAdvGen`、`#traceSeg`（时间线/原始日志切换）、`#traceView`（校验轨迹时间线）、`#codeBox`（代码预览区）、`#btnCopy` / `#btnExportSingle` / `#btnExportZip` |
 | `p-diff`（改版对比） | `#selV1` / `#selV2`、`#btnRunDiff`、`#btnHlAll`、`#cmpKpis`、`#chgList`、`#diffCanvas`、`#diffSeg`、`#diffBox` |
 | `p-layout`（图面体检） | `#laySeg`（`sch`/`pcb` 切换）、`#laySwitch`（启用开关）、`#layBox`（含 `crop_image_url` / `crop_svg` 槽位与 `[data-croplocate]`） |
-| `p-model`（模型设置） | `#cfgList`、`#uncfgList`、`#formCard`、`#formSeg`、`#pProvider` / `#pKey` / `#pGuard`、`#cId` / `#cBase` / `#cProto` / `#cKey` / `#cGuard`、`#btnSave` |
+| `p-model`（模型设置） | `#cfgList`、`#formCard`、`#formSeg`、`#pProvider` / `#pKey` / `#pGuard`、`#cId` / `#cBase` / `#cProto` / `#cKey` / `#cGuard`、`#btnSave` |
 | 工程路径弹窗 | `#pathModal`、`#pathInput`、`#btnPickDir`、`#btnPickFile`、`#pathOk` |
 
 ---
@@ -39,7 +39,10 @@
 - `#pcbVisionBanner[data-role="pcb-vision-banner"]` 与图面体检页共用视觉提示。仅当 `has_pcb === true && !pcb_skipped && visual_review_executed !== true` 时显示（含缺失执行标记），标注 `data-visual-review-executed="false"`。两态均明确未执行 AI 实图视觉复核。`supports_vision === true` 时为 `data-vision-state="info"`，无切换按钮。否则为 `data-vision-state="warn"`，提供 `[data-pcb-go-model="1"]` 打开模型设置。
 - `#pcbPanelContent[data-role="pcb-panel-content"]` 内，`#pcbViewSeg [data-pcb-view]` 切换 `overview` / `crop`，`#btnPcbZoomOut`、`#pcbZoomLabel`、`#btnPcbZoomIn`、`#btnPcbZoomReset` 控制 `#pcbSvgImg` 的 50% 至 300% 缩放，步长 25%。`#pcbIssueList [data-pcb-issue-idx]` 关联告警 index，再次点击返回整板。
 - `POST /api/analyze` 与 PCB `POST /api/layout-check` 返回 `layout_check`，包含 `has_pcb, pcb_skipped, overview_url, board_bbox, stats, issue_counts, issues[], crops[], visual_review`。该对象和内层 `visual_review` 同步返回 `visual_review_executed=false` 和 `visual_review_status`（有板 `not_executed`，无有效板图 `skipped`）。无板时概览地址和坐标框可为空。坐标框为 `{x1,y1,x2,y2}`，统计含 `components, pads, vias, outlines, traces, silk_texts, silk_lines, shapes`，计数含 `total, overlap, silkscreen_on_pad`。
+- 原工程有板但渲染失败时，`layout_check` 返回 `render_failed=true, has_pcb=true, pcb_skipped=false, overview_url=null`，保留 `warnings` 和 `visual_review`。两层视觉状态均为 `false / not_executed`。PCB 图面体检同时在顶层返回 `render_failed`、`error_message` 和空的 `items`。两处面板优先展示“渲染失败”、`error_message` 和告警，并保留视觉横幅。
 - 告警含 `index, code, severity, side, components, targets, reason, bbox, message, crop_url, crop_filename, pad_nums?, silk_samples?`。局部图按 index 关联，含 `index, tag, code, side, filename, url, bbox, view_bbox, summary`。通过 `GET /api/pcb-svg/<token>/<filename>` 读取 `pcb_overview.svg` 或 `crop_*.svg`。`POST /api/layout-check` 的 pcb 结果含 `has_pcb, pcb_skipped, layout_check, items[]`，展开项使用 `crop_image_url`。
+- 切换或重载工程立即清空旧诊断、定位、图面和产物。加载期间或分析结果为空时禁用自动与手动同步。仅当前请求可更新界面。
+- 分批生成时按文件保留模型和批次，导出项用 `sourceModel`、`sourceBatch` 表示来源。ZIP 标签按实际勾选项合并模型名，混合本机内容时注明本机。
 - `GET /api/models` 和 `GET /api/status` 提供 `non_multimodal_notice_zh`、`multimodal_not_executed_notice_zh` 和 `active_vision`。后者与 `visual_review` 同含 `provider_id, model, supports_vision, vision_status, visual_reviewed, visual_review_executed, visual_review_status, honest_degradation, notice_zh, multimodal_notice_zh`。`active` / `active_model` 附带 `supports_vision, vision_status, notice_zh`。`presets[]` 与 `configured[]` 提供 `supports_vision`（true、false 或 "unknown"），后者还提供 `model_vision_map`。
 
 ### 接口清单

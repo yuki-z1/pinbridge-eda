@@ -94,7 +94,7 @@ def translate_drc_violations(
             {
                 "source": "SCH_Drc",
                 "code": f"EDA_DRC_{idx}",
-                "severity": "warning",
+                "severity": str(raw.get("severity") or "warning").lower() if isinstance(raw, dict) else "warning",
                 "summary_zh": summary,
                 "fix_hint_zh": hint,
                 "raw": raw,
@@ -140,7 +140,8 @@ def translate_drc_violations(
 def _classify_blocking_gate(analysis: dict[str, Any]) -> tuple[str | None, list[str], str]:
     """分级门禁检查：严格区分「文件不完整/空壳工程」、「解析/电气错误」与「图纸层缺少主控」。"""
     health = analysis.get("project_health") or {}
-    if health.get("is_orphan_index") or (health and not health.get("has_schematics")):
+    if (health.get("status") == "incomplete" or health.get("is_orphan_index")
+            or (health and not health.get("has_schematics"))):
         summary = health.get("summary_zh") or "检测到当前 .eprj3 缺少同目录配套原理图文件（sch/*/*.esch2）"
         return (
             "INCOMPLETE_PROJECT",
@@ -170,7 +171,7 @@ def _classify_blocking_gate(analysis: dict[str, Any]) -> tuple[str | None, list[
                 sanity_reasons.append(text)
             else:
                 other_reasons.append(text)
-    if sanity_reasons and not other_reasons:
+    if sanity_reasons and not other_reasons and analysis.get("mcu"):
         return (
             "PARSE_SANITY_WARNING",
             sanity_reasons,
@@ -401,8 +402,6 @@ def summarize_bringup_topology(analysis: dict[str, Any]) -> dict[str, Any]:
     uart_pins = [p for p in signal_pins if p.get("role") == "UART"]
 
     gpio_stage_pins = [p for p in (button_pins + led_pins) if str(p.get("pin_num") or "").isdigit()]
-    if not gpio_stage_pins:
-        gpio_stage_pins = [p for p in gpio_pins if str(p.get("pin_num") or "").isdigit()]
     gpio_test_items = len(gpio_stage_pins[:8])
 
     stages: list[str] = []
@@ -557,12 +556,6 @@ def render_bringup_test_c(analysis: dict[str, Any]) -> str:
         for p in (by_role.get("BUTTON", []) + by_role.get("LED", []))
         if str(p["pin_num"]).isdigit() and _is_pin_software_gpio(p)
     ]
-    if not gpio_targets:
-        gpio_targets = [
-            p
-            for p in by_role.get("GPIO", [])
-            if str(p["pin_num"]).isdigit() and _is_pin_software_gpio(p)
-        ]
     gpio_targets = gpio_targets[:8]
 
     if gpio_targets:
@@ -578,8 +571,10 @@ def render_bringup_test_c(analysis: dict[str, Any]) -> str:
                 lines.append(f"    if (pinbridge_gpio_read({ident}_NUM) < 0) {{ failed += 1; }}")
                 lines.append("    checked += 1;")
             else:
+                polarity = str(p.get("polarity_summary") or "")
+                active_level = 0 if "低电平有效" in polarity or "低有效" in polarity else 1
                 lines.append(f"    if (pinbridge_gpio_init({ident}_NUM, 1) != PINBRIDGE_OK) {{ failed += 1; }} /* {net} */")
-                lines.append(f"    if (pinbridge_gpio_write({ident}_NUM, 1) != PINBRIDGE_OK) {{ failed += 1; }}")
+                lines.append(f"    if (pinbridge_gpio_write({ident}_NUM, {active_level}) != PINBRIDGE_OK) {{ failed += 1; }}")
                 lines.append("    checked += 1;")
         lines.append("    pinbridge_log(\"GPIO/KEY bring-up checked [MANUAL_CHECK: verify LED/KEY physically]\");")
         lines.append("    return (checked > 0 && failed == 0) ? PINBRIDGE_STATUS_MANUAL_CHECK : 0;")
@@ -737,7 +732,9 @@ def render_markdown_report(
     diag = analysis.get("diagnostics") or {}
     pcb_cons = analysis.get("pcb_consistency") or {}
     if analysis.get("pcb_skipped"):
-        pcb_note = "未包含 .epcb2 板图，已正常完成原理图体检与代码生成，仅跳过 PCB 图面检查"
+        pcb_note = "未包含 .epcb2 板图，已跳过 PCB 图面检查"
+        if not blocking_reasons:
+            pcb_note = "未包含 .epcb2 板图，已正常完成原理图体检与代码生成，仅跳过 PCB 图面检查"
     elif pcb_cons.get("summary_zh"):
         pcb_note = f"已识别 {analysis.get('pcb_count', 0)} 个 PCB 文档（{pcb_cons['summary_zh']}）"
     else:
@@ -748,7 +745,7 @@ def render_markdown_report(
         "",
         "> **能力边界声明**：本报告中的网表覆盖率与离线 0 报错仅证明产物与当前解析的原理图网表一致，"
         "不替代原生原理图/PCB ERC/DRC、原厂数据手册物理脚号核验、PCB 走线连通性、电源载流及热设计人工签核；"
-        "打样与首次上电前请务必人工复核。",
+        "未联网核验原厂数据手册，待人工确认。打样与首次上电前请务必人工复核。",
         "",
         f"## {section_no}. 工程总览",
         f"- **有效器件总数**：{analysis.get('component_count', 0)}",
@@ -761,9 +758,16 @@ def render_markdown_report(
     if llm_meta and llm_meta.get("used"):
         model_label = str(llm_meta.get("model") or "已配置大模型")
         attempts_used = int(llm_meta.get("attempts_used") or 1)
-        lines.append(
-            f"- **生成来源**：大模型辅助生成（模型：`{model_label}`，核验 `{attempts_used}` 轮，仅供参考）"
-        )
+        targets = list(llm_meta.get("generated_files") or llm_meta.get("targets") or [])
+        if targets and "report" not in targets:
+            lines.append(
+                f"- **生成来源**：混合生成（本机模板渲染报告；大模型辅助生成 `{', '.join(targets)}`，"
+                f"模型：`{model_label}`，核验 `{attempts_used}` 轮，仅供参考）"
+            )
+        else:
+            lines.append(
+                f"- **生成来源**：大模型辅助生成（模型：`{model_label}`，核验 `{attempts_used}` 轮，仅供参考）"
+            )
     else:
         lines.append("- **生成来源**：本机按原理图网表提取（非大模型生成）")
     lines.append("")
@@ -976,9 +980,7 @@ def generate_firmware_bundle(
             view_files["pcb_overview"] = check["overview_svg"]
     block_category, blocking, guidance_zh = _classify_blocking_gate(analysis)
 
-    # 文件不完整或完全无主控时，即便传了 --allow-warnings 也无法安全生成 board_pins.h
-    fatal_missing = block_category == "INCOMPLETE_PROJECT" or (block_category == "NO_MCU_FOUND")
-    if blocking and (fatal_missing or not allow_warnings):
+    if blocking and not (allow_warnings and block_category == "PARSE_SANITY_WARNING"):
         report_file = out_path / "report.md"
         report_text = render_markdown_report(
             analysis,
@@ -1146,7 +1148,7 @@ def generate_firmware_bundle(
             drc_zh,
             verify_res=verify_res,
             syntax_res=syntax_res,
-            llm_meta=None,
+            llm_meta=llm_summary,
         )
 
     if llm_summary is not None:
@@ -1204,7 +1206,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("project_dir", help=".eprj3 工程目录或索引文件")
     parser.add_argument("--out", required=True, help="产物输出目录")
     parser.add_argument("--mcu", help="手动指定主控芯片位号（如 U1）")
-    parser.add_argument("--allow-warnings", action="store_true", help="忽略非致命告警强制生成")
+    parser.add_argument("--allow-warnings", action="store_true", help="仅人工放行 MCU_UNCONNECTED_SUSPECT 解析疑虑")
     args = parser.parse_args(argv)
 
     result = generate_firmware_bundle(

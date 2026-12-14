@@ -2044,12 +2044,37 @@ class TestTopologyEngine(unittest.TestCase):
             self.assertEqual(cc_issues[0]["severity"], "warning")
             self.assertIn("USB1", cc_issues[0]["targets"])
 
+            sheet = parse_eprj3_project(root)["schematics"][0]
+            for titles in (("P1", "P1"), ("", ""), ("Core User", "Other")):
+                sheets = [dict(sheet, title=title) for title in titles]
+                topology = build_project_topology({"schematics": sheets})
+                for idx, title in enumerate(titles):
+                    prefix = f"s{idx}:" + (title + ":" if title else "")
+                    net = topology["nets"][prefix + "N$1"]
+                    self.assertTrue(net["auto"])
+                    self.assertEqual({p["comp_id"].split(":")[0] for p in net["pins"]}, {f"s{idx}"})
+
             gen = generate_firmware_bundle(root, Path(tmp) / "out_typec")
             self.assertTrue(gen["ok"], gen)
             self.assertFalse(gen["blocked"])
             report_md = Path(gen["files"]["report"]).read_text(encoding="utf-8")
             self.assertIn("TYPEC_CC_MISSING_PULLDOWN", report_md)
             self.assertIn("5.1kΩ", report_md)
+
+            page = root / "sch" / "Main" / "P1.esch2"
+            for idx, nc in ((1, False), (2, False), (2, True)):
+                if nc:
+                    changed = lines + [
+                        '{"type":"NO_CONNECT","ticket":190,"id":"nc"}||{"x":200,"y":20}|'
+                    ]
+                else:
+                    changed = [line for line in lines if f'"id":"lcc{idx}"' not in line]
+                page.write_text("\n".join(changed), encoding="utf-8")
+                issues = analyze_project(root, include_layout_preview=False)["diagnostics"]["issues"]
+                issue, = [i for i in issues if i["code"] == "TYPEC_CC_MISSING_PULLDOWN" and "USB2" in i["targets"]]
+                self.assertEqual(issue["targets"], ["USB2"])
+                self.assertIn(f"CC{idx}", issue["message"])
+                self.assertNotIn(f"CC{3-idx}", issue["message"])
 
     def test_ic_power_pin_unconnected_blocks_mcu_warns_peripheral_and_detects_board_hollow(self) -> None:
         """验证主控核心供电悬空阻断生成、外设模块电源悬空报 warning、高悬空板触发风险、接好电源或排针零误报。"""
@@ -2125,7 +2150,9 @@ class TestTopologyEngine(unittest.TestCase):
             self.assertTrue(gen_blocked["blocked"])
             self.assertEqual(gen_blocked["block_category"], "ELECTRICAL_OR_PARSE_ERROR")
             gen_allow = generate_firmware_bundle(proj_mcu_bad, base / "out_allow", allow_warnings=True)
-            self.assertTrue(gen_allow["ok"], gen_allow)
+            self.assertFalse(gen_allow["ok"], gen_allow)
+            self.assertTrue(gen_allow["blocked"])
+            self.assertEqual(gen_allow["block_category"], "ELECTRICAL_OR_PARSE_ERROR")
 
             # 场景 B：主控 U1 供电与地全接好；外设 U2 漏接 VDD（GND 已标 NC）-> 仅 U2 报 warning；健康 U3 与排针 J1 零误报
             proj_periph = _build_proj(
@@ -2279,6 +2306,17 @@ class TestTopologyEngine(unittest.TestCase):
             self.assertEqual(short_issues[0]["severity"], "warning")
             self.assertEqual(short_issues[0]["targets"], ["U1", "SIG_SHORT"])
 
+            for signal in ("5V_EN", "VBUS_SENSE", "3V3_PG", "VBAT_ADC", "VCC_ENABLE", "VDD_CTRL"):
+                with self.subTest(signal=signal):
+                    page = root / "sch" / "Main" / "P1.esch2"
+                    page.write_text("\n".join(lines).replace("SIG_SHORT", signal), encoding="utf-8")
+                    result = analyze_project(root, include_layout_preview=False)
+                    pins = [pin for pin in result["mcu"]["pins"] if pin["net"] == signal]
+                    self.assertEqual(len(pins), 2)
+                    self.assertTrue(all(pin["software_gpio"] for pin in pins))
+                    self.assertIn(["U1", signal], [i["targets"] for i in result["diagnostics"]["issues"]
+                                                   if i["code"] == "MCU_IO_SHORT_SUSPECT"])
+
     def test_power_rail_no_decoupling_warns_heavy_rail_and_passes_with_cap_to_gnd(self) -> None:
         """验证多负载显式供电轨缺去耦电容报 warning（排除 CN* 接插件干扰），跨接电容或轻载轨零误报。"""
         with tempfile.TemporaryDirectory() as tmp:
@@ -2366,6 +2404,37 @@ class TestTopologyEngine(unittest.TestCase):
             self.assertEqual(len(dec_issues), 1, dec_issues)
             self.assertEqual(dec_issues[0]["severity"], "warning")
             self.assertEqual(dec_issues[0]["targets"][0], "VCC_3V3")
+
+            page = root / "sch" / "Main" / "P1.esch2"
+            for value in ("yes", "no"):
+                attr = '{"type":"ATTR","ticket":240,"id":"dnp"}||' + json.dumps(
+                    dict(parentId="c1", key="DNP", value=value)) + "|"
+                page.write_text("\n".join(lines + [attr]), encoding="utf-8")
+                issues = analyze_project(root, include_layout_preview=False)["diagnostics"]["issues"]
+                rails = [i["targets"][0] for i in issues if i["code"] == "POWER_RAIL_NO_DECOUPLING"]
+                self.assertEqual("VCC_5V" in rails, value == "yes")
+
+    def test_i2c_pullup_requires_explicit_net(self):
+        from pinbridge_eda.topology_engine import run_schematic_diagnostics
+
+        nets = {
+            name: dict(name=name, auto=auto, pins=[])
+            for name, auto in (("s0:SDA:N$1", True), ("s1:N$1", True), ("SDA", False))
+        }
+        pins = [dict(net=name, role="I2C", pin_num=str(idx), pin_name="SDA",
+                     peers=["U2"], drive_hints=["missing_external_pullup"])
+                for idx, name in enumerate(nets)]
+        result = run_schematic_diagnostics({}, {"nets": nets}, {"designator": "U1", "pins": pins})
+        warnings = [i["targets"] for i in result["issues"] if i["code"] == "I2C_MISSING_PULLUP"]
+        self.assertEqual(warnings, [["SDA", "U1"]])
+
+    def test_core_supply_suffixes(self):
+        from pinbridge_eda.topology_engine import _is_strict_power_or_gnd_pin
+
+        for name in ("VDD_1", "VDD_2", "VCC_1", "VDD_IO", "VDDA_1", "VDD_3V3"):
+            self.assertEqual(_is_strict_power_or_gnd_pin(name), (True, True), name)
+        for name in ("VDD_EN", "VDD_IO/PA0", "VCC_1/CTRL", "VDD_SENSE", "VBAT_ADC"):
+            self.assertEqual(_is_strict_power_or_gnd_pin(name), (False, False), name)
 
 
 if __name__ == "__main__":

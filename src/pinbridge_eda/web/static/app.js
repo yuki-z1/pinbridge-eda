@@ -130,6 +130,7 @@
     locatePart: null,
     locateId: null,
     lastCheck: "--:--:--",
+    loadSeq: 0, checkSeq: 0, statusSeq: 0,
     projectLoading: false,
     checkDone: false,
     running: false,
@@ -332,7 +333,7 @@
     var runBtn = $("btnRun");
     runBtn.classList.toggle("is-off", incomplete || !S.projectPath);
     if (!S.running) {
-      runBtn.disabled = incomplete || !S.projectPath;
+      runBtn.disabled = S.projectLoading || incomplete || !S.projectPath;
       runBtn.innerHTML = S.ranOnce && !incomplete ? "✓ 一键体检" : "一键体检";
     }
   }
@@ -740,6 +741,8 @@
         '<div class="hero-kpis"><div class="kpi"><b>—</b><span>器件</span></div><div class="kpi"><b>—</b><span>网络</span></div><div class="kpi"><b>—</b><span>层板</span></div></div>';
       $("diagList").innerHTML = '<div class="empty"><b>还没有可诊断的内容</b>选择一个工程后将自动读取原理图网表并执行体检。</div>';
       $("canvasBox").innerHTML = '<div class="empty" style="border:0;background:transparent"><b>暂无坐标数据</b></div>';
+      $("canvasTip").textContent = "";
+      updateSyncButton();
       $("savingCard").innerHTML = "";
       return;
     }
@@ -925,6 +928,9 @@
   }
 
   function getEdaSyncAvailability() {
+    if (S.projectLoading || !S.analyzeData) {
+      return { canAutoSync: false, canManualSync: false, mode: "pending", tip: "工程分析尚未就绪" };
+    }
     var eda = (S.status && S.status.eda) || {};
     var cap = (S.analyzeData && S.analyzeData.client_sync_capability) || null;
     if (!eda.cli_found) {
@@ -1217,11 +1223,36 @@
     return "PinBridgeBoard";
   }
 
-  function getBundleModelName(bundle) {
-    var used = bundle && ((bundle.active_model && bundle.active_model.model) || (bundle.llm && bundle.llm.model));
-    if (used) return String(used);
-    var act = S.modelsState && S.modelsState.active;
-    return (act && act.model) ? String(act.model) : "";
+  function mergeLlmGenerateResult(genRes, requestedTargets, fallbackModel) {
+    var prev = S.llmGenerateData || {};
+    var artifacts = Object.assign({}, prev.artifacts);
+    var sources = Object.assign({}, prev.fileSources);
+    var next = genRes.artifacts || {};
+    var source = {
+      model: getBundleModelName(genRes) || fallbackModel || "模型生成",
+      batch: (prev.batch || 0) + 1
+    };
+    LLM_CORE_TARGETS.forEach(function (t) {
+      if (requestedTargets.indexOf(t.id) === -1 || !next[t.key]) return;
+      artifacts[t.key] = next[t.key];
+      sources[t.id] = source;
+      S.llmGeneratedKeys[t.id] = true;
+    });
+    if (next.verify_trace_raw || next.verify_trace) {
+      artifacts.verify_trace = next.verify_trace || [];
+      artifacts.verify_trace_raw = next.verify_trace_raw || "";
+      sources.trace = source;
+    }
+    S.llmGenerateData = Object.assign({}, genRes, {
+      artifacts: artifacts, fileSources: sources, batch: source.batch
+    });
+  }
+
+  function getBundleModelName(bundle, fileId) {
+    var source = bundle && bundle.fileSources && bundle.fileSources[fileId];
+    if (source) return source.model;
+    return String(bundle && ((bundle.active_model && bundle.active_model.model) ||
+      (bundle.llm && bundle.llm.model)) || "");
   }
 
   function shortModelLabel(name) {
@@ -1232,7 +1263,7 @@
   function getActiveViewLabel(fileId) {
     var targetFile = fileId || S.file;
     if (isFileInLlmMode(targetFile)) {
-      return getBundleModelName(S.llmGenerateData) || "模型生成";
+      return getBundleModelName(S.llmGenerateData, targetFile) || "模型生成";
     }
     return "本机提取";
   }
@@ -1258,7 +1289,7 @@
       var art = (bundle && bundle.artifacts) || {};
       var content = art[f.key];
       if (content) {
-        var mod = usingLlm ? getBundleModelName(bundle) : "";
+        var mod = usingLlm ? getBundleModelName(bundle, f.id) : "";
         list.push({
           id: f.id,
           title: f.title,
@@ -1267,6 +1298,7 @@
           content: content,
           isLlm: usingLlm,
           sourceModel: mod,
+          sourceBatch: usingLlm && bundle.fileSources ? (bundle.fileSources[f.id] || {}).batch : null,
           badgeText: usingLlm ? ("模型" + (mod ? (" · " + shortModelLabel(mod)) : "")) : "本机数据"
         });
       }
@@ -1342,16 +1374,11 @@
     if (!selectedItems || !selectedItems.length) return "本机提取";
     var llmItems = selectedItems.filter(function (it) { return !!it.isLlm; });
     if (!llmItems.length) return "本机提取";
-    if (llmItems.length === selectedItems.length) {
-      var seen = {};
-      var mods = [];
-      llmItems.forEach(function (it) {
-        var m = String(it.sourceModel || "").trim();
-        if (m && !seen[m]) { seen[m] = true; mods.push(m); }
-      });
-      return mods.length === 1 ? mods[0] : "模型生成";
-    }
-    return "混合导出_含模型";
+    var mods = Array.from(new Set(llmItems.map(function (it) {
+      return String(it.sourceModel || "模型生成").trim();
+    })));
+    var label = mods.length > 1 ? "多模型_" + mods.join("+") : mods[0];
+    return llmItems.length === selectedItems.length ? label : "混合导出_本机+" + label;
   }
 
   function renderPackMenu(allItems) {
@@ -1746,7 +1773,7 @@
     var cur = FILES.find(function (f) { return f.id === S.file; }) || FILES[0];
     var gen = getActiveCodeBundle(S.file);
     var curBadge = showingLlm
-      ? ('<span class="src-badge llm">模型生成 · ' + esc(getBundleModelName(gen) || "LLM") + "</span>")
+      ? ('<span class="src-badge llm">模型生成 · ' + esc(getBundleModelName(gen, S.file) || "LLM") + "</span>")
       : '<span class="src-badge local">本机数据</span>';
     $("fName").innerHTML = '<span class="n-title">' + esc(cur.title) + '</span><span class="n-file">' + esc(cur.name) + "</span>" + curBadge;
     $("fName").dataset.filename = cur.name;
@@ -2010,7 +2037,8 @@
       (info.supports_vision === false ? "当前模型不支持看图" : "未配置 / 视觉能力未知");
     return {
       visible: true, tone: vision ? "info" : "warn", title: label + " · " + info.model,
-      body: vision ?
+      body: layoutCheck.render_failed ? "PCB 图面生成失败，尚未执行 AI 实图视觉复核，请人工复核原工程。" :
+      vision ?
         "当前模型支持看图，但离线体检默认仅完成 .epcb2 坐标初筛，尚未执行 AI 实图视觉复核，请人工查看下方整板与局部异常视口。" :
         "当前模型不支持看图（或视觉能力未知），本次仅完成离线 .epcb2 坐标初筛，未执行 AI 实图视觉复核，请人工核对下方局部视图或切换支持看图的模型。",
       showSwitch: !vision
@@ -2075,6 +2103,11 @@
       pcbBounds(issue.bbox) + (issue.crop_url ? "" : " · 暂无局部图") + '</small></button>';
   }
 
+  function pcbFailureHtml(layout) {
+    var messages = [layout.error_message].concat(layout.warnings || []);
+    return '<div class="empty">' + Array.from(new Set(messages.filter(Boolean))).map(esc).join("<br>") + "</div>";
+  }
+
   function renderPcbLayoutPanel() {
     var toggle = $("btnPcbPanelToggle"), content = $("pcbPanelContent");
     var banner = $("pcbVisionBanner"), badge = $("pcbPanelBadge");
@@ -2085,6 +2118,12 @@
     var skipped = layout ? layout.has_pcb === false || layout.pcb_skipped :
       S.analyzeData && S.analyzeData.analysis && S.analyzeData.analysis.pcb_skipped;
     renderVisionNoticeBanner(layout, banner);
+    if (layout && layout.render_failed === true) {
+      badge.className = "chip warn";
+      badge.textContent = "渲染失败";
+      content.innerHTML = pcbFailureHtml(layout);
+      return;
+    }
     if (!layout || skipped || !layout.has_pcb) {
       badge.className = "chip";
       badge.textContent = skipped ? "无 PCB · 已跳过" : "待体检";
@@ -2200,6 +2239,10 @@
       return;
     }
     var layout = S.layData.layout_check || {};
+    if (S.layKind === "pcb" && layout.render_failed === true) {
+      box.innerHTML = renderVisionNoticeBanner(layout) + '<span class="chip warn">渲染失败</span>' + pcbFailureHtml(layout);
+      return;
+    }
     if (S.layKind === "pcb" && (S.layData.pcb_skipped || S.layData.has_pcb === false || layout.pcb_skipped || layout.has_pcb === false)) {
       box.innerHTML = '<div class="empty"><b>当前工程未含 PCB 板图（已跳过 PCB 检查）</b>' +
         esc(S.layData.message || "仅包含原理图时，主流程完全正常，无需阻断。") + "</div>";
@@ -2509,8 +2552,30 @@
   /* =========================================================
    * 11. 数据加载与动作调度
    * ========================================================= */
+  function clearProjectResults() {
+    S.analyzeData = null;
+    S.generateData = null;
+    S.locatePart = null;
+    S.locateId = null;
+    S.layData = null;
+    S.layOpen = {};
+    S.checkDone = false;
+    S.ranOnce = false;
+    S.lastCheck = "--:--:--";
+    S.renderedFile = null;
+    resetPcbView();
+    renderTop();
+    renderCheckPage();
+    renderCodePage();
+    if (S.page === "layout") renderLayoutPage();
+  }
+
   function loadProject(path, mcu) {
     if (!path) return Promise.resolve();
+    var reqId = ++S.loadSeq;
+    function current() { return reqId === S.loadSeq && path === S.projectPath; }
+    S.running = false;
+    $("runBar").classList.remove("on");
     S.projectPath = path;
     S.projectLoading = true;
     S.checkDone = false;
@@ -2533,9 +2598,7 @@
     S.syncing = false;
     S.llmRunning = false;
     S.advTasks = {};
-    S.analyzeData = null;
-    renderPcbLayoutPanel();
-    S.generateData = null;
+    $("btnSync").disabled = false;
     S.llmGenerateData = null;
     S.llmGeneratedKeys = {};
     S.fileViewMode = { pins: "local", bringup: "local", report: "local", trace: "local" };
@@ -2546,9 +2609,9 @@
     S.singleMenuOpen = false;
     S.packMenuOpen = false;
     S.packSelectedMap = {};
-    S.renderedFile = null;
-    renderCodePage();
+    clearProjectResults();
     return Api.analyze(path, mcu, false, null).then(function (anaRes) {
+      if (!current()) return false;
       S.analyzeData = anaRes;
       resetPcbView();
       S.recentProjects = anaRes.recent_projects || S.recentProjects;
@@ -2572,6 +2635,7 @@
         return null;
       }
       return Api.generate(path, mcu, false, false).then(function (genRes) {
+        if (!current()) return false;
         S.generateData = genRes;
         S.ranOnce = true;
         S.projectLoading = false;
@@ -2581,16 +2645,21 @@
         if (S.page === "layout" && S.layOn) refreshLayoutCheck();
       });
     }).catch(function (err) {
+      if (!current()) return false;
       S.projectLoading = false;
-      S.checkDone = false;
-      renderTop(); renderCodePage();
+      clearProjectResults();
       toast(err.message || "读取工程失败", "bad");
     });
   }
 
   var RUN_STEPS = ["读取工程", "识别主控", "核对引脚", "编译检查"];
   function runCheckAnimated() {
-    if (S.running || !S.projectPath || isIncompleteProject()) return;
+    if (S.running || S.projectLoading || !S.projectPath || isIncompleteProject()) return;
+    var path = S.projectPath, seq = S.loadSeq, reqId = ++S.checkSeq;
+    function current() {
+      return S.running && reqId === S.checkSeq && seq === S.loadSeq && path === S.projectPath;
+    }
+    var finished = false;
     S.running = true;
     S.checkDone = false;
     S.renderedFile = null;
@@ -2603,6 +2672,7 @@
 
     var stepIdx = 0;
     function tick() {
+      if (!current() || finished) return;
       if (stepIdx < RUN_STEPS.length) {
         btn.innerHTML = '<span class="run-dot"></span>' + RUN_STEPS[stepIdx];
         if (segs[stepIdx]) segs[stepIdx].classList.add("done");
@@ -2612,10 +2682,11 @@
     }
     tick();
 
-    Promise.all([
-      Api.analyze(S.projectPath, S.mcuOverride, false, null),
-      Api.generate(S.projectPath, S.mcuOverride, false, false)
+    return Promise.all([
+      Api.analyze(path, S.mcuOverride, false, null),
+      Api.generate(path, S.mcuOverride, false, false)
     ]).then(function (pair) {
+      if (!current()) return;
       S.analyzeData = pair[0];
       resetPcbView();
       S.generateData = pair[1];
@@ -2623,9 +2694,12 @@
       S.lastCheck = nowStr();
       S.ranOnce = true;
       setTimeout(function () {
+        if (!current()) return;
+        finished = true;
         btn.innerHTML = "✓ 体检完成";
         Array.prototype.forEach.call(segs, function (s) { s.classList.add("done"); });
         setTimeout(function () {
+          if (!current()) return;
           S.running = false;
           S.checkDone = !isIncompleteProject();
           S.renderedFile = null;
@@ -2636,6 +2710,7 @@
         }, 450);
       }, 650);
     }).catch(function (err) {
+      if (!current()) return;
       S.running = false;
       S.checkDone = false;
       bar.classList.remove("on");
@@ -2646,15 +2721,17 @@
   }
 
   function refreshLayoutCheck() {
-    if (!S.projectPath || !S.layOn) return;
+    if (!S.projectPath || !S.layOn || S.projectLoading || !S.analyzeData) return;
+    var seq = S.loadSeq;
     var path = S.projectPath, kind = S.layKind;
     S.layData = null;
     renderLayoutPage();
     Api.layoutCheck(path, kind).then(function (res) {
-      if (path !== S.projectPath || kind !== S.layKind) return;
+      if (seq !== S.loadSeq || path !== S.projectPath || kind !== S.layKind) return;
       S.layData = res;
       renderLayoutPage();
     }).catch(function (err) {
+      if (seq !== S.loadSeq || path !== S.projectPath || kind !== S.layKind) return;
       toast(err.message || "图面扫描失败", "bad");
     });
   }
@@ -2687,21 +2764,43 @@
     window.scrollTo({ top: 0, behavior: "auto" });
   }
 
+  function applyModels(models) {
+    // A pending status poll may still contain the previous selection.
+    S.statusSeq++;
+    S.modelsState = models;
+  }
+
+  function applyStatus(st) {
+    S.status = st;
+    if (S.modelsState && st.active_vision) {
+      S.modelsState.active_vision = st.active_vision;
+      S.modelsState.active = st.active_model || (st.active_vision.model ? st.active_vision : null);
+      if (S.page === "model") renderModelsPage();
+      else {
+        renderPcbLayoutPanel();
+        if (S.page === "layout") renderLayoutPage();
+      }
+      renderCodePage();
+    }
+    renderTop();
+  }
+
   function refreshEdaStatus(showToast) {
     var now = Date.now();
     if (!showToast && (now - (S.lastStatusPoll || 0) < 5000)) return;
     S.lastStatusPoll = now;
+    var poll = ++S.statusSeq;
     Api.getStatus().then(function (st) {
+      if (poll !== S.statusSeq) return;
       if (st && st.ok) {
-        S.status = st;
-        renderTop();
+        applyStatus(st);
         if (showToast) {
           var eda = st.eda || {};
           toast(eda.message || "已刷新嘉立创连接状态", eda.connected ? undefined : "warn");
         }
       }
     }).catch(function () {
-      if (showToast) toast("刷新连接状态失败", "bad");
+      if (poll === S.statusSeq && showToast) toast("刷新连接状态失败", "bad");
     });
   }
 
@@ -2722,7 +2821,7 @@
       return;
     }
     S.mcuOverride = null;
-    loadProject(clean, null).then(function () { goPage("check"); });
+    loadProject(clean, null).then(function (loaded) { if (loaded !== false) goPage("check"); });
   }
 
   function openPathModal(target) {
@@ -2750,7 +2849,9 @@
       btn.disabled = true;
       btn.innerHTML = '<svg class="spin" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" stroke-dasharray="26 12"/></svg><span>打开工程定位中…</span>';
     }
+    var seq = S.loadSeq;
     return Api.highlight(targets, null, projectPath).then(function (res) {
+      if (seq !== S.loadSeq) return null;
       if (res && res.offline) {
         S.syncing = false;
         if (btn) {
@@ -2774,10 +2875,11 @@
       if (res && res.message) {
         toast(res.message, res.ok ? undefined : "warn");
       }
+      var poll = ++S.statusSeq;
       Api.getStatus().then(function (st) {
+        if (poll !== S.statusSeq || seq !== S.loadSeq) return;
         if (st && st.ok) {
-          S.status = st;
-          renderTop();
+          applyStatus(st);
           updateSyncButton();
         }
       }).catch(function () {});
@@ -2792,6 +2894,7 @@
       }
       return res;
     }).catch(function (err) {
+      if (seq !== S.loadSeq) return null;
       S.syncing = false;
       if (btn) {
         btn.disabled = false;
@@ -3062,7 +3165,9 @@
       ensureAdvTimer();
       renderCodePage();
       toast("正在独立调用 " + (act.model || act.name) + " 生成「" + featTitle + "」…");
+      var requestTask = S.advTasks[reqKey];
       Api.advancedFeature(reqProjectPath, featureId, reqMcu, abortCtrl ? abortCtrl.signal : undefined).then(function (res) {
+        if (S.advTasks[reqKey] !== requestTask) return;
         var isSameProject = reqProjectPath === S.projectPath && (reqMcu || "") === (S.mcuOverride || "");
         var elapsed = ((performance.now() - startAt) / 1000).toFixed(1);
         var taskObj = S.advTasks[reqKey];
@@ -3091,6 +3196,7 @@
         S.llmStatusText = featTitle + " 已生成，耗时 " + elapsed + "s（结果仅供参考，请人工复核）";
         toast(featTitle + " 生成完成，耗时 " + elapsed + "s");
       }).catch(function (err) {
+        if (S.advTasks[reqKey] !== requestTask) return;
         var isSameProject = reqProjectPath === S.projectPath && (reqMcu || "") === (S.mcuOverride || "");
         var elapsed = ((performance.now() - startAt) / 1000).toFixed(1);
         var taskObj = S.advTasks[reqKey];
@@ -3112,6 +3218,7 @@
         S.llmStatusText = featTitle + " 生成失败（耗时 " + elapsed + "s）：" + errMsg;
         toast(featTitle + " 失败：" + errMsg, "bad");
       }).finally(function () {
+        if (S.advTasks[reqKey] !== requestTask) return;
         if (!hasAnyRunningAdvTask()) stopAdvTimer();
         renderCodePage();
       });
@@ -3212,32 +3319,6 @@
       var b = e.target.closest("[data-jump]");
       if (b) goPage(b.getAttribute("data-jump"));
     });
-    function mergeLlmGenerateResult(genRes, requestedTargets) {
-      if (!S.llmGenerateData) {
-        S.llmGenerateData = genRes;
-      } else {
-        var prevArt = (S.llmGenerateData.artifacts || {});
-        var nextArt = (genRes.artifacts || {});
-        var mergedArt = {
-          board_pins_h: prevArt.board_pins_h || nextArt.board_pins_h || "",
-          bringup_test_c: prevArt.bringup_test_c || nextArt.bringup_test_c || "",
-          report_md: prevArt.report_md || nextArt.report_md || "",
-          verify_trace: nextArt.verify_trace || prevArt.verify_trace || [],
-          verify_trace_raw: nextArt.verify_trace_raw || prevArt.verify_trace_raw || ""
-        };
-        LLM_CORE_TARGETS.forEach(function (t) {
-          var isGenNow = requestedTargets.indexOf(t.id) !== -1;
-          if (isGenNow && nextArt[t.key]) {
-            mergedArt[t.key] = nextArt[t.key];
-          }
-        });
-        S.llmGenerateData = Object.assign({}, S.llmGenerateData, genRes, { artifacts: mergedArt });
-      }
-      requestedTargets.forEach(function (tid) {
-        S.llmGeneratedKeys[tid] = true;
-      });
-    }
-
     function runBaseLlmGenerate() {
       if (S.llmRunning) return;
       if (!isCheckReadyForLlm()) {
@@ -3267,9 +3348,13 @@
       startLlmTimer();
       renderCodePage();
       toast("正在调用 " + modelLabel + " 生成所选 " + targets.length + " 项文件并与网表核对…");
-      Api.generate(S.projectPath, S.mcuOverride, false, true, targets, abortCtrl ? abortCtrl.signal : undefined).then(function (genRes) {
+      var seq = S.loadSeq, path = S.projectPath;
+      function current() {
+        return seq === S.loadSeq && path === S.projectPath && S.llmAbortCtrl === abortCtrl;
+      }
+      Api.generate(path, S.mcuOverride, false, true, targets, abortCtrl ? abortCtrl.signal : undefined).then(function (genRes) {
+        if (!current()) return;
         stopLlmTimer();
-        S.llmAbortCtrl = null;
         var elapsed = ((performance.now() - S.llmStartAt) / 1000).toFixed(1);
         S.llmLastDuration = elapsed;
         S.ranOnce = true;
@@ -3285,7 +3370,7 @@
           var actualGen = (genRes.llm && Array.isArray(genRes.llm.generated_files) && genRes.llm.generated_files.length)
             ? genRes.llm.generated_files
             : targets;
-          mergeLlmGenerateResult(genRes, actualGen);
+          mergeLlmGenerateResult(genRes, actualGen, modelLabel);
           actualGen.forEach(function (tid) {
             S.fileViewMode[tid] = "llm";
           });
@@ -3306,8 +3391,8 @@
         S.renderedFile = null;
         renderTop();
       }).catch(function (err) {
+        if (!current()) return;
         stopLlmTimer();
-        S.llmAbortCtrl = null;
         var elapsed = ((performance.now() - S.llmStartAt) / 1000).toFixed(1);
         if (err && err.name === "AbortError") {
           S.llmStatusKind = "warn";
@@ -3319,6 +3404,7 @@
         S.llmStatusText = "调用模型失败（耗时 " + elapsed + "s）：" + (err.message || "请求异常");
         toast(err.message || "调用模型生成失败", "bad");
       }).finally(function () {
+        if (!current()) return;
         stopLlmTimer();
         S.llmAbortCtrl = null;
         S.llmRunning = false;
@@ -3586,7 +3672,7 @@
       var id = pick.getAttribute("data-model-pick");
       var chosenModel = pick.value;
       Api.mutateModels({ action: "set_active", id: id, model: chosenModel }).then(function (st) {
-        S.modelsState = st; renderModelsPage(); renderTop(); renderCodePage();
+        applyModels(st); renderModelsPage(); renderTop(); renderCodePage();
         toast("已切换当前生效模型为 " + chosenModel);
       }).catch(function (err) {
         toast(err.message || "切换模型失败", "bad");
@@ -3611,7 +3697,7 @@
       var us = e.target.closest("[data-use]");
       if (us) {
         Api.mutateModels({ action: "set_active", id: us.getAttribute("data-use") }).then(function (st) {
-          S.modelsState = st; renderModelsPage(); renderTop(); renderCodePage();
+          applyModels(st); renderModelsPage(); renderTop(); renderCodePage();
           toast("已切换当前生效模型");
         });
         return;
@@ -3619,7 +3705,7 @@
       var dl = e.target.closest("[data-del]");
       if (dl) {
         Api.mutateModels({ action: "delete", id: dl.getAttribute("data-del") }).then(function (st) {
-          S.modelsState = st; renderModelsPage(); renderTop(); renderCodePage();
+          applyModels(st); renderModelsPage(); renderTop(); renderCodePage();
           toast("已从本机删除模型配置");
         });
         return;
@@ -3677,7 +3763,7 @@
       var curActId = S.modelsState && S.modelsState.active && S.modelsState.active.id;
       if (mid && mid !== curActId) {
         Api.mutateModels({ action: "set_active", id: mid }).then(function (st) {
-          S.modelsState = st; renderModelsPage(); renderTop(); renderCodePage();
+          applyModels(st); renderModelsPage(); renderTop(); renderCodePage();
           toast("已切换当前生效模型");
         }).catch(function (err) {
           toast(err.message || "切换模型失败", "bad");
@@ -3943,7 +4029,7 @@
           checkFormMismatch();
           return;
         }
-        S.modelsState = res;
+        applyModels(res);
         resetModelForm();
         renderModelsPage();
         renderTop();
@@ -4004,7 +4090,8 @@
         initPath = (S.recentProjects[0] && S.recentProjects[0].path) || (S.examples[0] && S.examples[0].path) || "";
       }
       return loadProject(initPath, null);
-    }).then(function () {
+    }).then(function (loaded) {
+      if (loaded === false) return;
       var hash = (window.location.hash || "").replace(/^#/, "");
       if (hash === "trace") {
         S.file = "trace";

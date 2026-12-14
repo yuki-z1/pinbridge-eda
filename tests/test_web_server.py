@@ -28,6 +28,17 @@ class WebServerTest(unittest.TestCase):
         self._old_home = os.environ.get("PINBRIDGE_HOME")
         os.environ["PINBRIDGE_HOME"] = str(Path(self._tmp.name) / "pinbridge_home")
 
+        # 默认屏蔽宿主机真实 lceda-pro 客户端探测，避免离线单测误拉外部 GUI 进程；
+        # 需测试客户端联调分支的用例在方法内通过 with patch(...) 显式覆盖。
+        for target in (
+            "pinbridge_eda.web.service.find_lceda_cli",
+            "pinbridge_eda.cli_probe.find_lceda_cli",
+            "pinbridge_eda.eda_bridge.find_lceda_cli",
+        ):
+            p = patch(target, return_value=None)
+            p.start()
+            self.addCleanup(p.stop)
+
         self.server = create_server("127.0.0.1", 0)
         self.port = self.server.server_address[1]
         self.base_url = f"http://127.0.0.1:{self.port}"
@@ -95,6 +106,171 @@ class WebServerTest(unittest.TestCase):
             rows.append(row("LINE", "l", layerId=3, startX=0, endX=50, startY=20, endY=20, width=2))
         (root / "pcb/b.epcb2").write_text("\n".join(rows))
         return {"project_path": str(root), "kind": "pcb"}
+
+    def test_pcb_render_failure_contract(self):
+        from pinbridge_eda.web import service
+
+        payload = self._pcb_project()
+        for endpoint in ("/api/analyze", "/api/layout-check"):
+            for failure in (dict(side_effect=RuntimeError("private")),
+                            dict(return_value=service._empty_layout({"model": "X"}, ["detail"]))):
+                with patch.object(service, "_run_pcb_layout_for_web", **failure):
+                    status, body = self._post_json(endpoint, payload)
+                self.assertEqual(status, 200)
+                layout = body["layout_check"]
+                self.assertTrue(layout["render_failed"])
+                self.assertTrue(layout["has_pcb"])
+                self.assertFalse(layout["pcb_skipped"])
+                self.assertIsNone(layout["overview_url"])
+                self.assertEqual(layout["error_message"], "PCB 图面生成失败，已降级跳过渲染（原工程含 PCB，请人工复核）。")
+                self.assertTrue(layout["warnings"])
+                if "return_value" in failure:
+                    self.assertIn("detail", layout["warnings"])
+                    self.assertEqual(layout["visual_review"]["model"], "X")
+                for obj in (layout, layout["visual_review"]):
+                    self.assertFalse(obj["visual_review_executed"])
+                    self.assertEqual(obj["visual_review_status"], "not_executed")
+                if endpoint.endswith("layout-check"):
+                    self.assertEqual(body["items"], [])
+
+    def test_concurrent_config_updates_and_atomic_failure(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from pinbridge_eda.web import service, storage
+
+        start = threading.Barrier(8)
+
+        def save(i):
+            start.wait(timeout=5)
+            service.mutate_models(dict(action="save", kind="custom", custom_id=f"model-{i}",
+                                       api_key=os.urandom(8).hex(), base_url="https://example.invalid",
+                                       models=[str(i)]))
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(save, range(8)))
+            list(pool.map(storage.record_recent_project, [{"path": "first"}, {"path": "second"}]))
+        self.assertEqual({m["preset"] for m in storage.load_models_store()["configured"]},
+                         {f"model-{i}" for i in range(8)})
+        self.assertEqual({r["path"] for r in storage.load_recent_projects()}, {"first", "second"})
+        path = storage.get_data_dir() / "web_models.json"
+        original = path.read_bytes()
+        files = set(path.parent.iterdir())
+        with patch.object(storage.os, "replace", side_effect=OSError), self.assertRaises(OSError):
+            storage._write_json(path, {})
+        self.assertEqual(original, path.read_bytes())
+        self.assertEqual(files, set(path.parent.iterdir()))
+
+    def test_workbench_state_in_node(self):
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node unavailable")
+        js = self._get("/app.js")[2].decode()
+        contract = (SRC / "pinbridge_eda/web/static/UI_CONTRACT.md").read_text("utf-8")
+        for hook in ("#btnExportSingle", "#btnExportZip", "render_failed", "error_message"):
+            self.assertIn(hook, contract)
+        for hook in ("#btnDl", "#uncfgList"):
+            self.assertNotIn(hook, contract)
+        # Replace only startup in memory so the test exercises the real closure.
+        script = js.replace("  init();", r"""
+const assert = require("node:assert/strict");
+const nodes = {}, timers = [], notices = [];
+const element = () => ({
+  classList:{toggle(){},add(){},remove(){}}, querySelectorAll(){return [];},
+  setAttribute(k,v){this[k]=v;}, removeAttribute(k){delete this[k];},
+  get outerHTML(){return this.innerHTML;}
+});
+const document = {createElement:element, getElementById:id => nodes[id] ||= element()};
+const setTimeout = fn => timers.push(fn);
+renderTop = renderCodePage = () => {};
+toast = msg => notices.push(msg);
+const result = name => ({analysis:{project_name:name,project_health:{has_schematics:true}}});
+(async () => {
+  let resolveOld, rejectOld, finishGen;
+  Api.generate = p => Promise.resolve({name:p});
+  Api.analyze = () => new Promise(resolve => resolveOld = resolve);
+  const old = loadProject("same");
+  Api.analyze = () => new Promise((_,reject) => rejectOld = reject);
+  const bad = loadProject("bad");
+  Api.analyze = p => Promise.resolve(result(p));
+  Api.generate = () => new Promise(resolve => finishGen = resolve);
+  const partial = loadProject("other");
+  await Promise.resolve();
+  S.status = {eda:{cli_found:true,connected:true}};
+  assert.equal(getEdaSyncAvailability().canAutoSync,false);
+  Api.generate = p => Promise.resolve({name:p});
+  const render = renderCheckPage;
+  renderCheckPage = () => {};
+  await loadProject("same");
+  resolveOld(result("stale")); rejectOld(Error("stale")); finishGen({name:"stale"});
+  await Promise.all([old,bad,partial]);
+  assert.equal(S.analyzeData.analysis.project_name,"same");
+  assert.equal(S.generateData.name,"same");
+  assert.equal(S.checkDone,true);
+  assert.deepEqual(notices,[]);
+  Api.analyze = () => new Promise(resolve => resolveOld = resolve);
+  const pendingCheck = runCheckAnimated();
+  Api.analyze = p => Promise.resolve(result(p));
+  await loadProject("latest");
+  resolveOld(result("stale"));
+  await pendingCheck;
+  assert.equal(S.analyzeData.analysis.project_name,"latest");
+  assert.equal(S.generateData.name,"latest");
+  await runCheckAnimated();
+  timers.pop()();
+  renderCheckPage = render;
+  function dirty() {
+    Object.assign(S,{locateId:"a",locatePart:"U1",layData:{},layOpen:{a:true}});
+    $("canvasBox").innerHTML = $("diagList").innerHTML = "old";
+  }
+  function cleared() {
+    assert.deepEqual([S.locateId,S.locatePart,S.layData,S.layOpen],[null,null,null,{}]);
+    assert.notEqual($("canvasBox").innerHTML,"old");
+    assert.notEqual($("diagList").innerHTML,"old");
+    assert.equal(getEdaSyncAvailability().canManualSync,false);
+  }
+  dirty();
+  Api.generate = () => Promise.reject(Error("failure"));
+  const failed = loadProject("new");
+  cleared();
+  await Promise.resolve();
+  assert.equal(getEdaSyncAvailability().canAutoSync,false);
+  dirty();
+  await failed;
+  timers.forEach(fn => fn());
+  cleared();
+  assert.equal(S.checkDone,false);
+  assert.equal(S.analyzeData,null);
+  assert.equal(S.generateData,null);
+  assert.deepEqual(notices,["failure"]);
+  const layout = {render_failed:true,has_pcb:true,pcb_skipped:false,
+    error_message:"failure",warnings:["<detail>"]};
+  S.analyzeData = S.layData = {layout_check:layout};
+  S.layKind = "pcb"; S.layOn = true; S.page = "layout";
+  S.modelsState = {active_vision:{model:"X",supports_vision:false}};
+  Api.getStatus = async () => ({ok:true,active_vision:{model:"Y",supports_vision:true}});
+  refreshEdaStatus(true);
+  await Promise.resolve();
+  assert.equal(getCurrentVisionInfo(layout).model,"Y");
+  assert.equal($("pcbVisionBanner")["data-vision-state"],"info");
+  assert.equal($("pcbPanelBadge").textContent,"渲染失败");
+  assert.equal($("pcbPanelBadge").className,"chip warn");
+  for (const node of [$("pcbPanelContent"),$("layBox")]) {
+    assert.match(node.innerHTML,/failure/);
+    assert.match(node.innerHTML,/&lt;detail&gt;/);
+  }
+  mergeLlmGenerateResult({active_model:{model:"X"},artifacts:{board_pins_h:"h",report_md:"r"}},["pins","report"]);
+  mergeLlmGenerateResult({llm:{model:"Y"},artifacts:{board_pins_h:"wrong",bringup_test_c:"c"}},["bringup"]);
+  S.fileViewMode = {pins:"llm",bringup:"llm",report:"llm"};
+  const files = collectExportableFiles();
+  assert.deepEqual(files.map(f=>[f.content,f.sourceModel,f.sourceBatch]),[["h","X",1],["c","Y",2],["r","X",1]]);
+  assert.equal(getActiveViewLabel("pins"),"X");
+  assert.match(computePackZipLabel(files),/X.*Y/);
+  assert.match(computePackZipLabel(files.concat({isLlm:false})),/X.*Y/);
+})().catch(err => { console.error(err); process.exitCode=1; });
+""")
+        subprocess.run([node, "-"], input=script, encoding="utf-8", check=True, timeout=10)
 
     def test_pcb_svg_endpoints(self):
         payload = self._pcb_project()
@@ -1209,8 +1385,9 @@ assert.equal(getPcbVisionBannerState(board).tone, 'warn');
         self.assertIn("/* LLM-PINS-PARTIAL */", art["board_pins_h"])
         self.assertIn("生成来源：大模型辅助生成", art["board_pins_h"])
         self.assertIn("本机按原理图网表提取（非大模型生成）", art["bringup_test_c"])
-        self.assertIn("本机按原理图网表提取（非大模型生成）", art["report_md"])
-        self.assertNotIn("大模型辅助生成", art["report_md"])
+        self.assertIn("本机模板渲染报告", art["report_md"])
+        self.assertIn("deepseek-chat", art["report_md"])
+        self.assertNotIn("非大模型生成", art["report_md"])
 
     def test_advanced_features_parallel_requests_and_bom_aggregation(self) -> None:
         import concurrent.futures

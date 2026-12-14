@@ -336,6 +336,9 @@ def unpack_epru_text_to_eprj3_dir(
                     elif k == "Footprint":
                         add_fp(v)
             elif rtype == "COMPONENT" and isinstance(inner, dict):
+                footprint = inner.get("footprintUuid")
+                if isinstance(footprint, str) and footprint.strip():
+                    add_fp(footprint.strip())
                 attrs = inner.get("attrs")
                 if isinstance(attrs, dict):
                     for k, fn in (("Device", add_dev), ("Symbol", add_sym), ("Footprint", add_fp)):

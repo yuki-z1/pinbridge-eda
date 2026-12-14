@@ -881,7 +881,7 @@ def build_project_topology(parsed_project: dict[str, Any]) -> dict[str, Any]:
             is_auto = net_entry["auto"]
             # 自动匿名网络加上图页前缀防止跨页误合并；显式网络归并到短接等价规范主名
             if is_auto:
-                global_key = f"{s_res['sheet']}:{raw_name}" if s_res["sheet"] else raw_name
+                global_key = f"{scope_prefix}{s_res['sheet']}:{raw_name}" if s_res["sheet"] else f"{scope_prefix}{raw_name}"
                 net_aliases = [global_key]
             else:
                 global_key = alias_to_canon.get(raw_name, raw_name)
@@ -914,6 +914,7 @@ def build_project_topology(parsed_project: dict[str, Any]) -> dict[str, Any]:
                             "pin_name": pin["pin_name"],
                             "pin_type": pin["pin_type"],
                             "net": global_key,
+                            **({"no_connect": True} if pin.get("no_connect") else {}),
                         }
                     )
 
@@ -1190,7 +1191,8 @@ def _classify_signal_role(
     peers_list = peers or []
     has_alias = _has_gpio_alias(pin_name)
 
-    if any(k in combined for k in ("GND", "VSS", "VCC", "VDD", "3V3", "5V", "VBUS", "VBAT", "1V8", "3.3V")):
+    if any(_is_ground_net(name) or _is_power_rail_net(name) or _CORE_GND_PIN_RE.fullmatch(name)
+           for name in (pin_name or "", net_name)):
         return "POWER"
     if has_alias:
         net_upper = str(net_name or "").upper()
@@ -1386,7 +1388,7 @@ _PWR_TOKENS = frozenset(
         "V1P8",
     }
 )
-_PWR_EXCLUDE_TOKENS = frozenset({"EN", "CTRL", "PG", "PGOOD", "FLT", "FAULT", "DET", "ADC", "MON", "SENSE", "SW"})
+_PWR_EXCLUDE_TOKENS = frozenset({"EN", "CTRL", "PG", "PGOOD", "FLT", "FAULT", "DET", "ADC", "MON", "SENSE", "SW", "ENABLE", "CONTROL", "DETECT", "MONITOR", "STATUS"})
 _PWR_VOLTAGE_RE = re.compile(r"^\+?\d+(?:[._P]\d+)?V$|^V\d+(?:P\d+)?$")
 
 
@@ -2018,7 +2020,7 @@ def _is_mechanical_mounting_hole(comp: dict[str, Any], sym: dict[str, Any] | Non
 _CAP_DES_RE = re.compile(r"^C(?:[EPT]?\d+|_\d+)", re.IGNORECASE)
 _CAP_VALUE_RE = re.compile(r"(?<![A-Z0-9])\d+(?:\.\d+)?\s*[UNPM]?F(?![A-Z0-9])", re.IGNORECASE)
 _CORE_POWER_PIN_RE = re.compile(
-    r"^(?:VCC|VDD|AVCC|AVDD|DVCC|DVDD|PVDD|IOVDD|VDDIO|VDD_CORE)(?:\d+|[A-Z]?)$",
+    r"^(?:VCC|VDD|AVCC|AVDD|DVCC|DVDD|PVDD|IOVDD|VDDIO|VDD_CORE)(?:\d+|[A-Z]?)(?:_(?:\d+|IO|CORE|\d+V\d*))?$",
     re.IGNORECASE,
 )
 _CORE_GND_PIN_RE = re.compile(r"^(?:GND|VSS|AGND|DGND|PGND|SGND|GNDA|GNDD|VSSA|VSSD)\d*$", re.IGNORECASE)
@@ -2049,7 +2051,7 @@ def _is_strict_power_or_gnd_pin(pin_name: str) -> tuple[bool, bool]:
     segs = [s.strip().upper() for s in re.split(r"[/\\,\s]+", raw) if s.strip()]
     if not segs:
         return False, False
-    if any(seg in _PWR_EXCLUDE_TOKENS for seg in segs):
+    if _PWR_EXCLUDE_TOKENS.intersection(_split_net_tokens(raw)):
         return False, False
     has_aux = False
     for seg in segs:
@@ -2106,7 +2108,7 @@ def run_schematic_diagnostics(
 
     # 1. 收集所有非自动网络名
     explicit_names = sorted(
-        n["name"] for n in nets.values() if not n.get("auto") and not str(n["name"]).startswith("N$")
+        n["name"] for n in nets.values() if not n.get("auto")
     )
 
     # 1a. 大小写冲突假连接（如 VCC_3V3 vs Vcc_3V3）
@@ -2357,7 +2359,7 @@ def run_schematic_diagnostics(
                 continue
 
             hints = p.get("drive_hints") or []
-            is_explicit_i2c = not net.startswith("N$") and (
+            is_explicit_i2c = not nets.get(net, {}).get("auto") and (
                 _has_signal_token(net.upper(), ("I2C", "SCL", "SDA")) or bool(p.get("peers"))
             )
             if (
@@ -2478,14 +2480,16 @@ def run_schematic_diagnostics(
                 if not mdes or mdes.upper() == des.upper():
                     continue
                 mcomp = grouped_comps_diag.get(mdes)
-                if mcomp and mcomp.get("kind") in {"RESISTOR", "IC", "CONNECTOR"}:
+                if (mcomp and mcomp.get("kind") in {"RESISTOR", "IC"}
+                        and not _is_ignored_reserved_component(mcomp, "")):
                     return True
             return False
 
-        if all(not _is_cc_terminated(cp) for cp in cc_pins):
-            cc_names = sorted({str(cp.get("pin_name") or "CC").strip() for cp in cc_pins})
+        missing_cc = [cp for cp in cc_pins if not _is_cc_terminated(cp)]
+        if missing_cc:
+            cc_names = sorted({str(cp.get("pin_name") or "CC").strip() for cp in missing_cc})
             cc_nets = sorted(
-                {str(cp.get("net") or "").strip() for cp in cc_pins if cp.get("net") and not str(cp.get("net")).startswith("N$")}
+                {cp["net"] for cp in missing_cc if cp.get("net") and not nets.get(cp["net"], {}).get("auto")}
             )
             issues.append(
                 {
@@ -2493,7 +2497,7 @@ def run_schematic_diagnostics(
                     "severity": "warning",
                     "message": (
                         f"Type-C 接口 {_component_label(comp)} 的 {'/'.join(cc_names)} 引脚未检测到下拉电阻或 PD/CC 控制芯片："
-                        "使用双头 Type-C 线时可能无法触发 5V 供电，建议为 CC1/CC2 分别串接 5.1kΩ 电阻到地"
+                        f"使用双头 Type-C 线时可能无法触发 5V 供电，建议为 {'/'.join(cc_names)} 分别串接 5.1kΩ 电阻到地"
                     ),
                     "targets": [des, *cc_nets[:2]],
                 }
@@ -2628,7 +2632,7 @@ def run_schematic_diagnostics(
             mc = grouped_comps_diag[mdes]
             if mc["kind"] in {"IC", "LED"}:
                 active_loads.add(mdes)
-            if _is_decoupling_capacitor(mc):
+            if not _is_ignored_reserved_component(mc, "") and _is_decoupling_capacitor(mc):
                 other_nets = {str(p.get("net") or "") for p in mc["pins"] if p.get("net") and p.get("net") != net_name}
                 if any(_is_ground_net(on) for on in other_nets):
                     decoupling_caps.add(mdes)

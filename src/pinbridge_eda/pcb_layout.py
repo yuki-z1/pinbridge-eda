@@ -11,6 +11,7 @@ from xml.etree import ElementTree as ET
 
 from .eprj3_parser import (
     _extract_attr_map, _merge_subdoc_records, _resolve_project_root,
+    _rank_active_boards, parse_log_document,
     _strip_inner_line, _to_float as num,
 )
 from .epro2_loader import is_epro2_path, is_legacy_epro_path, open_epro2_as_eprj3_dir
@@ -155,7 +156,25 @@ def _entries(items):
                                       meta.get("uuid"), meta.get("id")) if v}
 
 
-def _board_filter(profile, board):
+def _board_filter(profile, board, root: Path) -> set[str] | None:
+    """An empty set allows any PCB. None means the selected board has no PCB."""
+    definitions = profile.get("boards")
+    if not board and isinstance(definitions, dict) and len(definitions) > 1:
+        owners = {
+            str(meta.get("name") or "").strip(): str(meta.get("board") or "").strip()
+            for meta, _ in _entries(profile.get("schematics"))
+            if str(meta.get("board") or "").strip() in definitions
+        }
+        sheets = []
+        for path in sorted(root.glob("sch/*/*.esch2")):
+            if path.parent.name in owners:
+                page = parse_log_document(path)
+                if not page.deleted:
+                    sheets.append({"board_uuid": owners[path.parent.name], "components": page.components})
+        active = _rank_active_boards(definitions, owners, sheets)
+        if active:
+            board = active[0]["uuid"]
+
     boards = list(_entries(profile.get("boards")))
     pcbs = list(_entries(profile.get("pcbs")))
     if not boards:
@@ -182,7 +201,7 @@ def _board_filter(profile, board):
         if ids:
             return ids
         if board:
-            return names
+            return None
     if board:
         raise ValueError(f"找不到板卡 {board}")
     return set()
@@ -203,7 +222,9 @@ def extract_pcb_layout(project_path: str | Path, board: str | None = None) -> di
             profile = json.loads(index.read_text(encoding="utf-8-sig")).get("profile") or {}
         except ValueError:
             layout["warnings"].append("无法读取工程索引")
-    selected = _board_filter(profile, board)
+    selected = _board_filter(profile, board, root)
+    if selected is None:
+        return layout
     paths = sorted((root/"pcb").rglob("*.epcb2"))
     if selected:
         paths.sort(key=lambda path: path.stem not in selected)

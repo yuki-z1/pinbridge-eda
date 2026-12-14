@@ -112,6 +112,105 @@ def _make_sample_board(root: Path, with_case_fault: bool = False) -> Path:
 
 
 class TestFirmwareGenAndVerifier(unittest.TestCase):
+    def test_annotation_and_package_gate(self):
+        pins = {"pins": [{"pin_num": "10", "net": "A"}, {"pin_num": "10", "net": "B"},
+                         {"pin_num": "2", "net": "GND", "role": "POWER"}]}
+        a = "#define A_NUM 10u /* @pinbridge pin=10 net=A */"
+        b = "#define B_NUM 10UL /* @pinbridge pin=10 net=B */"
+
+        def verify(*lines):
+            return verify_generated_header("\n".join(["#ifndef H", "#define H", *lines, "#endif"]), pins)
+
+        partial = verify(a)
+        self.assertEqual(partial["expected_signal_pins"], 2)
+        self.assertEqual(partial["signal_coverage"], 0.5)
+        self.assertFalse(partial["ok"])
+        for value in ("10u", "10UL", '"10"'):
+            self.assertTrue(verify("#define A_PACKAGE_PIN " + value, a, b)["ok"])
+        for line, reason in [
+            ("#define A_PACKAGE_PIN 11UL", "MACRO_PIN_MISMATCH"),
+            ("/* @pinbridge pin=10 net=A */", "ORPHAN_PINBRIDGE"),
+            ("#define P_NUM 2 /* @pinbridge pin=2 net=GND */", "POWER_PIN_ANNOTATION"),
+        ]:
+            result = verify(a, b, line)
+            self.assertFalse(result["ok"])
+            self.assertIn(reason, str(result["errors"]))
+
+    def test_source_cannot_hide_a_broken_header(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hdr, src = Path(tmp) / "bad.h", Path(tmp) / "independent.c"
+            hdr.write_text("int = ;", encoding="utf-8")
+            src.write_text("int x;", encoding="utf-8")
+
+            def compile_file(cmd, **kwargs):
+                text = Path(cmd[-1]).read_text(encoding="utf-8")
+                return MagicMock(returncode=int('#include "bad.h"' in text), stdout="", stderr="")
+
+            with patch("pinbridge_eda.verifier._detect_c_compiler", return_value=("gcc", "gcc")), patch(
+                "pinbridge_eda.verifier.subprocess.run", side_effect=compile_file
+            ) as run:
+                result = check_c_syntax(hdr, src)
+            self.assertEqual(run.call_count, 2)
+            self.assertFalse(result["compiler_checked"])
+            self.assertEqual(result["verification_level"], "failed")
+
+    def test_allow_warnings_does_not_override_errors_or_missing_inputs(self):
+        from pinbridge_eda.llm_client import build_engineering_report_prompt
+
+        notice = "未联网核验原厂数据手册，待人工确认"
+        self.assertIn(notice, build_engineering_report_prompt({}, [], {}, {})[0]["content"])
+        with tempfile.TemporaryDirectory() as tmp:
+            board = _make_sample_board(Path(tmp))
+            original = analyze_project(board)
+            for change in [
+                {"parse_warnings": ["broken"]}, {"mcu": None},
+                {"project_health": {"status": "incomplete", "is_orphan_index": True}},
+                {"project_health": {"status": "incomplete", "has_schematics": True}},
+                {"mcu": None, "diagnostics": {"issues": [
+                    {"code": "MCU_UNCONNECTED_SUSPECT", "severity": "error"}
+                ]}},
+                *[{"diagnostics": {"issues": [{"code": code, "severity": "error"}]}}
+                  for code in ("DUPLICATE_DESIGNATOR", "NET_CASE_MISMATCH", "IC_POWER_PIN_UNCONNECTED")],
+            ]:
+                with self.subTest(change=change), patch(
+                    "pinbridge_eda.firmware_gen.analyze_project", return_value={**original, **change}
+                ):
+                    result = generate_firmware_bundle(board, Path(tmp) / "out", allow_warnings=True)
+                    self.assertTrue(result["blocked"])
+                    self.assertFalse(result["ok"])
+                    report = Path(result["files"]["report"]).read_text(encoding="utf-8")
+                    self.assertIn(notice, report)
+                    self.assertIn("未包含 .epcb2 板图，已跳过 PCB 图面检查", report)
+                    self.assertNotIn("已正常完成原理图体检与代码生成", report)
+
+    def test_gpio_target_selection_and_polarity(self):
+        from pinbridge_eda.firmware_gen import summarize_bringup_topology
+
+        pin = {"pin_num": "1", "net": "STATUS", "pin_name": "PA0", "role": "LED", "software_gpio": True}
+        analysis = {"mcu": {"name": "TEST_MCU", "pins": [pin]}}
+        for polarity, level in [("低电平有效", 0), ("高电平有效", 1)]:
+            pin["polarity_summary"] = polarity
+            self.assertIn(f"pinbridge_gpio_write(PIN_STATUS_NUM, {level})", render_bringup_test_c(analysis))
+        pin["role"] = "GPIO"
+        source = render_bringup_test_c(analysis)
+        self.assertNotIn("pinbridge_gpio_init(PIN_", source)
+        self.assertNotIn("pinbridge_gpio_write(PIN_", source)
+        self.assertIn("int total_stages = 0;", source)
+        self.assertEqual(summarize_bringup_topology(analysis)["generated_test_count"], 0)
+
+    def test_header_only_llm_origin_in_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            board = _make_sample_board(Path(tmp))
+            header = render_board_pins_h(analyze_project(board))
+            result = generate_firmware_bundle(
+                board, Path(tmp) / "out", llm_targets=["pins"], llm_model_name="test-model",
+                llm_client_fn=lambda messages: {"content": header, "model": "test-model"},
+            )
+            self.assertTrue(result["ok"], result.get("verification"))
+            report = Path(result["files"]["report"]).read_text(encoding="utf-8")
+            self.assertIn("test-model", report)
+            self.assertNotIn("非大模型生成", report)
+
     def test_end_to_end_generation_and_syntax_check(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -988,214 +1087,6 @@ class TestFirmwareGenAndVerifier(unittest.TestCase):
         self.assertTrue(res["ok"], res)
         self.assertEqual(res["checked_pins"], 2)
         self.assertEqual(res["signal_coverage"], 1.0)
-
-    @staticmethod
-    def _make_sanity_test_project(
-        root: Path,
-        *,
-        part_name: str,
-        pin_names: list[str],
-        connect_mcu_pins: int,
-        board_wire_count: int = 6,
-        is_mcu_cpu_attr: bool = True,
-    ) -> Path:
-        """构造纯合成工程：支持指定主控/非主控、引脚数、主控接网数与全板导线数。"""
-        root.mkdir(parents=True, exist_ok=True)
-        (root / "SanityDemo.eprj3").write_text(json.dumps({"name": "SanityDemo", "format": "folder"}), encoding="utf-8")
-        sch_dir = root / "sch" / "Main"
-        sch_dir.mkdir(parents=True, exist_ok=True)
-
-        lines = [
-            '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_ic"}|',
-            '{"type":"META","ticket":2,"id":"META"}||{"docType":2}|',
-        ]
-        for idx, pname in enumerate(pin_names, start=1):
-            py = idx * 10
-            lines.extend(
-                [
-                    f'{{"type":"PIN","ticket":{10 + idx * 3},"id":"p{idx}"}}||{{"x":-20,"y":{py}}}|',
-                    f'{{"type":"ATTR","ticket":{11 + idx * 3},"id":"pa{idx}n"}}||{{"parentId":"p{idx}","key":"Pin Number","value":"{idx}"}}|',
-                    f'{{"type":"ATTR","ticket":{12 + idx * 3},"id":"pa{idx}m"}}||{{"parentId":"p{idx}","key":"Pin Name","value":"{pname}"}}|',
-                ]
-            )
-
-        lines.extend(
-            [
-                '{"type":"DOCHEAD","ticket":200}||{"docType":"SYMBOL","uuid":"sym_2p"}|',
-                '{"type":"META","ticket":201,"id":"META"}||{"docType":2}|',
-                '{"type":"PIN","ticket":202,"id":"sp1"}||{"x":-20,"y":0}|',
-                '{"type":"ATTR","ticket":203,"id":"sa1"}||{"parentId":"sp1","key":"Pin Number","value":"1"}|',
-                '{"type":"ATTR","ticket":204,"id":"sa2"}||{"parentId":"sp1","key":"Pin Name","value":"1"}|',
-                '{"type":"PIN","ticket":205,"id":"sp2"}||{"x":20,"y":0}|',
-                '{"type":"ATTR","ticket":206,"id":"sa3"}||{"parentId":"sp2","key":"Pin Number","value":"2"}|',
-                '{"type":"ATTR","ticket":207,"id":"sa4"}||{"parentId":"sp2","key":"Pin Name","value":"2"}|',
-                '{"type":"DOCHEAD","ticket":300}||{"docType":"SCH_PAGE"}|',
-                '{"type":"META","ticket":301,"id":"META"}||{"title":"P1"}|',
-                '{"type":"COMPONENT","ticket":302,"id":"u1"}||{"x":100,"y":0}|',
-                '{"type":"ATTR","ticket":303,"id":"ua1"}||{"parentId":"u1","key":"Designator","value":"U1"}|',
-                f'{{"type":"ATTR","ticket":304,"id":"ua2"}}||{{"parentId":"u1","key":"Manufacturer Part","value":"{part_name}"}}|',
-                '{"type":"ATTR","ticket":305,"id":"ua3"}||{"parentId":"u1","key":"Symbol","value":"sym_ic"}|',
-            ]
-        )
-        if is_mcu_cpu_attr:
-            lines.append('{"type":"ATTR","ticket":306,"id":"ua4"}||{"parentId":"u1","key":"CPU Core","value":"ARM Cortex-M"}|')
-
-        # 为主控前 connect_mcu_pins 根脚接上带电阻闭环的导线（y=idx*10, x=80..40）
-        t = 400
-        for idx in range(1, connect_mcu_pins + 1):
-            py = idx * 10
-            net_name = "VCC" if idx == connect_mcu_pins and connect_mcu_pins >= 2 else f"SIG_{idx}"
-            lines.extend(
-                [
-                    f'{{"type":"COMPONENT","ticket":{t},"id":"rm{idx}"}}||{{"x":20,"y":{py}}}|',
-                    f'{{"type":"ATTR","ticket":{t + 1},"id":"rma{idx}"}}||{{"parentId":"rm{idx}","key":"Designator","value":"RM{idx}"}}|',
-                    f'{{"type":"ATTR","ticket":{t + 2},"id":"rmb{idx}"}}||{{"parentId":"rm{idx}","key":"Symbol","value":"sym_2p"}}|',
-                    f'{{"type":"WIRE","ticket":{t + 3},"id":"wm{idx}"}}||{{"zIndex":1}}|',
-                    f'{{"type":"LINE","ticket":{t + 4},"id":"lm{idx}"}}||{{"startX":40,"startY":{py},"endX":80,"endY":{py},"lineGroup":"wm{idx}"}}|',
-                    f'{{"type":"ATTR","ticket":{t + 5},"id":"wma{idx}"}}||{{"parentId":"wm{idx}","key":"NET","value":"{net_name}"}}|',
-                ]
-            )
-            t += 10
-
-        # 其余外围电阻与导线放在远离主控引脚的坐标 (x=500..600)，确保不连到 U1
-        extra_wires = max(0, board_wire_count - connect_mcu_pins)
-        for idx in range(1, extra_wires + 1):
-            py = 1000 + idx * 20
-            net_name = f"AUX_NET_{idx}"
-            lines.extend(
-                [
-                    f'{{"type":"COMPONENT","ticket":{t},"id":"ra{idx}"}}||{{"x":480,"y":{py}}}|',
-                    f'{{"type":"ATTR","ticket":{t + 1},"id":"raa{idx}"}}||{{"parentId":"ra{idx}","key":"Designator","value":"RA{idx}"}}|',
-                    f'{{"type":"ATTR","ticket":{t + 2},"id":"rab{idx}"}}||{{"parentId":"ra{idx}","key":"Symbol","value":"sym_2p"}}|',
-                    f'{{"type":"COMPONENT","ticket":{t + 3},"id":"rb{idx}"}}||{{"x":580,"y":{py}}}|',
-                    f'{{"type":"ATTR","ticket":{t + 4},"id":"rba{idx}"}}||{{"parentId":"rb{idx}","key":"Designator","value":"RB{idx}"}}|',
-                    f'{{"type":"ATTR","ticket":{t + 5},"id":"rbb{idx}"}}||{{"parentId":"rb{idx}","key":"Symbol","value":"sym_2p"}}|',
-                    f'{{"type":"WIRE","ticket":{t + 6},"id":"wa{idx}"}}||{{"zIndex":1}}|',
-                    f'{{"type":"LINE","ticket":{t + 7},"id":"la{idx}"}}||{{"startX":500,"startY":{py},"endX":560,"endY":{py},"lineGroup":"wa{idx}"}}|',
-                    f'{{"type":"ATTR","ticket":{t + 8},"id":"waa{idx}"}}||{{"parentId":"wa{idx}","key":"NET","value":"{net_name}"}}|',
-                ]
-            )
-            t += 15
-
-        (sch_dir / "P1.esch2").write_text("\n".join(lines) + "\n", encoding="utf-8")
-        return root
-
-    def test_parse_sanity_guard_blocks_unconnected_mcu_in_strict_mode(self) -> None:
-        """验证 16+ 脚主控解析连通为 0 时触发 MCU_UNCONNECTED_SUSPECT 并在严格模式下阻断放行。"""
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            pin_names = [f"P{i:02d}" for i in range(20)]
-            pin_names[0] = "SWDIO"
-            pin_names[1] = "PA0"
-            pin_names[2] = "PA1"
-            proj = self._make_sanity_test_project(
-                tmp_path / "unconn_mcu",
-                part_name="R7FA6E2BB3CNE",
-                pin_names=pin_names,
-                connect_mcu_pins=0,
-                board_wire_count=4,
-            )
-
-            analysis = analyze_project(proj)
-            self.assertIsNotNone(analysis["mcu"])
-            self.assertEqual(analysis["mcu"]["total_pins"], 20)
-            self.assertEqual(analysis["mcu"]["connected_pins"], 0)
-            sanity_issues = [
-                it for it in analysis["diagnostics"]["issues"] if it["code"] == "MCU_UNCONNECTED_SUSPECT"
-            ]
-            self.assertEqual(len(sanity_issues), 1)
-            self.assertEqual(sanity_issues[0]["severity"], "error")
-            self.assertTrue(any("MCU_UNCONNECTED_SUSPECT" in r for r in analysis["power_on_review"]["reasons"]))
-
-            out_dir = tmp_path / "out_strict"
-            res = generate_firmware_bundle(proj, out_dir)
-            self.assertFalse(res["ok"])
-            self.assertTrue(res["blocked"])
-            self.assertEqual(res["block_category"], "PARSE_SANITY_WARNING")
-            self.assertFalse((out_dir / "board_pins.h").exists())
-            self.assertTrue((out_dir / "report.md").is_file())
-            report_text = (out_dir / "report.md").read_text(encoding="utf-8")
-            self.assertIn("符号坐标变换", report_text)
-            self.assertIn("导出网表", report_text)
-
-            out_cli = tmp_path / "out_cli"
-            buf = io.StringIO()
-            with redirect_stdout(buf):
-                rc = cli_main(["generate", str(proj), "--out", str(out_cli), "--json"])
-            self.assertEqual(rc, 1)
-            cli_data = json.loads(buf.getvalue())
-            self.assertEqual(cli_data["block_category"], "PARSE_SANITY_WARNING")
-            self.assertIn("符号坐标变换", cli_data.get("live_fallback_hint", ""))
-
-    def test_parse_sanity_guard_flags_extreme_low_connectivity_and_allows_override(self) -> None:
-        """验证全板有正常导线但 24 脚主控仅 1 脚接网时触发阻断，且 --allow-warnings 可人工放行。"""
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            pin_names = [f"PA{i}" if i < 16 else f"PB{i - 16}" for i in range(24)]
-            proj = self._make_sanity_test_project(
-                tmp_path / "low_conn_mcu",
-                part_name="STM32F103C8T6",
-                pin_names=pin_names,
-                connect_mcu_pins=1,
-                board_wire_count=6,
-            )
-
-            analysis = analyze_project(proj)
-            self.assertEqual(analysis["mcu"]["total_pins"], 24)
-            self.assertEqual(analysis["mcu"]["connected_pins"], 1)
-            self.assertTrue(
-                any(it["code"] == "MCU_UNCONNECTED_SUSPECT" for it in analysis["diagnostics"]["issues"])
-            )
-
-            blocked_res = generate_firmware_bundle(proj, tmp_path / "out_blocked")
-            self.assertFalse(blocked_res["ok"])
-            self.assertTrue(blocked_res["blocked"])
-            self.assertEqual(blocked_res["block_category"], "PARSE_SANITY_WARNING")
-
-            override_res = generate_firmware_bundle(proj, tmp_path / "out_override", allow_warnings=True)
-            self.assertTrue(override_res["ok"], override_res)
-            self.assertFalse(override_res["blocked"])
-            self.assertTrue((tmp_path / "out_override" / "board_pins.h").is_file())
-
-    def test_parse_sanity_guard_does_not_false_positive_on_connected_mcu_or_non_mcu_board(self) -> None:
-        """验证真实已连线主控与无 MCU 纯驱动板均不被误伤。"""
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            # 场景 A：20 脚主控正常接网 4 脚（含信号 + 电源）
-            mcu_pins = [f"PA{i}" if i < 16 else f"PB{i - 16}" for i in range(20)]
-            proj_ok = self._make_sanity_test_project(
-                tmp_path / "normal_mcu",
-                part_name="STM32F103C8T6",
-                pin_names=mcu_pins,
-                connect_mcu_pins=4,
-                board_wire_count=6,
-            )
-            res_ok = generate_firmware_bundle(proj_ok, tmp_path / "out_ok")
-            self.assertTrue(res_ok["ok"], res_ok)
-            self.assertFalse(res_ok["blocked"])
-            self.assertFalse(
-                any(it["code"] == "MCU_UNCONNECTED_SUSPECT" for it in res_ok["analysis"]["diagnostics"]["issues"])
-            )
-
-            # 场景 B：24 脚纯电机驱动芯片（非 MCU），0 脚接网应走 NO_MCU_FOUND
-            drv_pins = ["REF", "RC2", "SLEEP#", "OUT2B", "LOAD1", "GND", "SENSE2", "OUT2A", "STEP", "DIR", "MS1", "VDD"] * 2
-            proj_drv = self._make_sanity_test_project(
-                tmp_path / "non_mcu_drv",
-                part_name="A3967SLBTR-T",
-                pin_names=drv_pins,
-                connect_mcu_pins=0,
-                board_wire_count=5,
-                is_mcu_cpu_attr=False,
-            )
-            res_drv = generate_firmware_bundle(proj_drv, tmp_path / "out_drv")
-            self.assertFalse(res_drv["ok"])
-            self.assertTrue(res_drv["blocked"])
-            self.assertTrue(res_drv["firmware_skipped"])
-            self.assertEqual(res_drv["block_category"], "NO_MCU_FOUND")
-            self.assertIsNone(res_drv["analysis"]["mcu"])
-            self.assertFalse(
-                any(it["code"] == "MCU_UNCONNECTED_SUSPECT" for it in res_drv["analysis"]["diagnostics"]["issues"])
-            )
 
 
 if __name__ == "__main__":

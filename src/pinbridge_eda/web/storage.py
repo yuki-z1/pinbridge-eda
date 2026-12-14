@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -38,9 +40,21 @@ def _read_json(path: Path, default: Any) -> Any:
         return default
 
 
+_RECENT_LOCK = threading.RLock()
+
+
 def _write_json(path: Path, payload: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         delete=False) as stream:
+            tmp = stream.name
+            json.dump(payload, stream, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    finally:
+        if tmp is not None:
+            Path(tmp).unlink(missing_ok=True)
 
 
 MAX_RECENT_PROJECTS = 2
@@ -93,6 +107,11 @@ def load_recent_projects() -> list[dict[str, Any]]:
 
 def record_recent_project(entry: dict[str, Any]) -> list[dict[str, Any]]:
     """写入最近工程缓存，按规范化路径去重并保持最多 2 条。"""
+    with _RECENT_LOCK:
+        return _record_recent_project(entry)
+
+
+def _record_recent_project(entry: dict[str, Any]) -> list[dict[str, Any]]:
     target_path = str(entry.get("path") or "").strip()
     if not target_path:
         return load_recent_projects()

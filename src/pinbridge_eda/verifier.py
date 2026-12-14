@@ -45,17 +45,23 @@ def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None)
 
     # 2. 建立真实主控引脚真值索引（保留同编号多记录，避免跨页/重复脚号静默覆盖）
     truth_pins_multi: dict[str, list[dict[str, Any]]] = {}
-    expected_signal_pins: set[str] = set()
+    expected_signal_pins: set[tuple[str, str]] = set()
     for p in mcu_pinmap["pins"]:
         pnum = str(p["pin_num"])
         truth_pins_multi.setdefault(pnum, []).append(p)
         if p.get("net") is not None and p.get("role") != "POWER":
-            expected_signal_pins.add(pnum)
+            expected_signal_pins.add((pnum, p["net"]))
 
     # 3. 逐行检查宏定义重复与 @pinbridge 校验标记
     seen_macros: set[str] = set()
     guard_macro = ifndef_match.group(1) if ifndef_match else None
-    matched_signal_pins: set[str] = set()
+    matched_signal_pins: set[tuple[str, str]] = set()
+    # 独立的封装脚号宏可能出现在标注之前或之后。
+    package_pins = {
+        match[1]: (num, match[2] or "")
+        for num, line in enumerate(header_text.splitlines(), 1)
+        if (match := _DEFINE_LINE_RE.match(line)) and match[1].endswith("_PACKAGE_PIN")
+    }
     checked_pins = 0
 
     for line_no, line in enumerate(header_text.splitlines(), start=1):
@@ -67,8 +73,10 @@ def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None)
                     errors.append(f"第 {line_no} 行重复定义宏 {macro_name}")
                 seen_macros.add(macro_name)
 
-        tag_m = _TAG_RE.search(line)
-        if tag_m:
+        for tag_m in _TAG_RE.finditer(line):
+            if not def_m or macro_name == guard_macro or not _TAG_RE.sub("", def_m[2] or "").strip():
+                errors.append(f"ORPHAN_PINBRIDGE: 第 {line_no} 行标注缺少对应宏定义")
+                continue
             checked_pins += 1
             claimed_pin = tag_m.group(1).strip()
             claimed_net = tag_m.group(2).strip()
@@ -86,29 +94,37 @@ def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None)
                 )
                 continue
 
-            # 若同行定义了 *_NUM 或 *_PACKAGE_PIN 宏，则进一步核对宏值是否等于 claimed_pin（兼容 10u/10UL 后缀）
-            if def_m and def_m.group(1).endswith(("_NUM", "_PACKAGE_PIN")) and def_m.group(2):
-                val_raw = _TAG_RE.sub("", def_m.group(2)).strip().strip('"')
-                if claimed_pin.isdigit() and re.fullmatch(r"\d+[uUlL]*", val_raw):
-                    val_cmp = re.sub(r"[uUlL]+$", "", val_raw)
-                else:
-                    val_cmp = val_raw
-                if val_cmp != claimed_pin:
-                    errors.append(
-                        f"MACRO_PIN_MISMATCH: 第 {line_no} 行宏 {def_m.group(1)} 值为 '{val_raw}'，与标注 pin={claimed_pin} 不符"
-                    )
-                    continue
+            pair = (claimed_pin, claimed_net)
+            if pair not in expected_signal_pins:
+                errors.append(f"POWER_PIN_ANNOTATION: 第 {line_no} 行禁止标注电源脚 {claimed_pin}")
+                continue
 
-            if claimed_pin in expected_signal_pins:
-                matched_signal_pins.add(claimed_pin)
+            values = []
+            if macro_name.endswith(("_NUM", "_PACKAGE_PIN")):
+                values.append((macro_name, line_no, def_m[2]))
+            if macro_name.endswith("_NUM"):
+                package_name = macro_name[:-4] + "_PACKAGE_PIN"
+                if package_name in package_pins:
+                    values.append((package_name, *package_pins[package_name]))
+            for name, number, raw in values:
+                literal = re.sub(r'/\*.*?\*/|//.*', '', raw).strip()
+                if literal.startswith('"') and literal.endswith('"'):
+                    value = literal[1:-1]
+                else:
+                    value = re.sub(r"(?<=\d)[uUlL]+$", "", literal) if claimed_pin.isdigit() else literal
+                if value != claimed_pin:
+                    errors.append(f"MACRO_PIN_MISMATCH: 第 {number} 行宏 {name} 值为 '{literal}'，与标注 pin={claimed_pin} 不符")
+                    break
+            else:
+                matched_signal_pins.add(pair)
 
     if expected_signal_pins and checked_pins == 0:
         errors.append("MISSING_PINBRIDGE_ANNOTATIONS: 未发现任何 @pinbridge 一致性校验标注")
 
     exp_count = len(expected_signal_pins)
     coverage = round(len(matched_signal_pins) / exp_count, 4) if exp_count > 0 else 1.0
-    if exp_count > 0 and coverage < 1.0:
-        missing = sorted(expected_signal_pins - matched_signal_pins)
+    if matched_signal_pins != expected_signal_pins:
+        missing = [f"{pin}/{net}" for pin, net in sorted(expected_signal_pins - matched_signal_pins)]
         errors.append(f"INCOMPLETE_SIGNAL_COVERAGE: 尚有 {len(missing)} 个已连信号引脚未覆盖: {', '.join(missing[:8])}")
 
     return {
@@ -186,6 +202,8 @@ def check_c_syntax(header_path: str | Path, source_path: str | Path | None = Non
     errors.extend(_check_balanced_delimiters(hdr_text))
     if src and src.is_file():
         errors.extend(_check_balanced_delimiters(src.read_text(encoding="utf-8")))
+    elif src is not None:
+        errors.append(f"找不到源文件: {src}")
 
     compiler_info = _detect_c_compiler()
     compiler_checked = False
@@ -196,33 +214,26 @@ def check_c_syntax(header_path: str | Path, source_path: str | Path | None = Non
         compiler_name, compiler_exe = compiler_info
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
-            target_src = src
-            if target_src is None or not target_src.is_file():
-                target_src = tmp_dir / "_hdr_syntax_probe.c"
-                target_src.write_text(
-                    f'#include "{hdr.name}"\nint main(void) {{ return 0; }}\n',
-                    encoding="utf-8",
+            probe = tmp_dir / "_hdr_syntax_probe.c"
+            probe.write_text(f'#include "{hdr.name}"\n', encoding="utf-8")
+            targets = [src, probe] if src else [probe]
+            outputs = []
+            for target in targets:
+                if compiler_name in ("gcc", "clang"):
+                    cmd = [compiler_exe, "-fsyntax-only", "-Wall", f"-I{hdr.parent}", str(target)]
+                else:
+                    cmd = [compiler_exe, "-c", str(target), f"-I{hdr.parent}", "-o", str(tmp_dir / "check.rel")]
+                completed = subprocess.run(
+                    cmd, capture_output=True, text=True, encoding="utf-8",
+                    errors="replace", timeout=20, check=False,
                 )
-            if compiler_name in ("gcc", "clang"):
-                cmd = [compiler_exe, "-fsyntax-only", "-Wall", f"-I{hdr.parent}", str(target_src)]
-            else:
-                out_rel = tmp_dir / "check.rel"
-                cmd = [compiler_exe, "-c", str(target_src), f"-I{hdr.parent}", "-o", str(out_rel)]
-
-            completed = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=20,
-                check=False,
-            )
-            compiler_output = (completed.stdout + "\n" + completed.stderr).strip()
-            if completed.returncode == 0:
-                compiler_checked = True
-            else:
-                errors.append(f"{compiler_name} 编译语法校验失败 (code={completed.returncode}): {compiler_output}")
+                output = (completed.stdout + "\n" + completed.stderr).strip()
+                if output:
+                    outputs.append(output)
+                if completed.returncode:
+                    errors.append(f"{compiler_name} {target.name} 编译语法校验失败 (code={completed.returncode}): {output}")
+            compiler_output = "\n".join(outputs)
+            compiler_checked = not errors
 
     verification_level = "failed" if errors else ("compiled" if compiler_checked else "static_only")
     return {

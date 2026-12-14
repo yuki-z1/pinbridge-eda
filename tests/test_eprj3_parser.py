@@ -95,6 +95,32 @@ def _write_clean_project(root: Path, broken_lines: list[str] | None = None, incl
 
 
 class TestEprj3Parser(unittest.TestCase):
+    def test_nc_attribute_false_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "page.esch2"
+            for value in (0, 0.0, False, "no", "False", "0", True, 1, "yes", ""):
+                with self.subTest(value=value):
+                    path.write_text(
+                        '{"type":"DOCHEAD","ticket":1}||{"docType":"SCH_PAGE"}|\n'
+                        '{"type":"ATTR","ticket":2,"id":"a"}||'
+                        + json.dumps(dict(parentId="u1", key="NO_CONNECT", value=value, x=1, y=2)) + "|\n",
+                        encoding="utf-8",
+                    )
+                    self.assertEqual(bool(parse_log_document(path).no_connect_nodes), value in (True, "yes", ""))
+
+    def test_pcb_footprint_dependencies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "demo.epru"
+            fp = "1122334455667788"
+            for attrs, expected in [({"footprintUuid": fp}, True), ({"attrs": {"Footprint": fp}}, True),
+                                    ({"footprintUuid": ""}, False), ({"footprintUuid": 123}, False)]:
+                with self.subTest(attrs=attrs):
+                    data = self._build_synthetic_epru_text().replace('{"x":10,"y":10}', json.dumps(attrs))
+                    path.write_text(data, encoding="utf-8")
+                    with epro2_loader.open_epro2_as_eprj3_dir(path) as root:
+                        pcb = next((root / "pcb").glob("*.epcb2")).read_text(encoding="utf-8")
+                        self.assertEqual('"docType":"FOOTPRINT"' in pcb, expected)
+
     def test_normal_project_and_official_container_semantics(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             proj_dir = _write_clean_project(Path(tmp))
@@ -321,6 +347,17 @@ class TestEprj3Parser(unittest.TestCase):
             self.assertEqual(res["schematics"][0]["title"], "01_Main")
             self.assertEqual(len(res["pcbs"]), 1)
             self.assertEqual(res["pcbs"][0]["title"], "MainPCB")
+
+            profile = index_with_board["profile"]
+            profile["boards"]["b2"] = {"title": "NoPCB", "zIndex": 0}
+            profile["schematics"]["s2"]["board"] = "b2"
+            (root / "sch" / "EmptyUnbound" / "P1.esch2").write_text("\n".join(main_sch), encoding="utf-8")
+            (root / "BoundFilter.eprj3").write_text(json.dumps(index_with_board), encoding="utf-8")
+            for board in (None, "NoPCB"):
+                selected = parse_eprj3_project(root, board=board)
+                self.assertEqual(selected["selected_board"], "NoPCB")
+                self.assertEqual(selected["pcbs"], [])
+            self.assertEqual(len(parse_eprj3_project(root, board="b1")["pcbs"]), 1)
 
             # 无 profile.boards 时安全回退保留全部文件
             (root / "BoundFilter.eprj3").write_text(json.dumps({"name": "BoundFilter", "format": "folder"}), encoding="utf-8")
