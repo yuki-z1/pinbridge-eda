@@ -35,3 +35,52 @@
 
 ## 5. 按需高级功能（非默认）
 - 常规任务**严禁主动调用** `generate --provider` 或生成「上电前安全核查 / 外设驱动模板 / BOM 优化与替代建议」；仅用户点名需要时按需生成，且开头固定附注：`> 结果仅供参考，通电与打样前请人工复核。`
+
+---
+
+## 6. 本仓库开发维护基线（Antigravity 与 Codex 共用）
+
+> 本节仅适用于维护、开发或测试本仓库源码时（第 1–5 节黑盒规则仍适用于使用 PinBridge-EDA 分析外部 EDA 工程的常规场景）。
+
+### 6.1 Python 运行环境与标准测试命令
+- **Python 运行环境**：零第三方依赖（见 [pyproject.toml](pyproject.toml)，`dependencies = []`、`requires-python >= 3.10`）；测试统一使用标准库 `unittest`（未依赖 `pytest`），直接通过 `python`（Linux/macOS 可用 `python3`）配合 `PYTHONPATH` 运行。
+- **一键全量单测**（在主仓库根目录或 Worktree 根目录执行）：
+  ```powershell
+  $env:PYTHONPATH = "$PWD\src"
+  python -m unittest discover -s tests -p "test_*.py" -v
+  ```
+- **定向回归测试**（因 `tests/` 目录无 `__init__.py`，统一通过 `discover -s tests -p "<文件名>"` 运行）：
+  - 公开样例与 Benchmark 回归：`python -m unittest discover -s tests -p "test_examples_and_benchmark.py" -v`
+  - CLI 参数与输出契约回归：`python -m unittest discover -s tests -p "test_cli.py" -v`
+  - PCB 布局检查与 SVG 渲染回归：`python -m unittest discover -s tests -p "test_pcb_layout.py" -v`
+  - 网页工作台接口回归：`python -m unittest discover -s tests -p "test_web_server.py" -v`
+
+### 6.2 核心模块职责地图
+- **工程解析器**：
+  - `src/pinbridge_eda/eprj3_parser.py`：`.eprj3` 工程与 `.esch2` / `.epcb2` / `.epan2` V3/V4 日志解析、多板/多页与模板合并
+  - `src/pinbridge_eda/epro2_loader.py`：`.epro2` / `.epru` 压缩包安全解包与格式校验
+- **拓扑、固件、校验与桥接**：
+  - `src/pinbridge_eda/topology_engine.py`：原理图网表拓扑恢复、MCU 引脚角色识别、假连接与通电前体检（`analyze_project`）
+  - `src/pinbridge_eda/firmware_gen.py`：`board_pins.h` / `bringup_test.c` / `report.md` 生成与人话 DRC 转译
+  - `src/pinbridge_eda/verifier.py`：`@pinbridge` 网表一致性门禁与宿主 C 编译器/静态语法校验
+  - `src/pinbridge_eda/diff_engine.py`：V1/V2 工程语义 Diff 与补丁生成
+  - `src/pinbridge_eda/eda_bridge.py` & `src/pinbridge_eda/cli_probe.py`：`lceda-pro` CLI 探测、会话与画布高亮
+  - `src/pinbridge_eda/llm_client.py`：多厂商 OpenAI 兼容客户端、视觉能力判断与自修复闭环
+- **PCB 渲染与布局检查**：
+  - `src/pinbridge_eda/pcb_layout.py`：mil 几何解析（`extract_pcb_layout`）、同面重叠/丝印压焊盘检测（`check_pcb_layout`）、离线 2D SVG 总览与局部裁剪渲染（`render_pcb_views`、`inspect_and_render_pcb_layout`）
+- **CLI 入口与工作台**：
+  - `src/pinbridge_eda/cli.py` & `src/pinbridge_eda/__main__.py`：统一子命令入口（`probe` / `pcb-view` / `analyze` / `generate` / `verify` / `diff` / `highlight` / `bench` / `web`）
+  - `src/pinbridge_eda/web/`：`server.py`、`service.py`、`storage.py` 及 `static/` 零依赖本地网页工作台
+- **报告 Schema 与契约定义位置**：
+  - CLI 参数与输出字段契约：`src/pinbridge_eda/cli.py`（`build_parser`、`_cmd_*`、`_compact_analyze_payload`）
+  - 原理图分析/诊断/通电审查字段结构：`src/pinbridge_eda/topology_engine.py`（`analyze_project`）
+  - PCB 检查与 SVG 渲染报告结构：`src/pinbridge_eda/pcb_layout.py`（`check_pcb_layout`、`render_pcb_views`、`inspect_and_render_pcb_layout`）
+  - 固件与语法校验结果结构：`src/pinbridge_eda/verifier.py`（`verify_generated_header`、`check_c_syntax`）
+  - 网页工作台前后端 API 与 DOM 钩子契约：[src/pinbridge_eda/web/static/UI_CONTRACT.md](src/pinbridge_eda/web/static/UI_CONTRACT.md)
+  - Agent 黑盒调用契约：[skills/pinbridge-eda/SKILL.md](skills/pinbridge-eda/SKILL.md)
+
+### 6.3 不可随意破坏的契约与校验红线
+- 严禁未经契约同步擅自重命名或删除以下接口：
+  - `cli.py` 已注册子命令、位置/可选参数及可恢复退出码语义（`probe` 缺失可选客户端但 `offline_ready: true` 时返回 `1`；父目录触发 `MULTI_PROJECT_PARENT_DIR` 返回 `2`）；
+  - `analyze --compact` / `--review` / `--json`、`pcb-view --json`、`verify --json`、`generate --json`、`diff --json` 的顶层输出键与 `UI_CONTRACT.md` 锁定的 `/api/*` 字段及前端 `id` / `data-role`。
+- 任何涉及 CLI、报告字段或网页接口的改动，合并前必须跑通 `test_cli.py`、`test_pcb_layout.py`、`test_web_server.py` 及全量 `unittest` 回归。
