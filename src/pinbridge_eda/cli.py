@@ -27,6 +27,7 @@ from pinbridge_eda.llm_client import (
     LlmClientError,
     PROVIDER_PRESETS,
     build_compact_topology_prompt,
+    check_benchmark_eligibility,
     enhance_with_verification_loop,
     is_subscription_endpoint,
     make_openai_client,
@@ -624,12 +625,9 @@ def _cmd_bench(args: argparse.Namespace) -> int:
     resolved_url = args.base_url or str(meta.get("base_url") or "")
     env_key = str(meta.get("env_key") or "OPENAI_API_KEY")
     api_key = os.environ.get(env_key, "").strip()
-    if api_key.startswith("sk-sp-") or is_subscription_endpoint(resolved_url):
-        raise ValueError(
-            "合规拦截：检测到 Token Plan / Coding Plan 订阅密钥（sk-sp-）或订阅专属端点。"
-            "订阅套餐仅限个人在官方许可编程宿主内交互使用，严禁用于 bench 自动化批量压测；"
-            "压测请改用按量 API Key 与标准按量端点。"
-        )
+    eligible, reason = check_benchmark_eligibility(api_key, resolved_url)
+    if not eligible:
+        raise ValueError(reason)
 
     client_fn = make_openai_client(
         provider_id=args.provider,

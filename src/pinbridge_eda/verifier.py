@@ -19,6 +19,90 @@ _COMMENT_STR_RE = re.compile(
 )
 
 
+def _strip_c_comments_preserve_lines(header_text: str) -> tuple[list[str], list[bool]]:
+    """逐行剥离 C 单行/块注释（保留换行与字符串字面量），并标记每行行首是否处于多行块注释中。"""
+    n = len(header_text)
+    out: list[str] = []
+    line_starts_in_block: list[bool] = [False]
+    i = 0
+    in_block = False
+    in_str: str | None = None
+
+    while i < n:
+        ch = header_text[i]
+        nxt = header_text[i + 1] if i + 1 < n else ""
+        if in_block:
+            if ch == "*" and nxt == "/":
+                out.extend((" ", " "))
+                in_block = False
+                i += 2
+            elif ch == "\n":
+                out.append("\n")
+                line_starts_in_block.append(True)
+                i += 1
+            else:
+                out.append(" ")
+                i += 1
+        elif in_str is not None:
+            out.append(ch)
+            if ch == "\n":
+                line_starts_in_block.append(False)
+                in_str = None
+            elif ch == "\\" and i + 1 < n:
+                out.append(nxt)
+                if nxt == "\n":
+                    line_starts_in_block.append(False)
+                i += 2
+                continue
+            elif ch == in_str:
+                in_str = None
+            i += 1
+        else:
+            if ch == "/" and nxt == "*":
+                out.extend((" ", " "))
+                in_block = True
+                i += 2
+            elif ch == "/" and nxt == "/":
+                while i < n and header_text[i] != "\n":
+                    out.append(" ")
+                    i += 1
+            elif ch in ('"', "'"):
+                in_str = ch
+                out.append(ch)
+                i += 1
+            elif ch == "\n":
+                out.append("\n")
+                line_starts_in_block.append(False)
+                i += 1
+            else:
+                out.append(ch)
+                i += 1
+
+    code_lines = "".join(out).splitlines()
+    raw_lines = header_text.splitlines()
+    while len(code_lines) < len(raw_lines):
+        code_lines.append("")
+    while len(line_starts_in_block) < len(raw_lines):
+        line_starts_in_block.append(False)
+    return code_lines, line_starts_in_block
+
+
+def _normalize_macro_pin_literal(raw: str, is_digit_pin: bool) -> tuple[str, str]:
+    """提取宏定义右值并标准化括号、引号及整数后缀，返回 (cleaned_literal, normalized_value)。"""
+    literal = str(raw or "").strip()
+    unwrapped = literal
+    while unwrapped.startswith("(") and unwrapped.endswith(")"):
+        inner = unwrapped[1:-1].strip()
+        if not inner:
+            break
+        unwrapped = inner
+    if unwrapped.startswith('"') and unwrapped.endswith('"') and len(unwrapped) >= 2:
+        value = unwrapped[1:-1]
+    else:
+        value = re.sub(r"(?<=\d)[uUlL]+$", "", unwrapped) if is_digit_pin else unwrapped
+    return literal, value
+
+
 def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None) -> dict[str, Any]:
     """反向核验生成的 board_pins.h：校验守护宏、重复宏名以及每条引脚/网络映射与网表真值的一致性。"""
     errors: list[str] = []
@@ -32,15 +116,19 @@ def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None)
             "errors": ["缺少主控 MCU 引脚拓扑数据，无法执行一致性校验"],
         }
 
-    # 1. 头文件守卫检查
-    ifndef_match = _GUARD_IFNDEF_RE.search(header_text)
+    raw_lines = header_text.splitlines()
+    code_lines, line_starts_in_block = _strip_c_comments_preserve_lines(header_text)
+    cleaned_header = "\n".join(code_lines)
+
+    # 1. 头文件守卫检查（基于去注释文本）
+    ifndef_match = _GUARD_IFNDEF_RE.search(cleaned_header)
     if not ifndef_match:
         errors.append("缺少头文件 #ifndef 守卫宏")
     else:
         guard_name = ifndef_match.group(1)
-        if not re.search(rf"^\s*#define\s+{re.escape(guard_name)}\b", header_text, re.MULTILINE):
+        if not re.search(rf"^\s*#define\s+{re.escape(guard_name)}\b", cleaned_header, re.MULTILINE):
             errors.append(f"头文件守卫宏 {guard_name} 缺少对应的 #define")
-    if not _ENDIF_RE.search(header_text):
+    if not _ENDIF_RE.search(cleaned_header):
         errors.append("缺少匹配的 #endif")
 
     # 2. 建立真实主控引脚真值索引（保留同编号多记录，避免跨页/重复脚号静默覆盖）
@@ -52,20 +140,31 @@ def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None)
         if p.get("net") is not None and p.get("role") != "POWER":
             expected_signal_pins.add((pnum, p["net"]))
 
-    # 3. 逐行检查宏定义重复与 @pinbridge 校验标记
+    # 3. 基于去注释代码行索引宏，防止块注释内的历史宏触发误报或假绿
     seen_macros: set[str] = set()
     guard_macro = ifndef_match.group(1) if ifndef_match else None
     matched_signal_pins: set[tuple[str, str]] = set()
-    # 独立的封装脚号宏可能出现在标注之前或之后。
-    package_pins = {
-        match[1]: (num, match[2] or "")
-        for num, line in enumerate(header_text.splitlines(), 1)
-        if (match := _DEFINE_LINE_RE.match(line)) and match[1].endswith("_PACKAGE_PIN")
-    }
+    num_macros: dict[str, tuple[int, str]] = {}
+    package_pins: dict[str, tuple[int, str]] = {}
+    for line_no, clean_line in enumerate(code_lines, 1):
+        m = _DEFINE_LINE_RE.match(clean_line)
+        if not m:
+            continue
+        mname = m.group(1)
+        if mname == guard_macro:
+            continue
+        if mname.endswith("_NUM"):
+            num_macros[mname] = (line_no, m.group(2) or "")
+        elif mname.endswith("_PACKAGE_PIN"):
+            package_pins[mname] = (line_no, m.group(2) or "")
+
+    verified_package_macros: set[str] = set()
     checked_pins = 0
 
-    for line_no, line in enumerate(header_text.splitlines(), start=1):
-        def_m = _DEFINE_LINE_RE.match(line)
+    for line_no, raw_line in enumerate(raw_lines, start=1):
+        clean_line = code_lines[line_no - 1]
+        def_m = _DEFINE_LINE_RE.match(clean_line)
+        macro_name = ""
         if def_m:
             macro_name = def_m.group(1)
             if macro_name != guard_macro:
@@ -73,8 +172,11 @@ def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None)
                     errors.append(f"第 {line_no} 行重复定义宏 {macro_name}")
                 seen_macros.add(macro_name)
 
-        for tag_m in _TAG_RE.finditer(line):
-            if not def_m or macro_name == guard_macro or not _TAG_RE.sub("", def_m[2] or "").strip():
+        for tag_m in _TAG_RE.finditer(raw_line):
+            # 忽略被多行块注释整体包裹的注释块（同时保留单行独立 /* @pinbridge ... */ 孤立标注检测）
+            if line_starts_in_block[line_no - 1] and not clean_line.strip():
+                continue
+            if not def_m or macro_name == guard_macro or not (def_m[2] or "").strip():
                 errors.append(f"ORPHAN_PINBRIDGE: 第 {line_no} 行标注缺少对应宏定义")
                 continue
             checked_pins += 1
@@ -99,24 +201,40 @@ def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None)
                 errors.append(f"POWER_PIN_ANNOTATION: 第 {line_no} 行禁止标注电源脚 {claimed_pin}")
                 continue
 
-            values = []
+            values: list[tuple[str, int, str]] = []
             if macro_name.endswith(("_NUM", "_PACKAGE_PIN")):
-                values.append((macro_name, line_no, def_m[2]))
+                values.append((macro_name, line_no, def_m[2] or ""))
             if macro_name.endswith("_NUM"):
                 package_name = macro_name[:-4] + "_PACKAGE_PIN"
                 if package_name in package_pins:
+                    verified_package_macros.add(package_name)
                     values.append((package_name, *package_pins[package_name]))
+            elif macro_name.endswith("_PACKAGE_PIN"):
+                verified_package_macros.add(macro_name)
+                num_name = macro_name[:-12] + "_NUM"
+                if num_name in num_macros:
+                    values.append((num_name, *num_macros[num_name]))
+
             for name, number, raw in values:
-                literal = re.sub(r'/\*.*?\*/|//.*', '', raw).strip()
-                if literal.startswith('"') and literal.endswith('"'):
-                    value = literal[1:-1]
-                else:
-                    value = re.sub(r"(?<=\d)[uUlL]+$", "", literal) if claimed_pin.isdigit() else literal
+                literal, value = _normalize_macro_pin_literal(raw, claimed_pin.isdigit())
                 if value != claimed_pin:
                     errors.append(f"MACRO_PIN_MISMATCH: 第 {number} 行宏 {name} 值为 '{literal}'，与标注 pin={claimed_pin} 不符")
                     break
             else:
                 matched_signal_pins.add(pair)
+
+    for pkg_name, (pkg_line, pkg_raw) in package_pins.items():
+        if pkg_name in verified_package_macros:
+            continue
+        literal, val = _normalize_macro_pin_literal(pkg_raw, True)
+        if not val or val not in truth_pins_multi:
+            errors.append(
+                f"UNVERIFIED_PACKAGE_PIN: 第 {pkg_line} 行独立封装宏 {pkg_name} 值 '{literal}' 未关联有效 @pinbridge 引脚定义"
+            )
+        else:
+            errors.append(
+                f"UNVERIFIED_PACKAGE_PIN: 第 {pkg_line} 行独立封装宏 {pkg_name} 缺少对应的 @pinbridge 或 *_NUM 绑定"
+            )
 
     if expected_signal_pins and checked_pins == 0:
         errors.append("MISSING_PINBRIDGE_ANNOTATIONS: 未发现任何 @pinbridge 一致性校验标注")

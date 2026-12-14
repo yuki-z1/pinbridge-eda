@@ -1088,6 +1088,81 @@ class TestFirmwareGenAndVerifier(unittest.TestCase):
         self.assertEqual(res["checked_pins"], 2)
         self.assertEqual(res["signal_coverage"], 1.0)
 
+    def test_verifier_ignores_commented_macros_and_blocks_orphan_package_pin(self) -> None:
+        """蓝图 #9：块注释内旧宏不误杀合法宏，未关联的独立 *_PACKAGE_PIN 错定义必被拦截。"""
+        mcu_pinmap = {
+            "designator": "U1",
+            "pins": [
+                {"pin_num": "10", "pin_name": "PA0", "net": "LED_STATUS", "role": "LED"},
+            ],
+        }
+        hdr_with_comments = "\n".join(
+            [
+                "#ifndef T_CMT_H",
+                "#define T_CMT_H",
+                "/* #define PIN_LED_STATUS_PACKAGE_PIN 99 */",
+                "/*",
+                " * #define PIN_LED_STATUS_NUM 88 /* @pinbridge pin=88 net=OLD */",
+                " */",
+                "#define PIN_LED_STATUS_NUM (10u) /* @pinbridge pin=10 net=LED_STATUS */",
+                "#define PIN_LED_STATUS_PACKAGE_PIN 10U",
+                "#endif",
+            ]
+        )
+        ok_res = verify_generated_header(hdr_with_comments, mcu_pinmap)
+        self.assertTrue(ok_res["ok"], ok_res)
+
+        hdr_orphan_pkg = "\n".join(
+            [
+                "#ifndef T_PKG_H",
+                "#define T_PKG_H",
+                "#define PIN_LED_STATUS_NUM 10 /* @pinbridge pin=10 net=LED_STATUS */",
+                "#define PIN_STRAY_PACKAGE_PIN 99",
+                "#endif",
+            ]
+        )
+        bad_res = verify_generated_header(hdr_orphan_pkg, mcu_pinmap)
+        self.assertFalse(bad_res["ok"])
+        self.assertIn("UNVERIFIED_PACKAGE_PIN", str(bad_res["errors"]))
+
+    def test_failed_llm_generation_preserves_existing_valid_files_and_manual_check_exit_code(self) -> None:
+        """蓝图 #10：生成失败时保护原有合法产物不覆写、pins 失败短路下游，且 MANUAL_CHECK 不计入自动 passed。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            proj = _make_sample_board(tmp_path / "proj", with_case_fault=False)
+            out_dir = tmp_path / "out"
+
+            first_res = generate_firmware_bundle(proj, out_dir)
+            self.assertTrue(first_res["ok"], first_res)
+            orig_hdr = (out_dir / "board_pins.h").read_text(encoding="utf-8")
+            orig_src = (out_dir / "bringup_test.c").read_text(encoding="utf-8")
+            self.assertNotIn("manual_checks += 1; passed += 1;", orig_src)
+            self.assertIn("manual_checks += 1;", orig_src)
+
+            calls: list[str] = []
+
+            def _bad_pins_client(messages):
+                calls.append(messages[0]["content"])
+                return {"content": "```c\n#ifndef BAD_H\n#define BAD_H\n/* broken */\n#endif\n```", "model": "bad-m"}
+
+            fail_res = generate_firmware_bundle(
+                proj,
+                out_dir,
+                llm_client_fn=_bad_pins_client,
+                max_llm_retries=0,
+                llm_model_name="bad-m",
+                llm_full_suite=True,
+            )
+            self.assertFalse(fail_res["ok"])
+            self.assertTrue(fail_res["llm"]["source_skipped"])
+            # pins 失败后不应再调用 bringup_test.c 生成（仅 1 次 pins + 1 次 report）
+            self.assertFalse(any("bringup_test.c" in c for c in calls))
+            self.assertNotIn("header", fail_res["files"])
+            self.assertNotIn("source", fail_res["files"])
+            # 正式目录原有合法头文件与源文件必须完好保留
+            self.assertEqual((out_dir / "board_pins.h").read_text(encoding="utf-8"), orig_hdr)
+            self.assertEqual((out_dir / "bringup_test.c").read_text(encoding="utf-8"), orig_src)
+
 
 if __name__ == "__main__":
     unittest.main()

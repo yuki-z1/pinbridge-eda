@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
+import tempfile
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -16,11 +19,39 @@ from pinbridge_eda.llm_client import (
     build_bringup_source_prompt,
     build_engineering_report_prompt,
     enhance_with_verification_loop,
+    sanitize_secrets_in_obj,
 )
 from pinbridge_eda.topology_engine import analyze_project
 from pinbridge_eda.verifier import check_c_syntax, resolve_verification_level, verify_generated_header
 
 _NON_IDENT_RE = re.compile(r"[^A-Za-z0-9_]+")
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """同目录临时文件原子写入文本，并在 Windows 瞬时句柄占用时短暂退避重试。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            delete=False,
+        ) as stream:
+            tmp = stream.name
+            stream.write(text)
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                tmp = None
+                return
+            except PermissionError:
+                if attempt >= 4:
+                    raise
+                time.sleep(0.02 * (attempt + 1))
+    finally:
+        if tmp is not None:
+            Path(tmp).unlink(missing_ok=True)
 
 
 def _sanitize_c_ident(name: str) -> str:
@@ -580,7 +611,7 @@ def render_bringup_test_c(analysis: dict[str, Any]) -> str:
         lines.append("    return (checked > 0 && failed == 0) ? PINBRIDGE_STATUS_MANUAL_CHECK : 0;")
         lines.append("}")
         lines.append("")
-        test_calls.append("    if (bringup_test_gpio_and_keys() == PINBRIDGE_STATUS_MANUAL_CHECK) { manual_checks += 1; passed += 1; }")
+        test_calls.append("    if (bringup_test_gpio_and_keys() == PINBRIDGE_STATUS_MANUAL_CHECK) { manual_checks += 1; }")
 
     if summary["i2c_bus_count"] > 0:
         lines.append("static int bringup_test_i2c_buses(void) {")
@@ -988,7 +1019,7 @@ def generate_firmware_bundle(
             blocking_reasons=blocking,
             block_category=block_category,
         )
-        report_file.write_text(report_text, encoding="utf-8")
+        _atomic_write_text(report_file, report_text)
         return {
             "ok": False,
             "blocked": True,
@@ -1065,38 +1096,61 @@ def generate_firmware_bundle(
     else:
         header_text = render_board_pins_h(analysis)
 
-    header_file.write_text(header_text, encoding="utf-8")
-    verify_res = verify_generated_header(header_text, analysis.get("mcu"))
+    committed_code_files: dict[str, str] = {}
+    with tempfile.TemporaryDirectory(dir=out_path, prefix=".pinbridge_stage_") as stage_tmp:
+        stage_dir = Path(stage_tmp)
+        stage_header = stage_dir / "board_pins.h"
+        stage_source = stage_dir / "bringup_test.c"
+        stage_header.write_text(header_text, encoding="utf-8")
+        verify_res = verify_generated_header(header_text, analysis.get("mcu"))
 
-    if llm_client_fn is not None and "bringup" in target_set:
-        source_text, source_rounds, source_fb = _generate_bringup_with_llm(
-            analysis,
-            header_file,
-            source_file,
-            header_text,
-            llm_client_fn,
-            max_retries=max_llm_retries,
-        )
-        if not source_fb:
-            source_text = prepend_llm_source_banner(
-                source_text,
-                llm_model_name or "configured-llm",
-                is_markdown=False,
+        if llm_client_fn is not None and "pins" in target_set and not verify_res.get("ok"):
+            syntax_res = {
+                "ok": False,
+                "verification_level": "failed",
+                "compiler": None,
+                "compiler_checked": False,
+                "compiler_output": "",
+                "errors": ["头文件网表一致性校验未通过，已停止下游 C 代码生成并保护已有正式产物"],
+            }
+            if llm_summary is not None and "bringup" in target_set:
+                llm_summary["source_ok"] = False
+                llm_summary["source_fallback"] = False
+                llm_summary["source_skipped"] = True
+        elif llm_client_fn is not None and "bringup" in target_set:
+            source_text, source_rounds, source_fb = _generate_bringup_with_llm(
+                analysis,
+                stage_header,
+                stage_source,
+                header_text,
+                llm_client_fn,
+                max_retries=max_llm_retries,
             )
-            generated_files.append("bringup")
-        source_file.write_text(source_text, encoding="utf-8")
-        syntax_res = check_c_syntax(header_file, source_file)
-        if trace_payload is not None:
-            trace_payload["source_rounds"] = source_rounds
-        if llm_summary is not None:
-            llm_summary["source_ok"] = bool(syntax_res.get("ok")) and not source_fb
-            llm_summary["source_fallback"] = source_fb
-    else:
-        source_text = render_bringup_test_c(analysis)
-        source_file.write_text(source_text, encoding="utf-8")
-        syntax_res = check_c_syntax(header_file, source_file)
+            if not source_fb:
+                source_text = prepend_llm_source_banner(
+                    source_text,
+                    llm_model_name or "configured-llm",
+                    is_markdown=False,
+                )
+                generated_files.append("bringup")
+            stage_source.write_text(source_text, encoding="utf-8")
+            syntax_res = check_c_syntax(stage_header, stage_source)
+            if trace_payload is not None:
+                trace_payload["source_rounds"] = source_rounds
+            if llm_summary is not None:
+                llm_summary["source_ok"] = bool(syntax_res.get("ok")) and not source_fb
+                llm_summary["source_fallback"] = source_fb
+        else:
+            source_text = render_bringup_test_c(analysis)
+            stage_source.write_text(source_text, encoding="utf-8")
+            syntax_res = check_c_syntax(stage_header, stage_source)
 
-    verification_level = resolve_verification_level(verify_res, syntax_res)
+        verification_level = resolve_verification_level(verify_res, syntax_res)
+        if verify_res.get("ok") and syntax_res.get("ok"):
+            _atomic_write_text(header_file, header_text)
+            _atomic_write_text(source_file, source_text)
+            committed_code_files["header"] = str(header_file)
+            committed_code_files["source"] = str(source_file)
 
     if llm_client_fn is not None and "report" in target_set:
         report_rounds: list[dict[str, Any]] = []
@@ -1164,10 +1218,11 @@ def generate_firmware_bundle(
 
     if trace_payload is not None:
         trace_file = out_path / "llm_trace.json"
-        trace_file.write_text(json.dumps(trace_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        sanitized_trace = sanitize_secrets_in_obj(trace_payload)
+        _atomic_write_text(trace_file, json.dumps(sanitized_trace, ensure_ascii=False, indent=2))
         extra_files["llm_trace"] = str(trace_file)
 
-    report_file.write_text(report_text, encoding="utf-8")
+    _atomic_write_text(report_file, report_text)
 
     llm_ok = True if llm_summary is None else llm_summary["ok"]
     bundle: dict[str, Any] = {
@@ -1185,8 +1240,7 @@ def generate_firmware_bundle(
         "syntax_check": syntax_res,
         "analysis": analysis,
         "files": {
-            "header": str(header_file),
-            "source": str(source_file),
+            **committed_code_files,
             "report": str(report_file),
             **extra_files,
             **view_files,

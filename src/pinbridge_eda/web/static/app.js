@@ -130,7 +130,7 @@
     locatePart: null,
     locateId: null,
     lastCheck: "--:--:--",
-    loadSeq: 0, checkSeq: 0, statusSeq: 0,
+    loadSeq: 0, checkSeq: 0, statusSeq: 0, diffSeq: 0, layoutSeq: 0,
     projectLoading: false,
     checkDone: false,
     running: false,
@@ -2722,30 +2722,37 @@
 
   function refreshLayoutCheck() {
     if (!S.projectPath || !S.layOn || S.projectLoading || !S.analyzeData) return;
-    var seq = S.loadSeq;
+    var seq = S.loadSeq, layReq = ++S.layoutSeq;
     var path = S.projectPath, kind = S.layKind;
     S.layData = null;
     renderLayoutPage();
-    Api.layoutCheck(path, kind).then(function (res) {
-      if (seq !== S.loadSeq || path !== S.projectPath || kind !== S.layKind) return;
+    return Api.layoutCheck(path, kind).then(function (res) {
+      if (layReq !== S.layoutSeq || seq !== S.loadSeq || path !== S.projectPath || kind !== S.layKind) return false;
       S.layData = res;
       renderLayoutPage();
+      return res;
     }).catch(function (err) {
-      if (seq !== S.loadSeq || path !== S.projectPath || kind !== S.layKind) return;
+      if (layReq !== S.layoutSeq || seq !== S.loadSeq || path !== S.projectPath || kind !== S.layKind) return false;
       toast(err.message || "图面扫描失败", "bad");
+      return false;
     });
   }
 
   function runDiffNow() {
-    if (!S.v1Path || !S.v2Path) { toast("请先选择 V1 与 V2 工程", "warn"); return; }
-    Api.diff(S.v1Path, S.v2Path, false, null).then(function (res) {
+    if (!S.v1Path || !S.v2Path) { toast("请先选择 V1 与 V2 工程", "warn"); return Promise.resolve(null); }
+    var v1 = S.v1Path, v2 = S.v2Path, reqId = ++S.diffSeq;
+    return Api.diff(v1, v2, false, null).then(function (res) {
+      if (reqId !== S.diffSeq || v1 !== S.v1Path || v2 !== S.v2Path) return null;
       S.diffData = res;
       S.hlPart = null; S.hlAll = false; S.hlTone = "warn";
       $("btnHlAll").textContent = "画布高亮改动";
       renderDiffPage();
       toast("改版对比完成");
+      return res;
     }).catch(function (err) {
+      if (reqId !== S.diffSeq || v1 !== S.v1Path || v2 !== S.v2Path) return null;
       toast(err.message || "改版对比失败", "bad");
+      return null;
     });
   }
 
@@ -2813,6 +2820,7 @@
       S.customDiffProjects.unshift({ label: label, name: label, path: clean });
       if (target === "v1") S.v1Path = clean;
       else S.v2Path = clean;
+      S.diffSeq++;
       renderDiffSelectors();
       S.diffData = null;
       S.hlPart = null; S.hlAll = false; S.hlTone = "warn";

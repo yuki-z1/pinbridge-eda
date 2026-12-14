@@ -466,6 +466,152 @@ class TestExamplesAndBenchmark(unittest.TestCase):
                         self.assertTrue(any("stroke-dasharray" in e.attrib for e in svg.iter()))
                         self.assertRegex(" ".join(svg.itertext()), r"\d+(?:\.\d+)? mm\b")
 
+    def test_llm_malformed_json_truncated_sse_and_code_fence_extraction(self) -> None:
+        """蓝图 #11：非对象 JSON、空 choices、无 [DONE] 截断流统一抛 LlmClientError；围栏提取容忍嵌套反引号与拦截未闭合截断。"""
+        import io as _io
+
+        from pinbridge_eda.llm_client import LlmClientError, _extract_code_block
+
+        class _BytesResp:
+            def __init__(self, body: bytes, ctype: str = "application/json") -> None:
+                self._body = body
+                self.headers = {"Content-Type": ctype}
+                self._lines = _io.BytesIO(body)
+
+            def read(self) -> bytes:
+                return self._body
+
+            def readline(self) -> bytes:
+                return self._lines.readline()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        class _Opener:
+            def __init__(self, resp: _BytesResp) -> None:
+                self._resp = resp
+
+            def open(self, _req, timeout=120):
+                return self._resp
+
+        for bad_body in (b"[]", b"{}", b'{"choices": []}', b'{"choices":[{"finish_reason":"length","message":{"content":"half"}}]}'):
+            with patch("pinbridge_eda.llm_client.urllib.request.build_opener", return_value=_Opener(_BytesResp(bad_body))):
+                with self.assertRaises(LlmClientError):
+                    chat_completion(
+                        "https://api.openai.com/v1",
+                        "sk-test-12345678",
+                        "gpt-test",
+                        [{"role": "user", "content": "hi"}],
+                        retry_policy="none",
+                    )
+
+        # 缺失 [DONE] 且无 finish_reason="stop" 的中断 SSE 流
+        trunc_sse = b'data: {"model":"m","choices":[{"delta":{"content":"int x;"}}]}\n'
+        with patch(
+            "pinbridge_eda.llm_client.urllib.request.build_opener",
+            return_value=_Opener(_BytesResp(trunc_sse, "text/event-stream")),
+        ):
+            with self.assertRaises(LlmClientError):
+                chat_completion(
+                    "https://api.openai.com/v1",
+                    "sk-test-12345678",
+                    "gpt-test",
+                    [{"role": "user", "content": "hi"}],
+                    retry_policy="none",
+                )
+
+        # 代码块内注释含 ``` 且存在未闭合半截围栏时的提取行为
+        nested_md = "说明：\n```c\n#ifndef H\n/* 示例 ``` */\n#define A 1\n#endif\n```"
+        self.assertIn("#define A 1", _extract_code_block(nested_md))
+        self.assertEqual(_extract_code_block("```c\n#ifndef UNCLOSED\n#define X 1"), "")
+
+    def test_peripheral_driver_prompt_preserves_software_gpio_false(self) -> None:
+        """蓝图 #12（Prompt 侧）：peripheral_driver 必须保留 software_gpio=False 并在 dedicated_non_gpio_pins 列出。"""
+        from pinbridge_eda.llm_client import build_advanced_feature_prompt
+
+        ex01 = _REPO_ROOT / "examples" / "01_normal_stm32_board"
+        ana = analyze_project(ex01)
+        msgs = build_advanced_feature_prompt("peripheral_driver", ana, board_pins_h=render_board_pins_h(ana))
+        ctx_json = json.loads(msgs[1]["content"].split("`peripherals_summary`）：\n", 1)[1])
+        self.assertTrue(ctx_json["dedicated_non_gpio_pins"], "应当识别出 NRST/BOOT0/SWD 等专用脚")
+        all_grouped = [item for grp in ctx_json["peripherals_summary"].values() for item in grp]
+        self.assertTrue(any(item.get("software_gpio") is False for item in all_grouped))
+
+    def test_benchmark_static_only_not_counted_as_compiled_and_merge_blocks_mismatch(self) -> None:
+        """蓝图 #13：无编译器时 static_only 不计入编译通过厂商数；--merge 拒绝跨工程混并；大写 SK-SP- 仍被拦截且脱敏密钥。"""
+        config_path = _REPO_ROOT / "benchmarks" / "models_matrix.example.json"
+        examples_root = _REPO_ROOT / "examples"
+        ex01 = examples_root / "01_normal_stm32_board"
+        ex03_v2 = examples_root / "03_revision_v1_v2" / "v2"
+        valid_header = render_board_pins_h(analyze_project(ex01))
+
+        def _mock_factory(entry):
+            def _client(_messages):
+                return {
+                    "content": f"```c\n{valid_header}\n```",
+                    "model": entry["model"],
+                    "usage": {"total_tokens": 100},
+                    "latency_ms": 10.0,
+                }
+
+            return _client
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            # 1) 无编译器环境下，static_only 不计入 passed_vendor_count
+            with patch("pinbridge_eda.verifier._detect_c_compiler", return_value=None):
+                no_cc_summary = run_benchmark.run_benchmark_suite(
+                    config_path=config_path,
+                    examples_root=examples_root,
+                    out_dir=tmp_path / "no_cc",
+                    provider_filter={"deepseek_economy"},
+                    dry_run=False,
+                    client_factory=_mock_factory,
+                )
+            self.assertTrue(no_cc_summary["models"][0]["c_syntax_ok"])
+            self.assertFalse(no_cc_summary["models"][0]["compiler_checked"])
+            self.assertEqual(no_cc_summary["passed_vendor_count"], 0)
+            self.assertEqual(no_cc_summary["tier_summary"]["economy"]["compiled_ok"], 0)
+            self.assertEqual(no_cc_summary["tier_summary"]["economy"]["static_only"], 1)
+
+            # 2) 对不同工程启用 --merge 必须抛 ValueError 阻止混并
+            with self.assertRaises(ValueError):
+                run_benchmark.run_benchmark_suite(
+                    config_path=config_path,
+                    examples_root=examples_root,
+                    out_dir=tmp_path / "no_cc",
+                    project_path=ex03_v2,
+                    provider_filter={"deepseek_economy"},
+                    dry_run=True,
+                    merge=True,
+                )
+
+            # 3) 大写 SK-SP- 仍触发合规拦截；异常场景不泄露密钥
+            with patch.dict(os.environ, {"DASHSCOPE_API_KEY": "  SK-SP-UPPERCASE-KEY  "}):
+                upper_policy = run_benchmark.run_benchmark_suite(
+                    config_path=config_path,
+                    examples_root=examples_root,
+                    out_dir=tmp_path / "upper_policy",
+                    provider_filter={"aliyun_qwen_flagship"},
+                    dry_run=False,
+                )
+            self.assertEqual(upper_policy["models"][0]["status"], "blocked_policy")
+
+            with patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-secret-leak-check-9999"}):
+                with patch("pinbridge_eda.llm_client.make_openai_client", side_effect=RuntimeError("boom sk-secret-leak-check-9999")):
+                    err_sum = run_benchmark.run_benchmark_suite(
+                        config_path=config_path,
+                        examples_root=examples_root,
+                        out_dir=tmp_path / "err_leak",
+                        provider_filter={"deepseek_economy"},
+                        dry_run=False,
+                    )
+            self.assertEqual(err_sum["models"][0]["status"], "error")
+            self.assertNotIn("sk-secret-leak-check-9999", err_sum["models"][0]["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

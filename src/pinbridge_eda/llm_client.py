@@ -191,23 +191,45 @@ def dedupe_model_ids(models: Iterable[Any]) -> list[str]:
     return result
 
 
-def _sanitize_secret(text: str, api_key: str) -> str:
-    """脱敏文本中可能误包含的明文 API Key 与 Bearer 凭据。"""
+def _sanitize_secret(text: str, api_key: str = "") -> str:
+    """脱敏文本中可能误包含的明文 API Key、常见 sk- 密钥与 Bearer 凭据。"""
     cleaned = str(text or "")
     key_clean = (api_key or "").strip()
     if key_clean:
         cleaned = cleaned.replace(key_clean, "[REDACTED]")
     cleaned = re.sub(r"(?i)(Bearer\s+)[^\s,;\"']+", r"\1[REDACTED]", cleaned)
+    cleaned = re.sub(r"(?i)(x-api-key[\"']?\s*[:=]\s*[\"']?)[^\s,;\"']+", r"\1[REDACTED]", cleaned)
+    cleaned = re.sub(r"(?i)\bsk-(?:sp-)?[A-Za-z0-9_-]{8,}\b", "[REDACTED]", cleaned)
     return cleaned
+
+
+def sanitize_secrets_in_obj(obj: Any, secrets: Iterable[str] = ()) -> Any:
+    """递归脱敏嵌套字典/列表中的敏感密钥与鉴权凭据。"""
+    secret_list = [str(s).strip() for s in (secrets or ()) if str(s or "").strip()]
+    if isinstance(obj, str):
+        out = obj
+        for sec in secret_list:
+            out = out.replace(sec, "[REDACTED]")
+        return _sanitize_secret(out)
+    if isinstance(obj, list):
+        return [sanitize_secrets_in_obj(item, secret_list) for item in obj]
+    if isinstance(obj, dict):
+        return {k: sanitize_secrets_in_obj(v, secret_list) for k, v in obj.items()}
+    return obj
 
 
 class LlmClientError(RuntimeError):
     """大模型 HTTP 请求或响应解析异常。"""
 
 
+def is_subscription_api_key(api_key: str) -> bool:
+    """大小写无关判断密钥是否属于 Coding Plan / Token Plan 订阅密钥（sk-sp-）。"""
+    return (api_key or "").strip().lower().startswith("sk-sp-")
+
+
 def is_subscription_endpoint(base_url: str) -> bool:
     """判断给定 Base URL 是否为官方 Coding Plan / Token Plan 订阅专属端点。"""
-    parsed = urllib.parse.urlparse(base_url.strip())
+    parsed = urllib.parse.urlparse((base_url or "").strip().lower())
     host = (parsed.hostname or "").lower()
     path = parsed.path.rstrip("/").lower()
     if any(tag in host for tag in ("coding.dashscope", "coding-intl.dashscope", "token-plan")):
@@ -215,6 +237,18 @@ def is_subscription_endpoint(base_url: str) -> bool:
     if any(seg in path for seg in ("/apps/anthropic", "/api/coding", "/token-plan", "/coding/v")):
         return True
     return False
+
+
+def check_benchmark_eligibility(api_key: str, base_url: str) -> tuple[bool, str]:
+    """统一跑分合规资格校验：拦截所有大小写 sk-sp- 变体与订阅专属端点。"""
+    if is_subscription_api_key(api_key) or is_subscription_endpoint(base_url):
+        return (
+            False,
+            "合规拦截：检测到 Token Plan / Coding Plan 订阅密钥（sk-sp-）或订阅专属端点。"
+            "订阅套餐仅限个人在官方许可编程宿主内交互使用，严禁用于 bench 自动化批量压测；"
+            "压测请改用按量 API Key 与标准按量端点。",
+        )
+    return True, ""
 
 
 def check_subscription_endpoint_mismatch(
@@ -226,7 +260,7 @@ def check_subscription_endpoint_mismatch(
     """检测订阅套餐密钥（如 sk-sp-）是否误指向了普通按量付费端点。"""
     key_clean = (api_key or "").strip()
     url_clean = (base_url or "").strip()
-    is_sub_key = key_clean.startswith("sk-sp-")
+    is_sub_key = is_subscription_api_key(key_clean)
     is_sub_url = is_subscription_endpoint(url_clean) if url_clean else False
 
     if is_sub_key and not is_sub_url:
@@ -433,12 +467,14 @@ def _parse_sse_stream_lines(
     is_anthropic: bool,
     fallback_model: str = "",
     deadline: float | None = None,
-) -> tuple[str, str, dict[str, Any], bool]:
-    """逐行解析 OpenAI / Anthropic SSE 流式响应，忽略思维链文本并在超总时长时及时止损。"""
+) -> tuple[str, str, dict[str, Any], bool, bool, str | None]:
+    """逐行解析 OpenAI / Anthropic SSE 流式响应，忽略思维链并记录结束与截断状态。"""
     parts: list[str] = []
     resolved_model = fallback_model
     usage: dict[str, Any] = {}
     hit_deadline = False
+    saw_done = False
+    finish_reason: str | None = None
 
     for raw_line in lines_iter:
         if deadline is not None and time.perf_counter() > deadline:
@@ -453,16 +489,17 @@ def _parse_sse_stream_lines(
         if not line.startswith("data:"):
             continue
         data_str = line[5:].strip()
-        if not data_str or data_str == "[DONE]":
-            if data_str == "[DONE]":
-                break
+        if not data_str:
             continue
+        if data_str == "[DONE]":
+            saw_done = True
+            break
         try:
             evt = json.loads(data_str)
         except json.JSONDecodeError:
             continue
         if not isinstance(evt, dict):
-            continue
+            raise LlmClientError("模型流式响应事件结构异常（非 JSON 对象）")
 
         if is_anthropic:
             etype = str(evt.get("type") or "")
@@ -478,8 +515,13 @@ def _parse_sse_stream_lines(
                 if isinstance(delta, dict) and delta.get("type") in {None, "text_delta"} and delta.get("text") is not None:
                     parts.append(str(delta.get("text")))
             elif etype == "message_delta":
+                delta = evt.get("delta")
+                if isinstance(delta, dict) and delta.get("stop_reason"):
+                    finish_reason = str(delta["stop_reason"])
                 if isinstance(evt.get("usage"), dict):
                     usage.update(evt["usage"])
+            elif etype == "message_stop":
+                saw_done = True
             elif evt.get("error"):
                 err_obj = evt.get("error")
                 err_msg = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)
@@ -493,19 +535,47 @@ def _parse_sse_stream_lines(
                 err_obj = evt.get("error")
                 err_msg = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)
                 raise LlmClientError(f"模型流式返回错误: {err_msg or '未知错误'}")
-            choices = evt.get("choices") or []
-            if choices and isinstance(choices[0], dict):
-                delta = choices[0].get("delta") or {}
-                if isinstance(delta, dict) and delta.get("content") is not None:
-                    text_piece = _extract_message_text(delta.get("content"))
-                    if text_piece:
-                        parts.append(text_piece)
-                elif isinstance(choices[0].get("message"), dict):
-                    msg_text = _extract_message_text(choices[0]["message"].get("content"))
-                    if msg_text and not parts:
-                        parts.append(msg_text)
+            choices = evt.get("choices")
+            if choices is not None:
+                if not isinstance(choices, list):
+                    raise LlmClientError("模型流式响应 choices 字段格式异常")
+                if choices:
+                    if not isinstance(choices[0], dict):
+                        raise LlmClientError("模型流式响应 choice 项格式异常")
+                    if choices[0].get("finish_reason"):
+                        finish_reason = str(choices[0]["finish_reason"])
+                    delta = choices[0].get("delta")
+                    if delta is not None:
+                        if not isinstance(delta, dict):
+                            raise LlmClientError("模型流式响应 delta 字段格式异常")
+                        if delta.get("content") is not None:
+                            text_piece = _extract_message_text(delta.get("content"))
+                            if text_piece:
+                                parts.append(text_piece)
+                    elif isinstance(choices[0].get("message"), dict):
+                        msg_text = _extract_message_text(choices[0]["message"].get("content"))
+                        if msg_text and not parts:
+                            parts.append(msg_text)
 
-    return "".join(parts), resolved_model, usage, hit_deadline
+    if deadline is not None and not hit_deadline and time.perf_counter() > deadline:
+        hit_deadline = True
+    return "".join(parts), resolved_model, usage, hit_deadline, saw_done, finish_reason
+
+
+def _validate_sse_completion(
+    hit_deadline: bool,
+    saw_done: bool,
+    finish_reason: str | None,
+    total_budget: float | None,
+) -> None:
+    if hit_deadline:
+        raise LlmClientError(
+            f"模型生成总耗时超过 {int(total_budget or 0)}s，流式输出未正常完成，已自动中止。建议切换响应更快的模型。"
+        )
+    if finish_reason in {"length", "max_tokens"}:
+        raise LlmClientError(f"模型流式输出因达到长度上限被截断（{finish_reason}），请重试或调大输出上限。")
+    if not saw_done and finish_reason not in {"stop", "end_turn"}:
+        raise LlmClientError("模型流式响应异常提前中断（未收到结束标记 [DONE]）")
 
 
 def chat_completion(
@@ -632,16 +702,13 @@ def chat_completion(
                                 break
                             yield line
 
-                    content, resolved_model, usage, hit_deadline = _parse_sse_stream_lines(
+                    content, resolved_model, usage, hit_deadline, saw_done, finish_reason = _parse_sse_stream_lines(
                         _iter_lines(),
                         is_anthropic=is_anthropic,
                         fallback_model=model,
                         deadline=deadline,
                     )
-                    if hit_deadline and not content.strip():
-                        raise LlmClientError(
-                            f"模型生成总耗时超过 {int(total_budget or 0)}s 且未输出正文（可能思考耗时过长），已自动中止。建议在「模型设置」切换响应更快的模型。"
-                        )
+                    _validate_sse_completion(hit_deadline, saw_done, finish_reason, total_budget)
                     latency_ms = round((time.perf_counter() - started) * 1000, 1)
                     return {
                         "content": content,
@@ -695,16 +762,13 @@ def chat_completion(
 
         stripped_text = body_text.lstrip()
         if stripped_text.startswith("data:"):
-            content, resolved_model, usage, hit_deadline = _parse_sse_stream_lines(
+            content, resolved_model, usage, hit_deadline, saw_done, finish_reason = _parse_sse_stream_lines(
                 stripped_text.splitlines(),
                 is_anthropic=is_anthropic,
                 fallback_model=model,
                 deadline=deadline,
             )
-            if hit_deadline and not content.strip():
-                raise LlmClientError(
-                    f"模型生成总耗时超过 {int(total_budget or 0)}s 且未输出正文，已自动中止。建议切换响应更快的模型。"
-                )
+            _validate_sse_completion(hit_deadline, saw_done, finish_reason, total_budget)
             latency_ms = round((time.perf_counter() - started) * 1000, 1)
             return {
                 "content": content,
@@ -719,24 +783,41 @@ def chat_completion(
         except json.JSONDecodeError as exc:
             raise LlmClientError(f"响应非有效 JSON: {exc.msg}") from exc
 
+        if not isinstance(data, dict):
+            raise LlmClientError("模型响应 JSON 顶层结构异常（非对象）")
+        if data.get("error"):
+            err_obj = data.get("error")
+            err_msg = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)
+            raise LlmClientError(_sanitize_secret(f"模型返回错误: {err_msg or '未知错误'}", api_key))
+
         content = ""
         if is_anthropic:
-            blocks = data.get("content") or []
+            if data.get("stop_reason") == "max_tokens":
+                raise LlmClientError("模型输出因达到长度上限被截断（max_tokens）")
+            blocks = data.get("content")
+            if not isinstance(blocks, list):
+                raise LlmClientError("模型响应缺少有效的 content 列表")
             content = "".join(
                 str(b.get("text") or "")
                 for b in blocks
                 if isinstance(b, dict) and b.get("type") in {None, "text", "output_text"}
             )
         else:
-            choices = data.get("choices") or []
-            if choices and isinstance(choices[0], dict):
-                msg_obj = choices[0].get("message") or {}
-                content = _extract_message_text(msg_obj.get("content"))
+            choices = data.get("choices")
+            if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                raise LlmClientError("模型响应缺少有效的 choices 字段")
+            if choices[0].get("finish_reason") == "length":
+                raise LlmClientError("模型输出因达到长度上限被截断（length）")
+            msg_obj = choices[0].get("message")
+            if not isinstance(msg_obj, dict):
+                raise LlmClientError("模型响应缺少有效的 message 对象")
+            content = _extract_message_text(msg_obj.get("content"))
 
+        raw_usage = data.get("usage")
         return {
             "content": content,
-            "model": data.get("model", model),
-            "usage": data.get("usage", {}),
+            "model": str(data.get("model") or model),
+            "usage": raw_usage if isinstance(raw_usage, dict) else {},
             "latency_ms": latency_ms,
         }
 
@@ -786,8 +867,45 @@ def build_compact_topology_prompt(analysis: dict[str, Any]) -> list[dict[str, st
 
 
 def _extract_code_block(text: str) -> str:
-    match = _CODE_FENCE_RE.search(text)
-    return match.group(1).strip() if match else text.strip()
+    """稳健提取代码围栏内容：容忍嵌套三反引号注释与多代码块，拦截未闭合半截断围栏。"""
+    raw = text or ""
+    lines = raw.splitlines()
+    blocks: list[tuple[str, str]] = []
+    in_fence = False
+    fence_lang = ""
+    buf: list[str] = []
+
+    for line in lines:
+        stripped = line.strip()
+        if not in_fence:
+            m = re.match(r"^```([A-Za-z0-9_+-]*)\s*$", stripped)
+            if m:
+                in_fence = True
+                fence_lang = m.group(1).strip().lower()
+                buf = []
+                continue
+        else:
+            if stripped == "```":
+                blocks.append((fence_lang, "\n".join(buf).strip()))
+                in_fence = False
+                fence_lang = ""
+                buf = []
+                continue
+            buf.append(line)
+
+    if blocks:
+        def _score(item: tuple[str, str]) -> tuple[int, int, int]:
+            lang, body = item
+            is_c_lang = 1 if lang in {"c", "h", "cpp", ""} else 0
+            has_c_markers = 1 if any(k in body for k in ("#ifndef", "#include", "@pinbridge", "int main")) else 0
+            return (has_c_markers, is_c_lang, len(body))
+
+        _best_lang, best_body = max(blocks, key=_score)
+        return best_body
+
+    if in_fence:
+        return ""
+    return raw.strip()
 
 
 def _unwrap_markdown_fence(text: str) -> str:
@@ -949,6 +1067,7 @@ def build_advanced_feature_prompt(
             "pin_name": p.get("pin_name"),
             "net": p.get("net"),
             "role": p.get("role"),
+            "software_gpio": p.get("software_gpio"),
             "peers": [
                 f"{x.get('designator')}({x.get('name')})"
                 for x in (p.get("peers") or [])[:4]

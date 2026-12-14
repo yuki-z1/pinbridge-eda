@@ -268,6 +268,26 @@ const result = name => ({analysis:{project_name:name,project_health:{has_schemat
   assert.equal(getActiveViewLabel("pins"),"X");
   assert.match(computePackZipLabel(files),/X.*Y/);
   assert.match(computePackZipLabel(files.concat({isLlm:false})),/X.*Y/);
+  // 蓝图 #14 (前端竞态): diffSeq / layoutSeq 阻止旧响应覆盖新状态
+  S.v1Path = "v1A"; S.v2Path = "v2A";
+  let resolveOldDiff, resolveOldLayout;
+  Api.diff = () => new Promise(resolve => resolveOldDiff = resolve);
+  const oldDiff = runDiffNow();
+  S.v1Path = "v1B"; S.v2Path = "v2B";
+  Api.diff = () => Promise.resolve({has_semantic_changes:true,v2_project:"latestB"});
+  await runDiffNow();
+  resolveOldDiff({has_semantic_changes:false,v2_project:"staleA"});
+  await oldDiff;
+  assert.equal(S.diffData.v2_project,"latestB");
+  S.projectPath = "projX"; S.layKind = "pcb"; S.layOn = true; S.projectLoading = false;
+  S.analyzeData = {analysis:{project_name:"projX"}};
+  Api.layoutCheck = () => new Promise(resolve => resolveOldLayout = resolve);
+  const oldLayout = refreshLayoutCheck();
+  Api.layoutCheck = () => Promise.resolve({ok:true,tag:"newLay"});
+  await refreshLayoutCheck();
+  resolveOldLayout({ok:true,tag:"staleLay"});
+  await oldLayout;
+  assert.equal(S.layData.tag,"newLay");
 })().catch(err => { console.error(err); process.exitCode=1; });
 """)
         subprocess.run([node, "-"], input=script, encoding="utf-8", check=True, timeout=10)
@@ -1732,6 +1752,63 @@ assert.equal(getPcbVisionBannerState(board).tone, 'warn');
         self.assertIn("updateCheckLocateVisuals()", diag_block)
         self.assertNotIn("renderCheckPage()", diag_block)
         self.assertIn("avail.canAutoSync", diag_block)
+
+    def test_storage_permission_retry_and_web_gates_and_isolation(self) -> None:
+        """蓝图 #12(Web门禁) & #14：os.replace 遇 PermissionError 重试、高级驱动阻断故障板、生成目录隔离与透传 verification_level、空连接测试判失败。"""
+        from pinbridge_eda.web import service, storage
+
+        # 1) storage._write_json 对 Windows 瞬时 PermissionError 进行退避重试
+        target_json = storage.get_data_dir() / "retry_test.json"
+        real_replace = storage.os.replace
+        calls = {"n": 0}
+
+        def _flaky_replace(src, dst):
+            calls["n"] += 1
+            if calls["n"] <= 2:
+                raise PermissionError("simulated AV lock")
+            return real_replace(src, dst)
+
+        with patch.object(storage.os, "replace", side_effect=_flaky_replace), patch.object(storage.time, "sleep"):
+            storage._write_json(target_json, {"ok": True})
+        self.assertEqual(calls["n"], 3)
+        self.assertEqual(json.loads(target_json.read_text(encoding="utf-8")), {"ok": True})
+
+        # 2) run_generate 透传 verification_level 且同名目录工程生成输出目录互相隔离
+        ex01 = ROOT / "examples" / "01_normal_stm32_board"
+        g1 = service.run_generate(str(ex01))
+        g2 = service.run_generate(str(ex01))
+        self.assertIn(g1.get("verification_level"), ("compiled", "static_only"))
+        self.assertNotEqual(g1.get("output_dir"), g2.get("output_dir"))
+
+        # 3) 故障板调用 peripheral_driver 高级功能被门禁阻断
+        save_code, _ = self._post_json(
+            "/api/models",
+            {
+                "action": "save",
+                "kind": "preset",
+                "preset": "deepseek",
+                "api_key": "sk-gate-adv-test-001",
+                "models": ["deepseek-chat"],
+                "selected_model": "deepseek-chat",
+            },
+        )
+        self.assertEqual(save_code, 200)
+        ex02 = ROOT / "examples" / "02_faulty_diagnostics_board"
+        adv_code, adv_res = self._post_json(
+            "/api/advanced-feature",
+            {"project_path": str(ex02), "feature_id": "peripheral_driver"},
+        )
+        self.assertEqual(adv_code, 400)
+        self.assertFalse(adv_res["ok"])
+
+        # 4) 模型连接测试返回空正文必须判定 ok=False
+        models_store = storage.load_models_store()
+        active_id = models_store["active"]["id"]
+        with patch("pinbridge_eda.web.service.make_openai_client", return_value=lambda _m: {"content": "   ", "model": "deepseek-chat", "latency_ms": 12}):
+            t_code, t_res = self._post_json("/api/models", {"action": "test", "id": active_id})
+        self.assertEqual(t_code, 200)
+        self.assertFalse(t_res["ok"])
+        self.assertIn("为空", t_res["message"])
 
 
 if __name__ == "__main__":

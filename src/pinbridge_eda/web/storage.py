@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -51,7 +52,15 @@ def _write_json(path: Path, payload: Any) -> None:
                                          delete=False) as stream:
             tmp = stream.name
             json.dump(payload, stream, ensure_ascii=False, indent=2)
-        os.replace(tmp, path)
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                tmp = None
+                return
+            except PermissionError:
+                if attempt >= 4:
+                    raise
+                time.sleep(0.02 * (attempt + 1))
     finally:
         if tmp is not None:
             Path(tmp).unlink(missing_ok=True)

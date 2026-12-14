@@ -38,6 +38,7 @@ from pinbridge_eda.eda_bridge import (
 from pinbridge_eda.eprj3_parser import parse_eprj3_project
 from pinbridge_eda.epro2_loader import Epro2FormatError, MAX_EPRO2_ARCHIVE_BYTES, is_epro2_path
 from pinbridge_eda.firmware_gen import (
+    _classify_blocking_gate,
     generate_firmware_bundle,
     prepend_llm_source_banner,
     render_board_pins_h,
@@ -1002,7 +1003,8 @@ def run_generate(
     t0 = time.monotonic()
     validated = validate_project_path(project_path)
     base_slug = _slugify(validated.stem if validated.is_file() else validated.name)
-    out_dir = get_data_dir() / "runs" / (f"{base_slug}_llm" if use_llm else base_slug)
+    run_id = secrets.token_hex(4)
+    out_dir = get_data_dir() / "runs" / (f"{base_slug}_llm_{run_id}" if use_llm else f"{base_slug}_{run_id}")
 
     llm_client_fn = None
     active_model_used: dict[str, Any] | None = None
@@ -1072,6 +1074,8 @@ def run_generate(
         "blocking_reasons": bundle.get("blocking_reasons") or [],
         "guidance_zh": bundle.get("guidance_zh") or "",
         "pcb_skipped": bool(bundle.get("pcb_skipped")),
+        "verification_level": bundle.get("verification_level"),
+        "power_on_review": bundle.get("power_on_review"),
         "verification": bundle.get("verification"),
         "syntax_check": bundle.get("syntax_check"),
         "llm": bundle.get("llm"),
@@ -1161,6 +1165,10 @@ def run_advanced_feature(
     health = analysis.get("project_health") or {}
     if health.get("is_orphan_index") or not health.get("has_schematics"):
         raise ValueError("当前工程缺少配套原理图文件，请先打开完整工程文件夹后再使用高级功能")
+    if feat["content_type"] == "c":
+        _block_cat, blocking, guidance_zh = _classify_blocking_gate(analysis)
+        if blocking:
+            raise ValueError(guidance_zh or blocking[0])
 
     board_pins_h = ""
     if feature_id == "peripheral_driver":
@@ -1822,6 +1830,14 @@ def _apply_model_action(payload: dict[str, Any], action: str) -> dict[str, Any]:
             resp = client_fn([{"role": "user", "content": "请仅回复OK"}])
             latency_ms = int(resp.get("latency_ms") or round((time.monotonic() - t0) * 1000))
             reply_text = str(resp.get("content") or "").strip()
+            if not reply_text:
+                return {
+                    "ok": False,
+                    "latency_ms": latency_ms,
+                    "model": str(resp.get("model") or model_name),
+                    "error": "模型返回内容为空",
+                    "message": "连接测试失败：模型返回内容为空",
+                }
             return {
                 "ok": True,
                 "latency_ms": latency_ms,

@@ -10,11 +10,13 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import sys
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -28,9 +30,10 @@ from pinbridge_eda.diff_engine import diff_projects  # noqa: E402
 from pinbridge_eda.firmware_gen import generate_firmware_bundle, render_bringup_test_c  # noqa: E402
 from pinbridge_eda.llm_client import (  # noqa: E402
     build_compact_topology_prompt,
+    check_benchmark_eligibility,
     enhance_with_verification_loop,
-    is_subscription_endpoint,
     make_openai_client,
+    sanitize_secrets_in_obj,
 )
 from pinbridge_eda.topology_engine import analyze_project  # noqa: E402
 from pinbridge_eda.verifier import check_c_syntax  # noqa: E402
@@ -87,15 +90,69 @@ def _sanitize_text_paths(text: str, extra_roots: list[Path] | None = None) -> st
     return cleaned
 
 
-def _sanitize_obj_paths(obj: Any, extra_roots: list[Path] | None = None) -> Any:
-    """递归脱敏字典与列表中的所有字符串绝对路径。"""
+def _sanitize_obj_paths(
+    obj: Any,
+    extra_roots: list[Path] | None = None,
+    secrets: list[str] | None = None,
+) -> Any:
+    """递归脱敏字典与列表中的所有字符串绝对路径与潜在敏感凭据。"""
     if isinstance(obj, str):
-        return _sanitize_text_paths(obj, extra_roots=extra_roots)
+        return sanitize_secrets_in_obj(_sanitize_text_paths(obj, extra_roots=extra_roots), secrets or ())
     if isinstance(obj, list):
-        return [_sanitize_obj_paths(item, extra_roots=extra_roots) for item in obj]
+        return [_sanitize_obj_paths(item, extra_roots=extra_roots, secrets=secrets) for item in obj]
     if isinstance(obj, dict):
-        return {k: _sanitize_obj_paths(v, extra_roots=extra_roots) for k, v in obj.items()}
+        return {k: _sanitize_obj_paths(v, extra_roots=extra_roots, secrets=secrets) for k, v in obj.items()}
     return obj
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """同目录临时文件原子落盘，并在 Windows 瞬时句柄占用时短暂退避重试。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            delete=False,
+        ) as stream:
+            tmp = stream.name
+            stream.write(text)
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                tmp = None
+                return
+            except PermissionError:
+                if attempt >= 4:
+                    raise
+                time.sleep(0.02 * (attempt + 1))
+    finally:
+        if tmp is not None:
+            Path(tmp).unlink(missing_ok=True)
+
+
+def _compute_project_fingerprint(
+    analysis: dict[str, Any],
+    target_project: str,
+    raw_esch_chars: int,
+) -> str:
+    """计算评测工程的确定性内容指纹，防止 --merge 跨工程混并成绩。"""
+    mcu = analysis.get("mcu") or {}
+    pins_sig = [
+        [str(p.get("pin_num") or ""), str(p.get("net") or ""), str(p.get("role") or "")]
+        for p in (mcu.get("pins") or [])
+    ]
+    payload = {
+        "target_project": target_project,
+        "raw_esch_chars": int(raw_esch_chars or 0),
+        "component_count": int(analysis.get("component_count") or 0),
+        "net_count": int(analysis.get("net_count") or 0),
+        "mcu": [str(mcu.get("designator") or ""), str(mcu.get("name") or "")],
+        "pins": pins_sig,
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
 def _measure_raw_esch_chars(project_path: Path) -> int:
@@ -170,15 +227,22 @@ def _compute_aggregates(models: list[dict[str, Any]]) -> dict[str, Any]:
         vendor = str(row.get("vendor") or row.get("id") or "").strip()
         if vendor and vendor not in evaluated_vendors:
             evaluated_vendors.append(vendor)
-        if vendor and row.get("passed_final") and row.get("c_syntax_ok") and vendor not in passed_vendors:
+        compiled_ok = bool(row.get("c_syntax_ok") and row.get("compiler_checked"))
+        if vendor and row.get("passed_final") and compiled_ok and vendor not in passed_vendors:
             passed_vendors.append(vendor)
 
         t = str(row.get("tier") or "economy")
-        bucket = tier_summary.setdefault(t, {"evaluated": 0, "pass_at_1": 0, "passed_final": 0, "c_syntax_ok": 0})
+        bucket = tier_summary.setdefault(
+            t,
+            {"evaluated": 0, "pass_at_1": 0, "passed_final": 0, "c_syntax_ok": 0, "compiled_ok": 0, "static_only": 0},
+        )
         bucket["evaluated"] += 1
         bucket["pass_at_1"] += 1 if row.get("pass_at_1") else 0
         bucket["passed_final"] += 1 if row.get("passed_final") else 0
         bucket["c_syntax_ok"] += 1 if row.get("c_syntax_ok") else 0
+        bucket["compiled_ok"] += 1 if compiled_ok else 0
+        if row.get("c_syntax_ok") and not row.get("compiler_checked"):
+            bucket["static_only"] += 1
 
     return {
         "tier_summary": tier_summary,
@@ -275,6 +339,7 @@ def _evaluate_single_model(
     effective_proxy = _resolve_entry_proxy(entry, proxy_url)
     proxy_mode = _proxy_mode_label(effective_proxy)
 
+    api_key = ""
     try:
         if client_factory is not None:
             resolved_entry = {
@@ -286,7 +351,7 @@ def _evaluate_single_model(
             }
             client_fn = client_factory(resolved_entry)
         else:
-            api_key = os.environ.get(env_key, "")
+            api_key = os.environ.get(env_key, "").strip()
             if not api_key:
                 return {
                     "id": entry_id,
@@ -298,7 +363,8 @@ def _evaluate_single_model(
                     "status": "skipped",
                     "reason": f"未设置环境变量 {env_key}",
                 }
-            if api_key.strip().startswith("sk-sp-") or is_subscription_endpoint(base_url):
+            eligible, reason = check_benchmark_eligibility(api_key, base_url)
+            if not eligible:
                 return {
                     "id": entry_id,
                     "vendor": vendor,
@@ -307,7 +373,7 @@ def _evaluate_single_model(
                     "model": model_name,
                     "proxy_mode": proxy_mode,
                     "status": "blocked_policy",
-                    "reason": "合规拦截：严禁使用 Token Plan / Coding Plan 订阅密钥或专属端点执行自动化跑分压测",
+                    "reason": reason,
                 }
             client_fn = make_openai_client(
                 provider_id=str(entry.get("provider_id") or entry_id),
@@ -334,9 +400,9 @@ def _evaluate_single_model(
                 h_file.write_text(loop_res["header_code"], encoding="utf-8")
                 c_file.write_text(render_bringup_test_c(analysis), encoding="utf-8")
                 raw_syntax = check_c_syntax(h_file, c_file)
-                syntax_res = _sanitize_obj_paths(raw_syntax, extra_roots=[tmp_path])
+                syntax_res = _sanitize_obj_paths(raw_syntax, extra_roots=[tmp_path], secrets=[api_key])
 
-        sanitized_trace = _sanitize_obj_paths(trace)
+        sanitized_trace = _sanitize_obj_paths(trace, secrets=[api_key])
         trace_payload = {
             "benchmark_id": entry_id,
             "vendor": vendor,
@@ -352,7 +418,7 @@ def _evaluate_single_model(
         traces_dir.mkdir(parents=True, exist_ok=True)
         rel_trace_file = f"traces/{entry_id}_trace.json"
         trace_path = traces_dir / f"{entry_id}_trace.json"
-        trace_path.write_text(json.dumps(trace_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        _atomic_write_text(trace_path, json.dumps(trace_payload, ensure_ascii=False, indent=2))
 
         latency_total = round(sum(float(r.get("latency_ms") or 0.0) for r in rounds), 1)
         prompt_chars = int(trace.get("prompt_chars") or 0)
@@ -389,7 +455,7 @@ def _evaluate_single_model(
             "model": model_name,
             "proxy_mode": proxy_mode,
             "status": "error",
-            "error": _sanitize_text_paths(str(exc)),
+            "error": str(sanitize_secrets_in_obj(_sanitize_text_paths(str(exc)), [api_key])),
         }
 
 
@@ -447,9 +513,12 @@ def render_benchmark_markdown(summary: dict[str, Any]) -> str:
     tier_stats = summary.get("tier_summary") or {}
     if tier_stats:
         for tier_name, st in tier_stats.items():
+            compiled_cnt = st.get("compiled_ok", st["c_syntax_ok"])
+            static_cnt = st.get("static_only", 0)
+            static_note = f"（另有静态语法通过 `{static_cnt}`）" if static_cnt else ""
             lines.append(
                 f"- **`{tier_name}` 层级**：已实测 `{st['evaluated']}` 项 ｜ 首轮通过 `{st['pass_at_1']}` ｜ "
-                f"门禁自修复后总通过 `{st['passed_final']}` ｜ C 编译通过 `{st['c_syntax_ok']}`"
+                f"门禁自修复后总通过 `{st['passed_final']}` ｜ C 编译通过 `{compiled_cnt}`{static_note}"
             )
     lines.append("")
 
@@ -500,9 +569,10 @@ def run_benchmark_suite(
             effective_proxy = _resolve_entry_proxy(entry, proxy_url)
             proxy_mode = _proxy_mode_label(effective_proxy)
             api_key = os.environ.get(env_name, "").strip()
-            if api_key.startswith("sk-sp-") or is_subscription_endpoint(base_url):
+            eligible, policy_reason = check_benchmark_eligibility(api_key, base_url)
+            if not eligible:
                 status = "blocked_policy"
-                reason = "合规拦截：检测到 sk-sp- 订阅密钥或订阅专属端点，严禁用于自动化跑分"
+                reason = policy_reason
             elif api_key:
                 status = "ready"
                 reason = ""
@@ -535,12 +605,26 @@ def run_benchmark_suite(
             )
             model_results.append(res)
 
+    project_fingerprint = _compute_project_fingerprint(analysis, target_project, raw_esch_chars)
     summary_path = out_dir / "benchmark_summary.json"
     if merge and summary_path.is_file():
         try:
             prev_summary = json.loads(summary_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            prev_summary = {}
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"既有 benchmark_summary.json 已损坏，拒绝在 --merge 模式下覆盖原件: {exc.msg}") from exc
+        if not isinstance(prev_summary, dict):
+            raise ValueError("既有 benchmark_summary.json 顶层结构异常，拒绝 --merge 覆盖")
+        prev_fp = str(prev_summary.get("project_fingerprint") or "").strip()
+        if prev_fp:
+            if prev_fp != project_fingerprint:
+                raise ValueError("拒绝合并：既有 benchmark_summary.json 属于不同评测工程，严禁跨工程混并")
+        else:
+            prev_proj = str(prev_summary.get("target_project") or "").strip()
+            prev_chars = prev_summary.get("target_raw_esch_chars")
+            if (prev_proj and prev_proj != target_project) or (
+                prev_chars is not None and int(prev_chars) != int(raw_esch_chars)
+            ):
+                raise ValueError("拒绝合并：既有 benchmark_summary.json 与当前评测工程不匹配，严禁跨工程混并")
         prev_models = prev_summary.get("models") or []
         if isinstance(prev_models, list):
             model_results = _merge_model_rows(prev_models, model_results)
@@ -552,6 +636,7 @@ def run_benchmark_suite(
         "dry_run": dry_run,
         "target_project": target_project,
         "target_raw_esch_chars": raw_esch_chars,
+        "project_fingerprint": project_fingerprint,
         "baseline": baseline,
         **aggregates,
         "models": model_results,
@@ -559,10 +644,11 @@ def run_benchmark_suite(
 
     out_dir.mkdir(parents=True, exist_ok=True)
     report_path = out_dir / "benchmark_report.md"
-    summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-    report_path.write_text(render_benchmark_markdown(summary), encoding="utf-8")
-    summary["files"] = {"summary": str(summary_path), "report": str(report_path)}
-    return summary
+    sanitized_summary = _sanitize_obj_paths(summary)
+    _atomic_write_text(summary_path, json.dumps(sanitized_summary, ensure_ascii=False, indent=2))
+    _atomic_write_text(report_path, render_benchmark_markdown(sanitized_summary))
+    sanitized_summary["files"] = {"summary": str(summary_path), "report": str(report_path)}
+    return sanitized_summary
 
 
 def main(argv: list[str] | None = None) -> int:
