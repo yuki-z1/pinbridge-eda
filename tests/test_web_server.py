@@ -162,7 +162,9 @@ class WebServerTest(unittest.TestCase):
     @patch("pinbridge_eda.web.service.find_lceda_cli", return_value=None)
     def test_model_vision_and_missing_pcb(self, _find_cli):
         from pinbridge_eda.llm_client import NON_MULTIMODAL_NOTICE_ZH, PROVIDER_PRESETS
+        from pinbridge_eda.llm_client import MULTIMODAL_NOT_EXECUTED_NOTICE_ZH
 
+        with_board = self._pcb_project()
         payload = {"project_path": str(ROOT / "examples/01_normal_stm32_board"), "kind": "pcb"}
         for preset, expected in [(None, "unknown"), ("deepseek", False), ("aliyun_qwen", True),
                                  ("custom", "unknown")]:
@@ -176,6 +178,7 @@ class WebServerTest(unittest.TestCase):
                     data = json.loads(self._get(endpoint)[2])
                     self.assertEqual(data["active_vision"]["supports_vision"], expected)
                     self.assertEqual(data["non_multimodal_notice_zh"], NON_MULTIMODAL_NOTICE_ZH)
+                    self.assertEqual(data["multimodal_not_executed_notice_zh"], MULTIMODAL_NOT_EXECUTED_NOTICE_ZH)
                     if preset:
                         self.assertEqual(data[key]["supports_vision"], expected)
                         self.assertEqual(data[key]["notice_zh"], NON_MULTIMODAL_NOTICE_ZH)
@@ -187,6 +190,71 @@ class WebServerTest(unittest.TestCase):
                     self.assertIsNone(lc["overview_url"])
                     self.assertEqual(lc["visual_review"]["supports_vision"], expected)
                     self.assertEqual(lc["visual_review"]["notice_zh"], NON_MULTIMODAL_NOTICE_ZH)
+                    for obj in (lc, lc["visual_review"]):
+                        self.assertIs(obj["visual_review_executed"], False)
+                        self.assertEqual(obj["visual_review_status"], "skipped")
+                    checked = self._post_json(endpoint, with_board)[1]["layout_check"]
+                    self.assertIs(checked["has_pcb"], True)
+                    self.assertEqual(checked["visual_review"]["supports_vision"], expected)
+                    self.assertEqual(checked["visual_review"]["multimodal_notice_zh"], MULTIMODAL_NOT_EXECUTED_NOTICE_ZH)
+                    for obj in (checked, checked["visual_review"]):
+                        self.assertIs(obj["visual_review_executed"], False)
+                        self.assertEqual(obj["visual_review_status"], "not_executed")
+
+    def test_pcb_banner_themes(self):
+        css = self._get("/style.css")[2].decode()
+        for prefix in ("", r'\[data-theme="dark"\]\s+'):
+            self.assertRegex(css, r"(?m)^" + prefix + r"\.pcb-vision-banner\.info\s*\{"
+                             r"(?=[^}]*background:)(?=[^}]*color:)(?=[^}]*border-color:)")
+
+    def test_pcb_banner_states(self):
+        import shutil
+        import subprocess
+
+        js = self._get("/app.js")[2].decode()
+        self.assertIn("var state = getPcbVisionBannerState(layoutCheck)", js)
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node unavailable")
+        helpers = js[js.index("function esc("):js.index("function nowStr(")]
+        helpers += js[js.index("function getCurrentVisionInfo("):js.index("function resetPcbView(")]
+        script = helpers + """
+const assert = require('node:assert/strict');
+const S = {};
+const document = {createElement: () => ({
+  setAttribute(k,v) { this[k] = v; }, removeAttribute(k) { delete this[k]; },
+  get outerHTML() { return this.innerHTML; }
+})};
+const el = document.createElement();
+const board = {has_pcb:true, visual_review:{model:'old', supports_vision:true}};
+for (const capability of [true, false, 'unknown']) {
+  S.modelsState = {active_vision:{model:'<test>', supports_vision:capability}};
+  const tone = capability === true ? 'info' : 'warn';
+  for (const executed of [false, undefined]) {
+    const layout = {...board, visual_review_executed:executed};
+    const state = getPcbVisionBannerState(layout);
+    assert.equal(state.visible, true);
+    assert.equal(state.tone, tone);
+    assert.equal(state.title, (capability === true ? '当前模型支持看图（未执行 AI 实图复核）' :
+      capability === false ? '当前模型不支持看图' : '未配置 / 视觉能力未知') + ' · <test>');
+    assert.equal(renderVisionNoticeBanner(layout, el), renderVisionNoticeBanner(layout));
+    assert.equal(el.className, 'pcb-vision-banner ' + tone);
+    assert.equal(el['data-vision-state'], tone);
+    assert.equal(el['data-visual-review-executed'], 'false');
+    assert.ok(el.innerHTML.includes('&lt;test&gt;'));
+    assert.ok(el.innerHTML.includes('未执行 AI 实图视觉复核'));
+    assert.equal(el.innerHTML.includes('data-pcb-go-model="1"'), tone === 'warn');
+    for (const extra of [{has_pcb:false}, {pcb_skipped:true}, {visual_review_executed:true}]) {
+      assert.equal(renderVisionNoticeBanner({...layout,...extra}, el), '');
+      assert.ok(el.className.includes('hidden'));
+      assert.equal(el.innerHTML, '');
+    }
+  }
+}
+S.modelsState = {ok:true, active:null};
+assert.equal(getPcbVisionBannerState(board).tone, 'warn');
+"""
+        subprocess.run([node, "-"], input=script, encoding="utf-8", check=True, timeout=10)
 
     def test_static_assets_and_decoupling_hygiene(self) -> None:
         for route, expected_mime in [

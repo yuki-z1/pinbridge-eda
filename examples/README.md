@@ -1,6 +1,6 @@
 # PinBridge-EDA 公开可复现测试样例集
 
-本目录提供 **3 套开箱即用的 `.eprj3` 标准工程**，覆盖“硬件验收体检 → 引脚网表固件生成 → 异常安全阻断 → 改版 Diff 补丁”全流程，任何开发者无需配置个人工程即可一键复现。
+本目录提供 **4 套开箱即用的 `.eprj3` 标准工程**，覆盖原理图体检、固件生成、异常阻断、改版 Diff 和 PCB 排版初筛，无需个人工程即可复现。
 
 ---
 
@@ -57,8 +57,27 @@
 
 ---
 
+### 4. `04_pcb_layout_demo`（PCB 排版初筛与 SVG 局部放大）
+
+本样例按 MIT 许可发布。原理图、封装及板图均为手工合成，未引用第三方板图。可先对比网表，再查看板图上的两处预设问题。
+
+```powershell
+$env:PYTHONPATH = "$PWD\src"
+python -m pinbridge_eda analyze examples/04_pcb_layout_demo --review --json
+python -m pinbridge_eda pcb-view examples/04_pcb_layout_demo --out-dir outputs/04_pcb_layout_demo --json
+```
+
+- `analyze` 应检出 10 个器件、9 条网络，原理图诊断为 0，28 个引脚与 PCB 焊盘网络全部匹配。
+- 打开输出目录中的 `pcb_overview.svg`。红色虚线框 #1 标出 R2 与 C3 的 NRST 焊盘重叠（`crop_1_overlap.svg`），橙色虚线框 #2 标出 R3 丝印压住自身 1 号焊盘（`crop_2_silk.svg`）。
+
+也可运行 `python -m pinbridge_eda web` 启动本地工作台，选择 `examples/04_pcb_layout_demo` 工程目录。
+
+> **仅用于软件演示，禁止据此打样或上电。** U1 使用合成测试映射。按 [ST 数据手册 DS12991 图 3](https://www.st.com/resource/en/datasheet/stm32g030j6.pdf#page=29)，STM32G030J6M6 的 SO8N 封装未引出 PA0、PA1，NRST 位于 4 脚。网表一致仅说明两个演示文件相互匹配。
+
+---
+
 ## 大板压测推荐（官方 MIT 开源复杂多页工程）
 
-除上述 3 套内置轻量样例外，推荐开发者在本地使用以下官方开源工程进行复杂多页原理图压测：
+除上述 4 套内置轻量样例外，推荐开发者在本地使用以下官方开源工程进行复杂多页原理图压测：
 - **四层板样例**：`rev3-4layer`（`CH32V203C8T6`，294 器件、74 网络，已在仓库验收中实测 0 告警、0 误报且 `sdcc` 编译通过）。
 - **六层板大工程样例**：立创开源硬件平台 `pix-esp32-p4`（[`li-chuang-kai-fa-ban/project_tboybngb`](https://oshwhub.com/li-chuang-kai-fa-ban/project_tboybngb) & [`BitBrow/pix-esp32-p4`](https://github.com/BitBrow/pix-esp32-p4)，均为 **MIT License**，7 页原理图 / 134 器件 / 80 网络 / 490 焊盘），现已支持在本地直接对网页另存的 `.epro2` 文件（或导出的 `.eprj3` 文件夹）执行 `pinbridge analyze`、`generate` 与 `verify` 实测（0 误差 / 0 误报 / `signal_coverage=100%`）。

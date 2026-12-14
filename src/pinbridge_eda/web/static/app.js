@@ -1987,7 +1987,7 @@
     var current = sources.find(function (v) { return v && v.model; }) || {};
     var info = { model: current.model || "未配置", supports_vision: "unknown", notice_zh: "" };
     var provider = current.provider_id || current.id;
-    var capability;
+    var capability = !current.model && !cleared && review ? review.supports_vision : undefined;
     sources.forEach(function (v) {
       if (!v || !current.model || (v.model && v.model !== current.model) ||
           (provider && v.provider_id && provider !== v.provider_id)) return;
@@ -2001,18 +2001,39 @@
     return info;
   }
 
-  function renderVisionNoticeBanner(layoutCheck, node) {
+  function getPcbVisionBannerState(layoutCheck) {
+    if (!layoutCheck || layoutCheck.has_pcb !== true || layoutCheck.pcb_skipped ||
+        layoutCheck.visual_review_executed === true) return { visible: false };
     var info = getCurrentVisionInfo(layoutCheck);
     var vision = info.supports_vision === true;
-    var label = vision ? "当前模型支持看图" :
+    var label = vision ? "当前模型支持看图（未执行 AI 实图复核）" :
       (info.supports_vision === false ? "当前模型不支持看图" : "未配置 / 视觉能力未知");
-    var detail = vision ? "本次展示为离线坐标初筛渲染图，可人工核对详情。" :
-      "仅完成离线坐标初筛，未执行实图视觉复核。请人工核对下方视图或切换支持看图的模型。";
+    return {
+      visible: true, tone: vision ? "info" : "warn", title: label + " · " + info.model,
+      body: vision ?
+        "当前模型支持看图，但离线体检默认仅完成 .epcb2 坐标初筛，尚未执行 AI 实图视觉复核，请人工查看下方整板与局部异常视口。" :
+        "当前模型不支持看图（或视觉能力未知），本次仅完成离线 .epcb2 坐标初筛，未执行 AI 实图视觉复核，请人工核对下方局部视图或切换支持看图的模型。",
+      showSwitch: !vision
+    };
+  }
+
+  function renderVisionNoticeBanner(layoutCheck, node) {
+    var state = getPcbVisionBannerState(layoutCheck);
+    if (!state.visible) {
+      if (node) {
+        node.innerHTML = "";
+        node.className = "pcb-vision-banner hidden";
+        node.removeAttribute("data-vision-state");
+        node.removeAttribute("data-visual-review-executed");
+      }
+      return "";
+    }
     var banner = node || document.createElement("div");
-    banner.className = "pcb-vision-banner " + (vision ? "info" : "warn");
-    banner.innerHTML = '<div><strong>' + label + ' · ' + esc(info.model) + '</strong><p>' +
-      esc(!vision && info.notice_zh || detail) + '</p></div>' +
-      (vision ? "" : '<button type="button" class="btn ghost sm" data-pcb-go-model="1">去切换支持看图的模型</button>');
+    banner.className = "pcb-vision-banner " + state.tone;
+    banner.setAttribute("data-vision-state", state.tone);
+    banner.setAttribute("data-visual-review-executed", "false");
+    banner.innerHTML = '<div><strong>' + esc(state.title) + '</strong><p>' + esc(state.body) + '</p></div>' +
+      (state.showSwitch ? '<button type="button" class="btn ghost sm" data-pcb-go-model="1">去切换支持看图的模型</button>' : "");
     return banner.outerHTML;
   }
 
@@ -2063,8 +2084,8 @@
     var layout = S.analyzeData && S.analyzeData.layout_check;
     var skipped = layout ? layout.has_pcb === false || layout.pcb_skipped :
       S.analyzeData && S.analyzeData.analysis && S.analyzeData.analysis.pcb_skipped;
+    renderVisionNoticeBanner(layout, banner);
     if (!layout || skipped || !layout.has_pcb) {
-      banner.classList.add("hidden");
       badge.className = "chip";
       badge.textContent = skipped ? "无 PCB · 已跳过" : "待体检";
       content.innerHTML = '<div class="empty">' + (skipped ?
@@ -2072,7 +2093,6 @@
         "载入工程并完成体检后，可在此查看整板与局部异常。") + '</div>';
       return;
     }
-    renderVisionNoticeBanner(layout, banner);
     var issues = pcbIssues(layout), counts = layout.issue_counts || {}, stats = layout.stats || {};
     var total = counts.total == null ? issues.length : counts.total;
     badge.textContent = total ? total + " 条告警" : "初筛完成";
@@ -2234,7 +2254,7 @@
 
   function renderModelsPage() {
     renderPcbLayoutPanel();
-    renderLayoutPage();
+    if (S.page === "layout") renderLayoutPage();
     var st = S.modelsState || { active: null, configured: [], presets: [] };
     var cfg = st.configured || [];
     var actId = st.active && st.active.id;

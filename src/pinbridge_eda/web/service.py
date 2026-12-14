@@ -45,6 +45,7 @@ from pinbridge_eda.firmware_gen import (
 )
 from pinbridge_eda.pcb_layout import inspect_and_render_pcb_layout
 from pinbridge_eda.llm_client import (
+    MULTIMODAL_NOT_EXECUTED_NOTICE_ZH,
     NON_MULTIMODAL_NOTICE_ZH,
     resolve_model_vision_capability,
     ADVANCED_FEATURES,
@@ -151,6 +152,12 @@ def _example_catalog() -> list[tuple[str, str, str, Path]]:
             "示例3 · 改版对比（V2 新版）",
             "改版后新工程（换脚/改封装/新增电阻/挪坐标噪音）",
             ex_root / "03_revision_v1_v2" / "v2",
+        ),
+        (
+            "04_pcb_layout_demo",
+            "示例4 · 2D PCB 实图与排版体检（演示板）",
+            "含完整 .epcb2 2D 板图 · 刻意植入 1 处同面器件重叠与 1 处丝印压焊盘",
+            ex_root / "04_pcb_layout_demo",
         ),
     ]
 
@@ -279,6 +286,7 @@ def get_status() -> dict[str, Any]:
         "configured": models_pub["configured"],
         "active_vision": models_pub["active_vision"],
         "non_multimodal_notice_zh": NON_MULTIMODAL_NOTICE_ZH,
+        "multimodal_not_executed_notice_zh": MULTIMODAL_NOT_EXECUTED_NOTICE_ZH,
         "configured_model_count": len(models_pub.get("configured") or []),
     }
 
@@ -644,7 +652,9 @@ def _empty_layout(vision=None, warnings=None) -> dict[str, Any]:
     return dict(has_pcb=False, pcb_skipped=True, session_token=None, overview_url=None,
                 board_bbox=None, stats={}, issue_counts=dict(total=0, overlap=0, silkscreen_on_pad=0),
                 issues=[], crops=[], cropped_count=0, total_issue_count=0,
-                warnings=list(warnings or []), visual_review=vision or resolve_model_vision_capability())
+                warnings=list(warnings or []), visual_review_executed=False, visual_review_status="skipped",
+                visual_review=dict(vision or resolve_model_vision_capability(),
+                                   visual_review_executed=False, visual_review_status="skipped"))
 
 
 def _run_pcb_layout_for_web(validated: Path) -> dict[str, Any]:
@@ -654,7 +664,8 @@ def _run_pcb_layout_for_web(validated: Path) -> dict[str, Any]:
     try:
         res = inspect_and_render_pcb_layout(validated, session_dir, max_crops=8,
                                             provider_id=vision["provider_id"], model=vision["model"])
-        review = dict(res.get("visual_review") or vision, notice_zh=NON_MULTIMODAL_NOTICE_ZH)
+        review = dict(res.get("visual_review") or vision, notice_zh=NON_MULTIMODAL_NOTICE_ZH,
+                      visual_review_executed=False, visual_review_status="not_executed")
         if not res.get("has_pcb") or res.get("pcb_skipped"):
             return _empty_layout(review, res.get("warnings"))
 
@@ -683,6 +694,7 @@ def _run_pcb_layout_for_web(validated: Path) -> dict[str, Any]:
         result = {k: res[k] for k in ("board_bbox", "stats", "issue_counts", "cropped_count",
                                       "total_issue_count", "warnings")}
         result.update(has_pcb=True, pcb_skipped=False, session_token=token, overview_url=prefix + overview,
+                      visual_review_executed=False, visual_review_status="not_executed",
                       crops=crops, issues=issues, visual_review=review)
         with _PCB_VIEW_LOCK:
             _PCB_VIEW_SESSIONS[token] = dict(session_dir=session_dir, allowed_files=allowed_files)
@@ -1662,9 +1674,11 @@ def _preset_templates() -> list[dict[str, Any]]:
 def _public_models(store: dict[str, Any]) -> dict[str, Any]:
     pub = to_public_models_view(store)
     vision = _active_vision(pub)
-    pub.update(active_vision=vision, non_multimodal_notice_zh=NON_MULTIMODAL_NOTICE_ZH)
+    pub.update(active_vision=vision, non_multimodal_notice_zh=NON_MULTIMODAL_NOTICE_ZH,
+               multimodal_not_executed_notice_zh=MULTIMODAL_NOT_EXECUTED_NOTICE_ZH)
     if pub["active"]:
         pub["active"] = dict(pub["active"], supports_vision=vision["supports_vision"],
+                             multimodal_notice_zh=MULTIMODAL_NOT_EXECUTED_NOTICE_ZH,
                              vision_status=vision["vision_status"], notice_zh=NON_MULTIMODAL_NOTICE_ZH)
     for item in pub["configured"]:
         preset = item["preset"]

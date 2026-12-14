@@ -681,7 +681,7 @@ def _layout_report(analysis, layout_check=None, vision_info=None):
     check = layout_check if layout_check is not None else analysis.get("layout_check")
     if check is None and (not analysis.get("has_pcb") or analysis.get("pcb_skipped")):
         return ""
-    from .llm_client import NON_MULTIMODAL_NOTICE_ZH
+    from .llm_client import MULTIMODAL_NOT_EXECUTED_NOTICE_ZH, NON_MULTIMODAL_NOTICE_ZH
 
     lines = ["", "## PCB 图面排版体检与视觉复核状态", ""]
     if check and check.get("pcb_skipped"):
@@ -705,10 +705,19 @@ def _layout_report(analysis, layout_check=None, vision_info=None):
         for crop in check.get("crops", []):
             lines.append(f"- 局部 #{crop['index']} `{crop['path']}`")
     vision = vision_info or (check or {}).get("visual_review") or analysis.get("visual_review") or {}
-    if not vision.get("visual_reviewed"):
-        lines.append(NON_MULTIMODAL_NOTICE_ZH if check else
-                     "当前模型未启用/不支持看图，未执行 PCB 局部实图视觉复核（器件空间错层与丝印人工可读性未验证）。"
-                     "本次未运行排版初筛，请用 --pcb-view-dir 生成 SVG 后人工查看或切换多模态模型复核。")
+    executed = (check or {}).get("visual_review_executed",
+                                 vision.get("visual_review_executed", vision.get("visual_reviewed")))
+    if executed is not True:
+        if not check:
+            if vision.get("supports_vision") is True:
+                lines.append("当前模型支持看图，但本次未运行排版初筛，尚未执行 AI 实图视觉复核。"
+                             "请用 --pcb-view-dir 生成 SVG 后人工查看。")
+            else:
+                lines.append("本次未运行排版初筛，未执行 PCB 局部实图视觉复核。请用 --pcb-view-dir 生成 SVG 后人工查看。")
+        elif vision.get("supports_vision") is True:
+            lines.append(MULTIMODAL_NOT_EXECUTED_NOTICE_ZH)
+        else:
+            lines.append(NON_MULTIMODAL_NOTICE_ZH)
     return "\n".join(lines + [""])
 
 

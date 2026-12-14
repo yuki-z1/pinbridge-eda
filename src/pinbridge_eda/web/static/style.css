@@ -452,7 +452,8 @@ table.tbl td.mono{font-family:var(--mono);color:var(--text);}
 .pcb-vision-banner>div{flex:1 1 340px;}
 .pcb-vision-banner p{margin:3px 0 0;color:var(--text);}
 .pcb-vision-banner.warn{background:var(--warn-soft);color:var(--warn);border-color:var(--warn-line);}
-.pcb-vision-banner.info{background:var(--surface-2);color:var(--text-2);}
+.pcb-vision-banner.info{background:#edf5ff;color:#204e78;border-color:#87afd3;}
+[data-theme="dark"] .pcb-vision-banner.info{background:#172e43;color:#b9ddff;border-color:#699bc4;}
 .pcb-pass{background:var(--ok-soft);color:var(--ok);border-color:var(--ok-line);}
 .pcb-toolbar{justify-content:space-between;margin-bottom:12px;}
 #pcbViewSeg button:disabled{opacity:.5;cursor:not-allowed;}

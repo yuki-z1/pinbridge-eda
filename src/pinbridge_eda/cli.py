@@ -192,7 +192,9 @@ def _print_layout(result: dict[str, Any]) -> None:
     print(f"总览 {result['overview_svg']}")
     for crop in result["crops"]:
         print(f"#{crop['index']} {crop['summary']}  {crop['path']}")
-    print(result["visual_review"]["notice_zh"])
+    review = result["visual_review"]
+    if result.get("visual_review_executed") is not True:
+        print(review["multimodal_notice_zh"] if review.get("supports_vision") is True else review["notice_zh"])
 
 
 def _cmd_pcb_view(args: argparse.Namespace) -> int:
@@ -268,14 +270,18 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
         drc_zh.extend(translate_drc_violations(diagnostics=check))
         if not args.json:
             _print_layout(check)
-    elif review_mode and analysis.get("has_pcb") and not analysis.get("pcb_skipped"):
+    elif review_mode:
         from .llm_client import resolve_model_vision_capability
 
-        payload["visual_review"] = resolve_model_vision_capability()
-        payload["visual_review"]["notice_zh"] = (
-            "未指定 --pcb-view-dir，未运行图面排版初筛，未执行 PCB 局部实图视觉复核。"
-            "器件空间错层与丝印人工可读性待人工确认。"
-        )
+        review = payload["visual_review"] = resolve_model_vision_capability()
+        if not analysis.get("has_pcb") or analysis.get("pcb_skipped"):
+            review.update(visual_review_status="skipped", notice_zh="无有效板图，已跳过坐标初筛与视觉复核。")
+        else:
+            prefix = "当前模型支持看图，但尚未执行 AI 实图视觉复核。" if review["supports_vision"] is True else ""
+            review["notice_zh"] = (
+                prefix + "未指定 --pcb-view-dir，未运行图面排版初筛，未执行 PCB 局部实图视觉复核。"
+                "器件空间错层与丝印人工可读性待人工确认。"
+            )
         if not args.json:
             print(payload["visual_review"]["notice_zh"])
 

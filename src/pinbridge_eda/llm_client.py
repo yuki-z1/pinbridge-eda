@@ -143,6 +143,12 @@ NON_MULTIMODAL_NOTICE_ZH = (
 )
 
 
+MULTIMODAL_NOT_EXECUTED_NOTICE_ZH = (
+    "当前模型支持看图，但离线体检默认仅完成 .epcb2 坐标初筛，尚未执行 AI 实图视觉复核"
+    "（器件空间错层与丝印人工可读性未验证），请人工查看下方整板与局部异常视口。"
+)
+
+
 def resolve_model_vision_capability(
     provider_id: str | None = None, model: str | None = None,
     explicit_supports_vision: bool | None = None,
@@ -166,6 +172,8 @@ def resolve_model_vision_capability(
         "provider_id": provider_id, "model": model, "supports_vision": capability,
         "vision_status": {True: "supported", False: "unsupported"}.get(capability, "unknown"),
         "visual_reviewed": False, "honest_degradation": True,
+        "visual_review_executed": False, "visual_review_status": "not_executed",
+        "multimodal_notice_zh": MULTIMODAL_NOT_EXECUTED_NOTICE_ZH,
         "notice_zh": NON_MULTIMODAL_NOTICE_ZH,
     }
 

@@ -419,5 +419,53 @@ class TestExamplesAndBenchmark(unittest.TestCase):
         self.assertEqual(built_handlers[0].proxies, {})
 
 
+    def test_public_example_04_pcb_layout_demo(self) -> None:
+        import subprocess
+        import xml.etree.ElementTree as ET
+
+        from pinbridge_eda.pcb_layout import inspect_and_render_pcb_layout
+
+        project = _REPO_ROOT / "examples" / "04_pcb_layout_demo"
+        analysis = analyze_project(project)
+        self.assertEqual(analysis["parse_warnings"], [])
+        self.assertEqual(analysis["diagnostics"]["issues"], [])
+        self.assertEqual(analysis["diagnostics"]["issue_count"], 0)
+        self.assertEqual(analysis["unconnected_pin_count"], 0)
+        self.assertIs(analysis["pcb_skipped"], False)
+        consistency = analysis["pcb_consistency"]
+        self.assertIs(consistency["checked"], True)
+        self.assertEqual(consistency["matched_pins"], 28)
+        self.assertEqual(consistency["mismatch_count"], 0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for mode in ("api", "cli"):
+                with self.subTest(mode=mode):
+                    out = Path(tmp) / mode
+                    if mode == "api":
+                        result = inspect_and_render_pcb_layout(project, out)
+                    else:
+                        result = json.loads(subprocess.check_output(
+                            [sys.executable, "-m", "pinbridge_eda", "pcb-view",
+                             str(project), "--out-dir", str(out), "--json"],
+                            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                            encoding="utf-8",
+                        ))
+                    self.assertIs(result["has_pcb"], True)
+                    self.assertEqual(result["issue_counts"], {
+                        "total": 2, "overlap": 1, "silkscreen_on_pad": 1,
+                    })
+                    overlap, silk = result["issues"]
+                    self.assertEqual(overlap["code"], "PCB_COMPONENT_OVERLAP_SUSPECT")
+                    self.assertCountEqual(overlap["targets"], ["R2", "C3"])
+                    self.assertEqual(silk["code"], "PCB_SILKSCREEN_ON_PAD")
+                    self.assertEqual(silk["targets"], ["R3"])
+                    self.assertEqual(silk["silk_samples"], ["R3"])
+                    for name in ("pcb_overview.svg", "crop_1_overlap.svg", "crop_2_silk.svg"):
+                        svg = ET.parse(out / name).getroot()
+                        self.assertEqual(svg.tag, "{http://www.w3.org/2000/svg}svg")
+                        self.assertTrue(any("stroke-dasharray" in e.attrib for e in svg.iter()))
+                        self.assertRegex(" ".join(svg.itertext()), r"\d+(?:\.\d+)? mm\b")
+
+
 if __name__ == "__main__":
     unittest.main()

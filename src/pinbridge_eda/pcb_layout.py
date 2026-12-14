@@ -598,12 +598,20 @@ def _draw(path, layout, view, markers, title, *, is_crop: bool = False):
     ET.ElementTree(root).write(path,encoding="utf-8",xml_declaration=True)
 
 
+def _set_offline_review(result, review):
+    status = "skipped" if result["pcb_skipped"] else "not_executed"
+    review.update(visual_review_executed=False, visual_review_status=status)
+    if result["pcb_skipped"]:
+        review["notice_zh"] = "无有效板图，已跳过坐标初筛与视觉复核。"
+    result.update(visual_review=review, visual_review_executed=False, visual_review_status=status)
+
+
 def render_pcb_views(layout: dict[str, Any], check_result: dict[str, Any],
                      out_dir: str | Path, *, max_crops: int = 8) -> dict[str, Any]:
     result = dict(check_result, ok=True, overview_svg=None, crops=[], cropped_count=0,
-                  total_issue_count=len(check_result["issues"]), visual_review=resolve_model_vision_capability())
+                  total_issue_count=len(check_result["issues"]))
+    _set_offline_review(result, resolve_model_vision_capability())
     if not layout["has_pcb"]:
-        result["visual_review"]["notice_zh"] = "无有效板图，已跳过坐标初筛与视觉复核。"
         return result
     directory = Path(out_dir)
     directory.mkdir(parents=True, exist_ok=True)
@@ -635,7 +643,5 @@ def inspect_and_render_pcb_layout(
     else:
         result = dict(checked, ok=True, overview_svg=None, crops=[], cropped_count=0,
                       total_issue_count=len(checked["issues"]))
-    result["visual_review"] = resolve_model_vision_capability(provider_id, model, explicit_supports_vision)
-    if result["pcb_skipped"]:
-        result["visual_review"]["notice_zh"] = "无有效板图，已跳过坐标初筛与视觉复核。"
+    _set_offline_review(result, resolve_model_vision_capability(provider_id, model, explicit_supports_vision))
     return result

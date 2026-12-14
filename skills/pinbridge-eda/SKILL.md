@@ -152,6 +152,8 @@ description: >-
 
 ## 非多模态/未知模型诚实降级
 
+当 `layout_check.visual_review_executed === false` 时，即使 `supports_vision == true`，也必须明确说明尚未执行 AI 实图视觉复核。不得暗示 AI 已审核 PCB 实图。`visual_review_status` 为 `not_executed` 表示未执行，为 `skipped` 表示无有效板图已跳过。
+
 不得阻塞离线主流程。图面检查须报告坐标初筛结果和生成的 SVG 路径，明确声明“未执行 PCB 局部实图视觉复核”。即使模型支持看图，离线 CLI 仍未验证器件空间错层和丝印人工可读性，请人工查看局部视图。无有效板图时说明已跳过。
 
 ## 标准 4 步作业闭环

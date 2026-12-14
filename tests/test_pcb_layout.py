@@ -13,7 +13,7 @@ from pinbridge_eda.cli import main
 from pinbridge_eda.firmware_gen import generate_firmware_bundle, render_markdown_report
 from pinbridge_eda.llm_client import NON_MULTIMODAL_NOTICE_ZH, resolve_model_vision_capability
 from pinbridge_eda.pcb_layout import (
-    check_pcb_layout, extract_pcb_layout, inspect_and_render_pcb_layout,
+    check_pcb_layout, extract_pcb_layout, inspect_and_render_pcb_layout, render_pcb_views,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -154,6 +154,9 @@ class LayoutTests(unittest.TestCase):
     def test_skip(self):
         result = inspect_and_render_pcb_layout(self.root,self.out)
         self.assertTrue(result["pcb_skipped"])
+        for obj in (result, result["visual_review"]):
+            self.assertIs(obj["visual_review_executed"], False)
+            self.assertEqual(obj["visual_review_status"], "skipped")
         self.assertFalse(result["has_pcb"])
         self.assertIsNone(result["overview_svg"])
         self.assertEqual(result["crops"],[])
@@ -196,6 +199,19 @@ class LayoutTests(unittest.TestCase):
                 self.assertAlmostEqual(y,-b["y2"]-.06*w)
                 self.assertAlmostEqual(h,b["y2"]-b["y1"]+.12*w)
 
+    def test_vision_capable_offline_report(self):
+        self.board(part("U1"), line(3, 20))
+        layout = extract_pcb_layout(self.root)
+        rendered = render_pcb_views(layout, check_pcb_layout(layout), self.out)
+        check = inspect_and_render_pcb_layout(self.root, self.out, explicit_supports_vision=True)
+        for obj in (rendered, rendered["visual_review"], check, check["visual_review"]):
+            self.assertIs(obj["visual_review_executed"], False)
+            self.assertEqual(obj["visual_review_status"], "not_executed")
+        self.assertIs(check["visual_review"]["supports_vision"], True)
+        report = render_markdown_report({"has_pcb": True}, [], layout_check=check)
+        self.assertIn("尚未执行 AI 实图视觉复核", report)
+        self.assertNotIn(NON_MULTIMODAL_NOTICE_ZH, report)
+
     def test_cli_and_report(self):
         self.board(part("U1"),line(3,20))
         compact = self.cli("analyze",self.root,"--compact")
@@ -203,6 +219,8 @@ class LayoutTests(unittest.TestCase):
         self.assertNotIn("visual_review",compact)
         review = self.cli("analyze",self.root,"--review")
         self.assertFalse(review["visual_review"]["visual_reviewed"])
+        self.assertIs(review["visual_review"]["visual_review_executed"], False)
+        self.assertEqual(review["visual_review"]["visual_review_status"], "not_executed")
         self.assertFalse(self.out.exists())
         review = self.cli("analyze",self.root,"--review","--pcb-view-dir",self.out)
         self.assertNotIn("pads",review["layout_check"])
