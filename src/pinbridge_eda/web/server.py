@@ -29,6 +29,14 @@ _ALLOWED_MIME = {
 }
 
 
+class WorkbenchHTTPServer(ThreadingHTTPServer):
+    def server_close(self) -> None:
+        try:
+            super().server_close()
+        finally:
+            service.cleanup_pcb_view_sessions()
+
+
 class WorkbenchHandler(BaseHTTPRequestHandler):
     """处理纯 JSON API 请求与静态资源读取。"""
 
@@ -98,7 +106,38 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _serve_pcb_svg(self, raw: str) -> None:
+        route = urllib.parse.unquote(raw)
+        parts = route.removeprefix("/api/pcb-svg/").split("/")
+        forbidden = ("..", "\\", "%2e", "%2f", "%5c", "\x00")
+        if (len(parts) != 2 or not all(parts)
+                or any(s in path.lower() for path in (raw, route) for s in forbidden)):
+            self._send_json(400, {"ok": False, "error": "非法路径请求"})
+            return
+        try:
+            target, filename = service.resolve_pcb_svg_file(*parts)
+            data = target.read_bytes()
+        except PermissionError:
+            self._send_json(403, {"ok": False, "error": "禁止访问该文件"})
+            return
+        except (OSError, RuntimeError):
+            self._send_json(404, {"ok": False, "error": "板图不存在或已过期"})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+        self.send_header("Content-Disposition", f'inline; filename="{filename}"')
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_GET(self) -> None:  # noqa: N802
+        raw = self.path.partition("?")[0]
+        if raw == "/api/pcb-svg" or raw.startswith("/api/pcb-svg/"):
+            self._serve_pcb_svg(raw)
+            return
         parsed = urllib.parse.urlparse(self.path)
         route = parsed.path
         try:
@@ -203,12 +242,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 def create_server(host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
     """创建本地工作台 HTTP 服务实例；端口若被占用则向后自动探测。"""
     if port == 0:
-        return ThreadingHTTPServer((host, 0), WorkbenchHandler)
+        return WorkbenchHTTPServer((host, 0), WorkbenchHandler)
 
     last_err: OSError | None = None
     for offset in range(15):
         try:
-            return ThreadingHTTPServer((host, port + offset), WorkbenchHandler)
+            return WorkbenchHTTPServer((host, port + offset), WorkbenchHandler)
         except OSError as exc:
             last_err = exc
     raise OSError(f"无法在 {host}:{port}~{port + 14} 绑定本地服务端口: {last_err}")

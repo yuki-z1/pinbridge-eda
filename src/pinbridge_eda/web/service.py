@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import atexit
 import difflib
 import io
 import json
 import os
 import re
+import secrets
+import shutil
 import subprocess
+import tempfile
+import threading
 import sys
 import time
 import urllib.parse
@@ -38,7 +43,10 @@ from pinbridge_eda.firmware_gen import (
     render_board_pins_h,
     translate_drc_violations,
 )
+from pinbridge_eda.pcb_layout import inspect_and_render_pcb_layout
 from pinbridge_eda.llm_client import (
+    NON_MULTIMODAL_NOTICE_ZH,
+    resolve_model_vision_capability,
     ADVANCED_FEATURES,
     LlmClientError,
     PROVIDER_PRESETS,
@@ -251,7 +259,7 @@ def probe_eda_status() -> dict[str, Any]:
 
 def get_status() -> dict[str, Any]:
     """返回工作台全局就绪状态、EDA 连接、公开样例、最近工程与当前生效模型。"""
-    models_pub = to_public_models_view(load_models_store())
+    models_pub = _public_models(load_models_store())
     compiler = _detect_c_compiler()
     eda_status = probe_eda_status()
     active_model = models_pub.get("active")
@@ -268,6 +276,9 @@ def get_status() -> dict[str, Any]:
         "examples": list_public_examples(),
         "recent_projects": _normalize_recent_projects(load_recent_projects()),
         "active_model": active_model,
+        "configured": models_pub["configured"],
+        "active_vision": models_pub["active_vision"],
+        "non_multimodal_notice_zh": NON_MULTIMODAL_NOTICE_ZH,
         "configured_model_count": len(models_pub.get("configured") or []),
     }
 
@@ -586,6 +597,105 @@ def _resolve_client_sync_capability(validated: Path, analysis: dict[str, Any]) -
     return {"supported": True, "reason": ""}
 
 
+_PCB_VIEW_SESSIONS: dict[str, dict[str, Any]] = {}
+_PCB_VIEW_LOCK = threading.Lock()
+_PCB_FILENAME = re.compile(r"(?:pcb_overview|crop_\d+_[a-z]+)\.svg", re.ASCII)
+
+
+def cleanup_pcb_view_sessions() -> None:
+    with _PCB_VIEW_LOCK:
+        sessions = list(_PCB_VIEW_SESSIONS.values())
+        _PCB_VIEW_SESSIONS.clear()
+    for session in sessions:
+        shutil.rmtree(session["session_dir"], ignore_errors=True)
+
+
+atexit.register(cleanup_pcb_view_sessions)
+
+
+def _checked_svg(directory: Path, filename: str) -> Path:
+    target = directory / filename
+    if (not _PCB_FILENAME.fullmatch(filename) or directory.is_symlink()
+            or target.is_symlink() or target.resolve().parent != directory.resolve()):
+        raise PermissionError
+    if not target.is_file():
+        raise FileNotFoundError
+    return target
+
+
+def resolve_pcb_svg_file(token: str, filename: str) -> tuple[Path, str]:
+    with _PCB_VIEW_LOCK:
+        session = _PCB_VIEW_SESSIONS.get(token)
+        if not session or not re.fullmatch(r"[A-Za-z0-9_-]{24}", token):
+            raise FileNotFoundError
+        if filename not in session["allowed_files"]:
+            raise PermissionError
+        return _checked_svg(session["session_dir"], filename), filename
+
+
+def _active_vision(store: dict[str, Any]) -> dict[str, Any]:
+    active = store.get("active") or {}
+    preset = next((c.get("preset") for c in store.get("configured") or []
+                   if active.get("id") and c.get("id") == active["id"]), None)
+    return resolve_model_vision_capability(preset, active.get("model"))
+
+
+def _empty_layout(vision=None, warnings=None) -> dict[str, Any]:
+    return dict(has_pcb=False, pcb_skipped=True, session_token=None, overview_url=None,
+                board_bbox=None, stats={}, issue_counts=dict(total=0, overlap=0, silkscreen_on_pad=0),
+                issues=[], crops=[], cropped_count=0, total_issue_count=0,
+                warnings=list(warnings or []), visual_review=vision or resolve_model_vision_capability())
+
+
+def _run_pcb_layout_for_web(validated: Path) -> dict[str, Any]:
+    vision = _active_vision(load_models_store())
+    session_dir = Path(tempfile.mkdtemp(prefix="pinbridge_pcb_"))
+    registered = False
+    try:
+        res = inspect_and_render_pcb_layout(validated, session_dir, max_crops=8,
+                                            provider_id=vision["provider_id"], model=vision["model"])
+        review = dict(res.get("visual_review") or vision, notice_zh=NON_MULTIMODAL_NOTICE_ZH)
+        if not res.get("has_pcb") or res.get("pcb_skipped"):
+            return _empty_layout(review, res.get("warnings"))
+
+        token = secrets.token_urlsafe(18)
+        prefix = f"/api/pcb-svg/{token}/"
+        allowed_files = set()
+
+        def register_file(path: str) -> str:
+            name = Path(path).name
+            if Path(path) != _checked_svg(session_dir, name):
+                raise PermissionError
+            allowed_files.add(name)
+            return name
+
+        overview = register_file(res["overview_svg"])
+        crops = []
+        for raw in res["crops"]:
+            name = register_file(raw["path"])
+            crop = {k: raw[k] for k in ("index", "tag", "code", "side", "bbox", "view_bbox", "summary")}
+            crops.append(dict(crop, filename=name, url=prefix + name))
+        by_index = {crop["index"]: crop for crop in crops}
+        issues = []
+        for index, issue in enumerate(res["issues"], 1):
+            crop = by_index.get(index, {})
+            issues.append(dict(issue, index=index, crop_url=crop.get("url"), crop_filename=crop.get("filename")))
+        result = {k: res[k] for k in ("board_bbox", "stats", "issue_counts", "cropped_count",
+                                      "total_issue_count", "warnings")}
+        result.update(has_pcb=True, pcb_skipped=False, session_token=token, overview_url=prefix + overview,
+                      crops=crops, issues=issues, visual_review=review)
+        with _PCB_VIEW_LOCK:
+            _PCB_VIEW_SESSIONS[token] = dict(session_dir=session_dir, allowed_files=allowed_files)
+            registered = True
+            if len(_PCB_VIEW_SESSIONS) > 8:
+                oldest = _PCB_VIEW_SESSIONS.pop(next(iter(_PCB_VIEW_SESSIONS)))
+                shutil.rmtree(oldest["session_dir"], ignore_errors=True)
+        return result
+    finally:
+        if not registered:
+            shutil.rmtree(session_dir, ignore_errors=True)
+
+
 def run_analyze(
     project_path: str,
     mcu_designator: str | None = None,
@@ -629,7 +739,12 @@ def run_analyze(
     analysis["project_name"] = display_name
 
     health = analysis.get("project_health") or {}
+    layout_check = _empty_layout()
     if not health.get("is_orphan_index") and health.get("has_schematics"):
+        try:
+            layout_check = _run_pcb_layout_for_web(validated)
+        except Exception:
+            layout_check = _empty_layout(warnings=["PCB 图面生成失败，已跳过。"])
         record_recent_project(
             {
                 "name": display_name,
@@ -652,6 +767,7 @@ def run_analyze(
         "client_sync_capability": _resolve_client_sync_capability(validated, analysis),
         "live": live_data,
         "live_fallback_hint": live_hint,
+        "layout_check": layout_check,
         "recent_projects": _normalize_recent_projects(load_recent_projects()),
     }
 
@@ -1352,6 +1468,8 @@ def run_layout_check(project_path: str, kind: str = "sch") -> dict[str, Any]:
             "ok": True,
             "kind": kind,
             "incomplete": True,
+            "has_pcb": False,
+            "layout_check": _empty_layout(),
             "pcb_skipped": True,
             "items": [],
             "message": "缺少原理图文件，无法执行图面坐标扫描。",
@@ -1361,40 +1479,31 @@ def run_layout_check(project_path: str, kind: str = "sch") -> dict[str, Any]:
     first_sch = schematics[0] if schematics else None
 
     if kind == "pcb":
-        pcbs = parsed.get("pcbs") or []
-        if not pcbs:
-            return {
-                "ok": True,
-                "kind": "pcb",
-                "pcb_skipped": True,
-                "items": [],
-                "message": "当前工程未包含 .epcb2 板图文件，已跳过 PCB 图面检查。",
-            }
-        pcb_doc = pcbs[0]
-        records = pcb_doc.get("records") or {}
-        drc_count = sum(1 for k in records if k.startswith("DRC:"))
-        first_comp = ((first_sch or {}).get("components") or [{}])[0] if first_sch else {}
-        cx = float(first_comp.get("x") or 0.0)
-        cy = float(first_comp.get("y") or 0.0)
-        items = [
-            {
-                "id": "pcb_overview",
-                "name": "PCB 板图记录扫描",
-                "severity": "info" if drc_count == 0 else "warn",
-                "hits": drc_count,
-                "rule": "检查 .epcb2 已解析图元记录与制造 DRC 条目",
-                "what": f"已读取 PCB 文档（{pcb_doc.get('title') or 'PCB1'}），共 {len(records)} 条图元记录。",
-                "fix": "如需核对丝印压焊盘或孔距细节，可在嘉立创客户端打开该板查看 2D/3D 视图。",
-                "crop_image_url": None,
-                "crop_svg": None,
-                "crop_region": _build_crop_region(first_sch, cx, cy, str(first_comp.get("designator") or "PCB")),
-                "crop_coord": "PCB 主视图区",
-                "crop_layer": f"PCB · {pcb_doc.get('title') or 'PCB1'}",
-                "target_ref": str(first_comp.get("designator") or "") or None,
-                "target_type": "component",
-            }
-        ]
-        return {"ok": True, "kind": "pcb", "pcb_skipped": False, "items": items}
+        lc = _run_pcb_layout_for_web(validated)
+        items = []
+        response = dict(ok=True, kind=kind, has_pcb=lc["has_pcb"], pcb_skipped=lc["pcb_skipped"],
+                        layout_check=lc, items=items)
+        if not lc["has_pcb"]:
+            response["message"] = "当前工程未发现 .epcb2 板图文件，已跳过 PCB 图面检查。"
+            return response
+        for issue in lc["issues"]:
+            bbox = issue["bbox"]
+            silk = issue["code"] == "PCB_SILKSCREEN_ON_PAD"
+            items.append(dict(
+                id=f"pcb_{issue['index']}", name="丝印压焊盘" if silk else "疑似同面重叠",
+                severity="warn", hits=1, rule=issue["code"], what=issue["message"],
+                fix="请核对丝印与焊盘间距。" if silk else "请核对器件外形与装配间距。",
+                crop_image_url=issue["crop_url"], crop_svg=None, crop_region=None,
+                crop_coord=f"{bbox['x1']:.1f}, {bbox['y1']:.1f} mil", crop_layer=issue["side"],
+                target_ref=next(iter(issue["targets"]), None), target_type="component",
+            ))
+        if not items:
+            items.append(dict(id="pcb_overview", name="PCB 总览", severity="ok", hits=0,
+                              rule="同面重叠与丝印压焊盘", what="坐标初筛未发现疑点。",
+                              fix="请结合板图人工复核。", crop_image_url=lc["overview_url"],
+                              crop_svg=None, crop_region=None, crop_coord="整板", crop_layer="PCB",
+                              target_ref=None, target_type="component"))
+        return response
 
     # 原理图坐标级轻量筛查
     items: list[dict[str, Any]] = []
@@ -1543,15 +1652,32 @@ def _preset_templates() -> list[dict[str, Any]]:
                 "env_key": meta.get("env_key") or "",
                 "default_model": meta.get("default_model") or "",
                 "tier": meta.get("tier") or "economy",
+                "supports_vision": meta.get("supports_vision", "unknown"),
                 "subscription_endpoints": sub,
             }
         )
     return templates
 
 
+def _public_models(store: dict[str, Any]) -> dict[str, Any]:
+    pub = to_public_models_view(store)
+    vision = _active_vision(pub)
+    pub.update(active_vision=vision, non_multimodal_notice_zh=NON_MULTIMODAL_NOTICE_ZH)
+    if pub["active"]:
+        pub["active"] = dict(pub["active"], supports_vision=vision["supports_vision"],
+                             vision_status=vision["vision_status"], notice_zh=NON_MULTIMODAL_NOTICE_ZH)
+    for item in pub["configured"]:
+        preset = item["preset"]
+        capability = resolve_model_vision_capability(preset, item["default_model"])
+        item.update(supports_vision=capability["supports_vision"], vision_status=capability["vision_status"],
+                    model_vision_map={m: resolve_model_vision_capability(preset, m)["supports_vision"]
+                                      for m in item["models"]})
+    return pub
+
+
 def get_models_state() -> dict[str, Any]:
     """获取本机已配置模型（密钥已脱敏）、订阅端点参考与程序所在绝对路径。"""
-    pub = to_public_models_view(load_models_store())
+    pub = _public_models(load_models_store())
     return {
         "ok": True,
         **pub,
@@ -1760,7 +1886,7 @@ def mutate_models(payload: dict[str, Any]) -> dict[str, Any]:
                 "blocked_by_mismatch": True,
                 "error": mismatch["reason"],
                 "mismatch": mismatch,
-                **to_public_models_view(store),
+                **_public_models(store),
             }
 
         models_in = dedupe_model_ids(payload.get("models") or [])

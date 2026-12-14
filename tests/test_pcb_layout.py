@@ -159,6 +159,21 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(result["crops"],[])
         self.assertEqual(result["issue_counts"]["total"],0)
 
+    def test_dense_designators_and_natural_silk(self):
+        self.board(part("R1001"), part("R1002"), part("R1003", x=10000),
+                   row("STRING", "t", layerId=3, x=20, y=22, text="legend", fontSize=15))
+        result = inspect_and_render_pcb_layout(self.root, self.out)
+        overview = ET.parse(result["overview_svg"])
+        crop = ET.parse(result["crops"][0]["path"])
+        for ref in ("R1001", "R1002"):
+            self.assertNotIn(ref, list(overview.getroot().itertext()))
+            self.assertIn(ref, list(crop.getroot().itertext()))
+        for svg in (overview, crop):
+            self.assertIn("legend", list(svg.getroot().itertext()))
+            for label in svg.findall(".//{*}text"):
+                self.assertNotIn("lengthAdjust", label.attrib)
+                self.assertNotIn("textLength", label.attrib)
+
     def test_views(self):
         self.board(part("R1"),part("R2"),line(3,20),
                    row("STRING","t",layerId=3,x=900,y=10,text="far<&"))

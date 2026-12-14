@@ -500,7 +500,7 @@ def _viewport(b, crop):
     return _expand(b, max(margin,110-w/2), max(margin,110-h/2))
 
 
-def _draw(path, layout, view, markers, title):
+def _draw(path, layout, view, markers, title, *, is_crop: bool = False):
     x, y = view["x1"], -view["y2"]
     w, h = _size(view)
     unit = w/100
@@ -543,31 +543,48 @@ def _draw(path, layout, view, markers, title):
     for g in visible("outlines"):
         line(g, "#eab308")
     for group in ("pads", "vias"):
-        for p in visible(group):
+        pads = visible(group)
+        if group == "pads":
+            pads = sorted(pads, key=lambda p: {2: 0, 1: 2}.get(p["layer"], 1))
+        for p in pads:
+            opacity = 1 if group == "vias" else {2: .78, 1: .92}.get(p["layer"], .95)
             color = "#a7f3d0" if group=="vias" else {1:"#fda4af",2:"#93c5fd"}.get(p["layer"],"#fde68a")
             transform = f"translate({p['cx']} {-p['cy']}) rotate({-p['angle']})"
             pw, ph = p["width"], p["height"]
             if p["points"]:
-                put(panel,"polygon", points=" ".join(f"{a},{-b}" for a,b in p["points"]),fill=color)
+                put(panel,"polygon", points=" ".join(f"{a},{-b}" for a,b in p["points"]),fill=color,opacity=opacity)
             elif p["padType"] in ("CIRCLE","ELLIPSE","ROUND"):
-                put(panel,"ellipse",rx=pw/2,ry=ph/2,fill=color,transform=transform)
+                put(panel,"ellipse",rx=pw/2,ry=ph/2,fill=color,opacity=opacity,transform=transform)
             else:
                 radius = min(pw,ph)/2 if p["padType"]=="OVAL" else p["radius"]
-                put(panel,"rect",x=-pw/2,y=-ph/2,width=pw,height=ph,rx=radius,fill=color,transform=transform)
+                put(panel,"rect",x=-pw/2,y=-ph/2,width=pw,height=ph,rx=radius,fill=color,opacity=opacity,transform=transform)
             if p["hole_width"]:
                 put(panel,"ellipse",rx=p["hole_width"]/2,ry=p["hole_height"]/2,
                     fill="#0f172a",transform=transform)
     for c in visible("components"):
-        rect(panel,c["bbox"],stroke="#94a3b8",stroke_width=.08*unit,fill="none")
-        label(panel,c["bbox"]["x1"],-c["bbox"]["y2"]-unit,c["designator"],1.4*unit,"#cbd5e1")
-    for g in visible("silk_lines"):
-        line(g, "#fff" if g["layer"]==3 else "#67e8f9")
-    for g in visible("silk_texts"):
-        transform = f"translate({g['cx']} {-g['cy']}) rotate({-g['angle']})"
-        if g["mirror"]:
-            transform += " scale(1 -1)"
-        label(panel,0,0,g["text"],g["height"],"#fff" if g["layer"]==3 else "#67e8f9",
-              transform=transform,text_anchor="middle",textLength=g["width"],lengthAdjust="spacingAndGlyphs")
+        rect(panel, c["bbox"], stroke="#94a3b8", stroke_width=.07*unit, fill="none", opacity=.38)
+        bw, bh = _size(c["bbox"])
+        des = c["designator"]
+        if is_crop:
+            font_sz = min(1.5*unit, max(.75*unit, bw / max(1.8, .65 * max(1, len(des)))))
+        else:
+            font_sz = min(1.1*unit, bw / (.68 * max(2, len(des))), bh * .55)
+            if font_sz < .52*unit:
+                continue
+        label(panel, c["bbox"]["x1"], -c["bbox"]["y2"]-unit, des, font_sz,
+              "#e2e8f0" if is_crop else "#cbd5e1", opacity=.92 if is_crop else .72)
+    for layer, color, opacity in ((4, "#67e8f9", .62), (3, "#fff", .92)):
+        for g in visible("silk_lines"):
+            if g["layer"] == layer:
+                line(g, color, opacity)
+        for g in visible("silk_texts"):
+            if g["layer"] != layer:
+                continue
+            transform = f"translate({g['cx']} {-g['cy']}) rotate({-g['angle']})"
+            if g["mirror"]:
+                transform += " scale(1 -1)"
+            label(panel, 0, 0, g["text"], .82*g["height"], color, opacity=opacity,
+                  transform=transform, text_anchor="middle")
     for i, issue in markers:
         b = _expand(issue["bbox"], .45*unit)
         color = "#fb923c" if "pad_nums" in issue else "#ff3344"
@@ -593,13 +610,13 @@ def render_pcb_views(layout: dict[str, Any], check_result: dict[str, Any],
     overview = directory/"pcb_overview.svg"
     bounds = _union(g["bbox"] for group in GROUPS for g in layout[group])
     markers = list(enumerate(sorted(result["issues"], key=_priority), 1))
-    _draw(overview, layout, _viewport(bounds, False), markers, "PCB  /  OVERVIEW")
+    _draw(overview, layout, _viewport(bounds, False), markers, "PCB  /  OVERVIEW", is_crop=False)
     result["overview_svg"] = str(overview)
     for i, issue in markers[:max(0,max_crops)]:
         tag = "silk" if "pad_nums" in issue else "overlap"
         path = directory/f"crop_{i}_{tag}.svg"
         view = _viewport(issue["bbox"], True)
-        _draw(path, layout, view, [(i,issue)], f"#{i}  /  {tag.upper()}  /  {issue['side'].upper()}")
+        _draw(path, layout, view, [(i,issue)], f"#{i}  /  {tag.upper()}  /  {issue['side'].upper()}", is_crop=True)
         result["crops"].append(dict(index=i, tag=tag, code=issue["code"], side=issue["side"],
                                     path=str(path), bbox=issue["bbox"], view_bbox=view, summary=issue["message"]))
     result["cropped_count"] = len(result["crops"])

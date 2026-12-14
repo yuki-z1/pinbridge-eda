@@ -79,6 +79,115 @@ class WebServerTest(unittest.TestCase):
             headers = {k.lower(): v for k, v in resp.headers.items()}
             return resp.status, headers, resp.read()
 
+    def _pcb_project(self, silk=True):
+        def row(kind, key, **data):
+            return json.dumps(dict(type=kind, id=key, ticket=1)) + "||" + json.dumps(data) + "|"
+
+        root = Path(self._tmp.name) / "synthetic"
+        (root / "sch/main").mkdir(parents=True)
+        (root / "pcb").mkdir()
+        (root / "demo.eprj3").write_text('{"profile":{}}')
+        (root / "sch/main/s.esch2").write_text(row("DOCHEAD", "s", docType="SCH_PAGE", uuid="s"))
+        rows = [row("DOCHEAD", "b", docType="PCB", uuid="b"),
+                row("PAD", "p", num="1", centerX=20, centerY=20, layerId=1,
+                    defaultPad=dict(padType="RECT", width=30, height=20))]
+        if silk:
+            rows.append(row("LINE", "l", layerId=3, startX=0, endX=50, startY=20, endY=20, width=2))
+        (root / "pcb/b.epcb2").write_text("\n".join(rows))
+        return {"project_path": str(root), "kind": "pcb"}
+
+    def test_pcb_svg_endpoints(self):
+        payload = self._pcb_project()
+        for endpoint in ("/api/analyze", "/api/layout-check"):
+            status, body = self._post_json(endpoint, payload)
+            self.assertEqual(status, 200, body.get("error"))
+            lc = body["layout_check"]
+            self.assertTrue(lc["has_pcb"], lc)
+            self.assertFalse(lc["pcb_skipped"])
+            self.assertNotIn(self._tmp.name, str(lc))
+            self.assertNotIn("pinbridge_pcb_", str(lc))
+            self.assertNotIn("overview_svg", lc)
+            crop, = lc["crops"]
+            self.assertNotIn("path", crop)
+            self.assertEqual(lc["issues"][0]["crop_url"], crop["url"])
+            if endpoint == "/api/layout-check":
+                self.assertEqual(body["items"][0]["crop_image_url"], crop["url"])
+            for url in (lc["overview_url"], crop["url"]):
+                with urllib.request.urlopen(self.base_url + url, timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertEqual(resp.headers.get_content_type(), "image/svg+xml")
+                    self.assertEqual(resp.headers["X-Content-Type-Options"], "nosniff")
+                    self.assertEqual(resp.headers["Cache-Control"], "no-store")
+                    self.assertEqual(resp.headers["Content-Security-Policy"],
+                                     "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+                    self.assertIn(b"<svg", resp.read())
+
+    def test_pcb_svg_whitelist_and_cleanup(self):
+        from pinbridge_eda.web import service
+
+        payload = self._pcb_project(silk=False)
+        _, response = self._post_json("/api/layout-check", payload)
+        item, = response["items"]
+        self.assertEqual((item["id"], item["severity"]), ("pcb_overview", "ok"))
+        lc = response["layout_check"]
+        url = lc["overview_url"]
+        self.assertEqual(item["crop_image_url"], url)
+        directory = service.resolve_pcb_svg_file(lc["session_token"], "pcb_overview.svg")[0].parent
+        (directory / "crop_99_silk.svg").write_text("unlisted")
+
+        def rejected(path, expected):
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                self._get(path)
+            with error.exception as exc:
+                self.assertEqual(exc.code, expected)
+                data = json.loads(exc.read())
+                self.assertFalse(data["ok"])
+                self.assertNotIn(str(directory), str(data))
+
+        base = url.rsplit("/", 1)[0] + "/"
+        for name in ("..", "%2e%2E%2f", "a\\b", "%5C", "%00", "%252e", "foo/bar"):
+            rejected(base + name, 400)
+        for name in ("data.txt", "crop_99_silk.svg"):
+            rejected(base + name, 403)
+        rejected("/api/pcb-svg/unknown/pcb_overview.svg", 404)
+        for _ in range(8):
+            last = service._run_pcb_layout_for_web(Path(payload["project_path"]))
+        self.assertFalse(directory.exists())
+        rejected(url, 404)
+        last_dir = service.resolve_pcb_svg_file(last["session_token"], "pcb_overview.svg")[0].parent
+        service.cleanup_pcb_view_sessions()
+        self.assertFalse(last_dir.exists())
+        rejected(last["overview_url"], 404)
+
+    @patch("pinbridge_eda.web.service.find_lceda_cli", return_value=None)
+    def test_model_vision_and_missing_pcb(self, _find_cli):
+        from pinbridge_eda.llm_client import NON_MULTIMODAL_NOTICE_ZH, PROVIDER_PRESETS
+
+        payload = {"project_path": str(ROOT / "examples/01_normal_stm32_board"), "kind": "pcb"}
+        for preset, expected in [(None, "unknown"), ("deepseek", False), ("aliyun_qwen", True),
+                                 ("custom", "unknown")]:
+            model = PROVIDER_PRESETS.get(preset, {}).get("default_model", "custom-test")
+            store = dict(active=None, configured=[])
+            if preset:
+                store = dict(active=dict(id="id1", model=model),
+                             configured=[dict(id="id1", preset=preset, models=[model], default_model=model)])
+            with self.subTest(preset=preset), patch("pinbridge_eda.web.service.load_models_store", return_value=store):
+                for endpoint, key in (("/api/status", "active_model"), ("/api/models", "active")):
+                    data = json.loads(self._get(endpoint)[2])
+                    self.assertEqual(data["active_vision"]["supports_vision"], expected)
+                    self.assertEqual(data["non_multimodal_notice_zh"], NON_MULTIMODAL_NOTICE_ZH)
+                    if preset:
+                        self.assertEqual(data[key]["supports_vision"], expected)
+                        self.assertEqual(data[key]["notice_zh"], NON_MULTIMODAL_NOTICE_ZH)
+                        self.assertEqual(data["configured"][0]["model_vision_map"][model], expected)
+                for endpoint in ("/api/analyze", "/api/layout-check"):
+                    lc = self._post_json(endpoint, payload)[1]["layout_check"]
+                    self.assertFalse(lc["has_pcb"])
+                    self.assertTrue(lc["pcb_skipped"])
+                    self.assertIsNone(lc["overview_url"])
+                    self.assertEqual(lc["visual_review"]["supports_vision"], expected)
+                    self.assertEqual(lc["visual_review"]["notice_zh"], NON_MULTIMODAL_NOTICE_ZH)
+
     def test_static_assets_and_decoupling_hygiene(self) -> None:
         for route, expected_mime in [
             ("/", "text/html"),

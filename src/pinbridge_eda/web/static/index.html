@@ -121,6 +121,17 @@
             <div class="card" id="savingCard" data-role="smt-summary"></div>
           </div>
         </div>
+        <div class="card pcb-panel" id="pcbLayoutPanel" data-role="pcb-layout-panel">
+          <div class="pcb-panel-head">
+            <h2>PCB 2D 实图与排版体检</h2>
+            <span class="chip" id="pcbPanelBadge">待体检</span>
+            <button class="btn ghost sm" id="btnPcbPanelToggle" data-role="pcb-panel-toggle" type="button" aria-expanded="true" aria-controls="pcbPanelBody">收起面板</button>
+          </div>
+          <div id="pcbPanelBody">
+            <div class="pcb-vision-banner hidden" id="pcbVisionBanner" data-role="pcb-vision-banner"></div>
+            <div id="pcbPanelContent" data-role="pcb-panel-content"></div>
+          </div>
+        </div>
       </section>
 
       <!-- ============ 2. 代码与报告 ============ -->

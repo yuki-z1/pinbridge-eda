@@ -33,6 +33,17 @@
 
 ## 二、后端纯 JSON 接口约定（`/api/*`）
 
+### PCB 视图与模型能力
+
+- 电路体检页在 `#checkCols` 后挂载 `#pcbLayoutPanel[data-role="pcb-layout-panel"]`，孤立索引模式隐藏。状态位为 `#pcbPanelBadge`，`#btnPcbPanelToggle[data-role="pcb-panel-toggle"]` 的 `aria-expanded` 对应 `#pcbPanelBody` 的展开状态。
+- `#pcbVisionBanner[data-role="pcb-vision-banner"]` 与图面体检页共用视觉提示，`[data-pcb-go-model="1"]` 打开模型设置。仅明确支持看图时显示信息条。模型能力不代表已执行视觉复核。
+- `#pcbPanelContent[data-role="pcb-panel-content"]` 内，`#pcbViewSeg [data-pcb-view]` 切换 `overview` / `crop`，`#btnPcbZoomOut`、`#pcbZoomLabel`、`#btnPcbZoomIn`、`#btnPcbZoomReset` 控制 `#pcbSvgImg` 的 50% 至 300% 缩放，步长 25%。`#pcbIssueList [data-pcb-issue-idx]` 关联告警 index，再次点击返回整板。
+- `POST /api/analyze` 顶层新增 `layout_check`，包含 `has_pcb, pcb_skipped, overview_url, board_bbox, stats, issue_counts, issues[], crops[], visual_review`。无板时跳过，概览地址和坐标框可为空。坐标框为 `{x1,y1,x2,y2}`，统计含 `components, pads, vias, outlines, traces, silk_texts, silk_lines, shapes`，计数含 `total, overlap, silkscreen_on_pad`。
+- 告警含 `index, code, severity, side, components, targets, reason, bbox, message, crop_url, crop_filename, pad_nums?, silk_samples?`。局部图按 index 关联，含 `index, tag, code, side, filename, url, bbox, view_bbox, summary`。通过 `GET /api/pcb-svg/<token>/<filename>` 读取 `pcb_overview.svg` 或 `crop_*.svg`。`POST /api/layout-check` 的 pcb 结果含 `has_pcb, pcb_skipped, layout_check, items[]`，展开项使用 `crop_image_url`。
+- `GET /api/models` 和 `GET /api/status` 增加 `non_multimodal_notice_zh` 和 `active_vision`。后者与 `visual_review` 同含 `provider_id, model, supports_vision, vision_status, visual_reviewed, honest_degradation, notice_zh`。`active` / `active_model` 附带 `supports_vision, vision_status, notice_zh`。`presets[]` 与 `configured[]` 提供 `supports_vision`（true、false 或 "unknown"），后者还提供 `model_vision_map`。
+
+### 接口清单
+
 1. **`GET /api/status`**
    - 返回：`{ ok, service_ready, readonly_notice, eda: { cli_found, connected, version, active_session_id }, compiler, c_compiler_available, lceda_available, llm_configured, examples[], recent_projects[], active_model, configured_model_count }`
 2. **`POST /api/pick-project`**

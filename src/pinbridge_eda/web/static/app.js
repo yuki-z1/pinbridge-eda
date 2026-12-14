@@ -157,6 +157,10 @@
     hlTone: null,
     hlAll: false,
     layKind: "sch",
+    pcbPanelOpen: true,
+    pcbViewMode: "overview",
+    pcbSelectedIssueIdx: null,
+    pcbZoom: 1,
     layOn: true,
     layData: null,
     layOpen: {},
@@ -1970,6 +1974,176 @@
       wiresHtml + compsHtml + markerHtml + "</svg>";
   }
 
+  function getCurrentVisionInfo(layoutCheck) {
+    var models = S.modelsState || {}, status = S.status || {};
+    var review = (layoutCheck || {}).visual_review;
+    var analysis = (S.analyzeData || {}).layout_check || {};
+    // 删除最后一个模型后，旧的体检快照不能重新激活它。
+    var sources = [models.active_vision, models.active];
+    var cleared = models.ok && models.active === null && !(models.active_vision || {}).model;
+    if (!cleared) {
+      sources.push(status.active_vision, status.active_model, review, analysis.visual_review);
+    }
+    var current = sources.find(function (v) { return v && v.model; }) || {};
+    var info = { model: current.model || "未配置", supports_vision: "unknown", notice_zh: "" };
+    var provider = current.provider_id || current.id;
+    var capability;
+    sources.forEach(function (v) {
+      if (!v || !current.model || (v.model && v.model !== current.model) ||
+          (provider && v.provider_id && provider !== v.provider_id)) return;
+      if (!info.notice_zh) info.notice_zh = v.notice_zh;
+      if (capability === undefined) capability = v.supports_vision;
+    });
+    if (typeof capability === "boolean") info.supports_vision = capability;
+    if (!info.notice_zh && info.supports_vision === false) {
+      info.notice_zh = models.non_multimodal_notice_zh || status.non_multimodal_notice_zh;
+    }
+    return info;
+  }
+
+  function renderVisionNoticeBanner(layoutCheck, node) {
+    var info = getCurrentVisionInfo(layoutCheck);
+    var vision = info.supports_vision === true;
+    var label = vision ? "当前模型支持看图" :
+      (info.supports_vision === false ? "当前模型不支持看图" : "未配置 / 视觉能力未知");
+    var detail = vision ? "本次展示为离线坐标初筛渲染图，可人工核对详情。" :
+      "仅完成离线坐标初筛，未执行实图视觉复核。请人工核对下方视图或切换支持看图的模型。";
+    var banner = node || document.createElement("div");
+    banner.className = "pcb-vision-banner " + (vision ? "info" : "warn");
+    banner.innerHTML = '<div><strong>' + label + ' · ' + esc(info.model) + '</strong><p>' +
+      esc(!vision && info.notice_zh || detail) + '</p></div>' +
+      (vision ? "" : '<button type="button" class="btn ghost sm" data-pcb-go-model="1">去切换支持看图的模型</button>');
+    return banner.outerHTML;
+  }
+
+  function resetPcbView() {
+    S.pcbViewMode = "overview";
+    S.pcbSelectedIssueIdx = null;
+    S.pcbZoom = 1;
+    renderPcbLayoutPanel();
+  }
+
+  function pcbBounds(box) {
+    if (!box) return "";
+    return [box.x1, box.y1, box.x2, box.y2].every(Number.isFinite)
+      ? "(" + box.x1 + ", " + box.y1 + ") – (" + box.x2 + ", " + box.y2 + ") mil" : "";
+  }
+
+  function pcbIssues(layout) {
+    var crops = new Map((layout.crops || []).map(function (crop) { return [crop.index, crop]; }));
+    return (layout.issues || []).map(function (issue, i) {
+      var crop = crops.get(issue.index) || {};
+      return Object.assign({}, issue, {
+        index: issue.index == null ? i + 1 : issue.index,
+        crop_url: issue.crop_url || crop.url,
+        view_bbox: crop.view_bbox || issue.bbox
+      });
+    });
+  }
+
+  function pcbIssueCard(issue) {
+    var active = S.pcbSelectedIssueIdx === issue.index;
+    var label = issue.code === "PCB_COMPONENT_OVERLAP_SUSPECT" ? "器件疑似重叠" :
+      (issue.code === "PCB_SILKSCREEN_ON_PAD" ? "丝印压焊盘" : issue.code);
+    var targets = (issue.components || []).length ? issue.components : issue.targets;
+    return '<button type="button" class="pcb-issue-card' + (active ? " active" : "") +
+      '" data-pcb-issue-idx="' + esc(issue.index) + '" aria-pressed="' + active + '">' +
+      '<strong>#' + esc(issue.index) + ' · ' + esc(label) + '</strong> ' + esc(issue.side) +
+      '<span>' + esc(Array.isArray(targets) ? targets.join(" · ") : targets) + '</span>' +
+      '<small>' + esc(issue.message || issue.reason) + '</small><small class="mono">' +
+      pcbBounds(issue.bbox) + (issue.crop_url ? "" : " · 暂无局部图") + '</small></button>';
+  }
+
+  function renderPcbLayoutPanel() {
+    var toggle = $("btnPcbPanelToggle"), content = $("pcbPanelContent");
+    var banner = $("pcbVisionBanner"), badge = $("pcbPanelBadge");
+    toggle.textContent = S.pcbPanelOpen ? "收起面板" : "展开面板";
+    toggle.setAttribute("aria-expanded", String(S.pcbPanelOpen));
+    $("pcbPanelBody").classList.toggle("hidden", !S.pcbPanelOpen);
+    var layout = S.analyzeData && S.analyzeData.layout_check;
+    var skipped = layout ? layout.has_pcb === false || layout.pcb_skipped :
+      S.analyzeData && S.analyzeData.analysis && S.analyzeData.analysis.pcb_skipped;
+    if (!layout || skipped || !layout.has_pcb) {
+      banner.classList.add("hidden");
+      badge.className = "chip";
+      badge.textContent = skipped ? "无 PCB · 已跳过" : "待体检";
+      content.innerHTML = '<div class="empty">' + (skipped ?
+        "当前工程未包含 .epcb2 板图，已跳过 PCB 2D 实图与排版体检。原理图体检与固件生成可正常进行。" :
+        "载入工程并完成体检后，可在此查看整板与局部异常。") + '</div>';
+      return;
+    }
+    renderVisionNoticeBanner(layout, banner);
+    var issues = pcbIssues(layout), counts = layout.issue_counts || {}, stats = layout.stats || {};
+    var total = counts.total == null ? issues.length : counts.total;
+    badge.textContent = total ? total + " 条告警" : "初筛完成";
+    badge.className = "chip " + (total ? "warn" : "ok");
+    var first = issues.find(function (it) { return it.crop_url; });
+    var selected = issues.find(function (it) { return it.index === S.pcbSelectedIssueIdx; });
+    var crop = S.pcbViewMode === "crop" && (selected || first);
+    if (crop) S.pcbSelectedIssueIdx = crop.index;
+    var url = crop ? crop.crop_url : layout.overview_url;
+    var title = crop ? "局部异常 #" + crop.index : "整板总览";
+    var summary = '器件重叠 ' + Number(counts.overlap || 0) + ' 条 · 丝印压焊盘 ' +
+      Number(counts.silkscreen_on_pad || 0) + ' 条';
+    content.innerHTML = '<div class="pcb-toolbar"><div class="seg" id="pcbViewSeg">' +
+      '<button type="button" data-pcb-view="overview" class="' + (crop ? "" : "active") + '">整板总览</button>' +
+      '<button type="button" data-pcb-view="crop" class="' + (crop ? "active" : "") + '"' +
+      (first ? "" : " disabled") + '>局部异常视口</button></div>' +
+      '<div class="pcb-zoom"><button class="btn ghost sm" type="button" id="btnPcbZoomOut" aria-label="缩小">−</button>' +
+      '<span id="pcbZoomLabel" aria-live="polite"></span>' +
+      '<button class="btn ghost sm" type="button" id="btnPcbZoomIn" aria-label="放大">+</button>' +
+      '<button class="btn ghost sm" type="button" id="btnPcbZoomReset">复位</button></div></div>' +
+      '<div class="pcb-body-grid"><div class="pcb-stage"><div class="pcb-stage-scroll" tabindex="0">' +
+      (url ? '<div class="pcb-image-wrap"><img id="pcbSvgImg" class="pcb-svg-img" src="' + esc(url) +
+        '" alt="' + esc(title) + '"></div>' : "暂未生成此视图") +
+      '</div><div class="pcb-caption"><b>' + esc(title) + '</b><span>焊盘 ' + esc(stats.pads) +
+      ' · 器件 ' + esc(stats.components) + '</span><span class="mono">' +
+      pcbBounds(crop ? crop.view_bbox : layout.board_bbox) + '</span></div></div>' +
+      '<div class="pcb-issue-list" id="pcbIssueList"><b>' + summary + '</b>' +
+      (total ? issues.map(pcbIssueCard).join("") :
+        '<div class="pcb-pass">未发现同面器件重叠或丝印压焊盘异常</div>') + '</div></div>';
+    updatePcbZoom();
+  }
+
+  function updatePcbZoom() {
+    var image = $("pcbSvgImg");
+    var width = (S.pcbZoom * 100) + "%";
+    if (image) image.parentNode.style.width = width;
+    $("pcbZoomLabel").textContent = width;
+    $("btnPcbZoomOut").disabled = !image || S.pcbZoom <= 0.5;
+    $("btnPcbZoomIn").disabled = !image || S.pcbZoom >= 3;
+    $("btnPcbZoomReset").disabled = !image;
+  }
+
+  function handlePcbAction(e) {
+    var button = e.target.closest("button");
+    if (!button) return;
+    var idx = button.getAttribute("data-pcb-issue-idx");
+    var view = button.getAttribute("data-pcb-view");
+    if (idx === null && !view) {
+      var reset = button.id === "btnPcbZoomReset";
+      S.pcbZoom = reset ? 1 : Math.max(0.5, Math.min(3, S.pcbZoom + (button.id === "btnPcbZoomIn" ? 0.25 : -0.25)));
+      updatePcbZoom();
+      if (reset) $("pcbPanelContent").querySelector(".pcb-stage-scroll").scrollTo(0, 0);
+      return;
+    }
+    var scroll = $("pcbIssueList").scrollTop;
+    if (idx !== null) {
+      view = S.pcbSelectedIssueIdx === Number(idx) ? "overview" : "crop";
+      S.pcbSelectedIssueIdx = Number(idx);
+    }
+    if (view === "overview") resetPcbView();
+    else {
+      if (idx === null) S.pcbSelectedIssueIdx = null;
+      S.pcbViewMode = "crop";
+      S.pcbZoom = 1;
+      renderPcbLayoutPanel();
+    }
+    $("pcbIssueList").scrollTop = scroll;
+    var selector = idx !== null ? '[data-pcb-issue-idx="' + Number(idx) + '"]' : '[data-pcb-view="' + view + '"]';
+    $("pcbPanelContent").querySelector(selector).focus({ preventScroll: true });
+  }
+
   function cropSlotHtml(it) {
     var hasImg = !!it.crop_image_url;
     var hasSvg = !!it.crop_svg;
@@ -2005,17 +2179,27 @@
       box.innerHTML = '<div class="empty"><b>正在准备图面体检数据…</b></div>';
       return;
     }
-    if (S.layData.pcb_skipped && S.layKind === "pcb") {
+    var layout = S.layData.layout_check || {};
+    if (S.layKind === "pcb" && (S.layData.pcb_skipped || S.layData.has_pcb === false || layout.pcb_skipped || layout.has_pcb === false)) {
       box.innerHTML = '<div class="empty"><b>当前工程未含 PCB 板图（已跳过 PCB 检查）</b>' +
         esc(S.layData.message || "仅包含原理图时，主流程完全正常，无需阻断。") + "</div>";
       return;
     }
+    var preview = "";
+    if (S.layKind === "pcb") {
+      preview = renderVisionNoticeBanner(S.layData.layout_check);
+      if (layout.overview_url) {
+        preview += '<div class="pcb-stage pcb-preview"><div class="pcb-stage-scroll">' +
+          '<img class="pcb-svg-img" src="' + esc(layout.overview_url) + '" alt="PCB 整板总览">' +
+          '</div><div class="pcb-caption">整板总览</div></div>';
+      }
+    }
     var items = S.layData.items || [];
     if (!items.length) {
-      box.innerHTML = '<div class="empty"><b>暂无扫描项</b>' + esc(S.layData.message || "") + "</div>";
+      box.innerHTML = preview + '<div class="empty"><b>暂无扫描项</b>' + esc(S.layData.message || "") + "</div>";
       return;
     }
-    box.innerHTML = '<div class="lay-grid">' + items.map(function (it, i) {
+    box.innerHTML = preview + '<div class="lay-grid">' + items.map(function (it, i) {
       var chip = it.severity === "bad" ? '<span class="chip bad">阻断</span>'
         : (it.severity === "warn" ? '<span class="chip warn">建议</span>' : '<span class="chip ok">通过</span>');
       var open = !!S.layOpen[it.id];
@@ -2049,6 +2233,8 @@
   }
 
   function renderModelsPage() {
+    renderPcbLayoutPanel();
+    renderLayoutPage();
     var st = S.modelsState || { active: null, configured: [], presets: [] };
     var cfg = st.configured || [];
     var actId = st.active && st.active.id;
@@ -2328,6 +2514,7 @@
     S.llmRunning = false;
     S.advTasks = {};
     S.analyzeData = null;
+    renderPcbLayoutPanel();
     S.generateData = null;
     S.llmGenerateData = null;
     S.llmGeneratedKeys = {};
@@ -2343,6 +2530,7 @@
     renderCodePage();
     return Api.analyze(path, mcu, false, null).then(function (anaRes) {
       S.analyzeData = anaRes;
+      resetPcbView();
       S.recentProjects = anaRes.recent_projects || S.recentProjects;
       S.locatePart = null;
       S.locateId = null;
@@ -2409,6 +2597,7 @@
       Api.generate(S.projectPath, S.mcuOverride, false, false)
     ]).then(function (pair) {
       S.analyzeData = pair[0];
+      resetPcbView();
       S.generateData = pair[1];
       S.recentProjects = pair[0].recent_projects || S.recentProjects;
       S.lastCheck = nowStr();
@@ -2438,7 +2627,11 @@
 
   function refreshLayoutCheck() {
     if (!S.projectPath || !S.layOn) return;
-    Api.layoutCheck(S.projectPath, S.layKind).then(function (res) {
+    var path = S.projectPath, kind = S.layKind;
+    S.layData = null;
+    renderLayoutPage();
+    Api.layoutCheck(path, kind).then(function (res) {
+      if (path !== S.projectPath || kind !== S.layKind) return;
       S.layData = res;
       renderLayoutPage();
     }).catch(function (err) {
@@ -2623,6 +2816,14 @@
     });
 
     $("btnRun").addEventListener("click", runCheckAnimated);
+    $("btnPcbPanelToggle").addEventListener("click", function () {
+      S.pcbPanelOpen = !S.pcbPanelOpen;
+      renderPcbLayoutPanel();
+    });
+    $("pcbPanelContent").addEventListener("click", handlePcbAction);
+    document.addEventListener("click", function (e) {
+      if (e.target.closest("[data-pcb-go-model]")) goPage("model");
+    });
 
     $("projBtn").addEventListener("click", function (e) {
       e.stopPropagation();
