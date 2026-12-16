@@ -137,6 +137,43 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(hit["reason"],"body_overlap")
         self.assertFalse(self.check(part("J1",fp="big"),part("C1",120),fp=footprint()+footprint("big",400)))
 
+    def test_multiline_silk_text_bbox_and_svg(self):
+        labels = [f"L{i}" for i in range(10)]
+        text = "L0\r\n\r" + "\n".join(labels[1:])
+        self.board(row("STRING", "t", layerId=3, x=0, y=0, fontSize=20,
+                       origin="LEFT_TOP", text=text),
+                   pad("far", 180, -10), pad("blank", 12, -35), pad("hit", 12, -210))
+        layout = extract_pcb_layout(self.root)
+        lines = layout["silk_texts"]
+        self.assertEqual([g["text"] for g in lines], labels)
+        self.assertEqual((lines[7]["id"], lines[7]["line_index"], lines[7]["cy"]), ("t", 8, -210))
+        result = check_pcb_layout(layout)
+        hit, = [i for i in result["issues"] if i["code"] == "PCB_SILKSCREEN_ON_PAD"]
+        self.assertEqual(hit["pad_nums"], ["hit"])
+        views = render_pcb_views(layout, result, self.out)
+        rendered = {node.text for node in ET.parse(views["overview_svg"]).iterfind(".//{*}text")}
+        self.assertTrue(set(labels) <= rendered)
+
+    def test_device_to_footprint_fallback_and_zero_pad_footprint(self):
+        self.board(row("COMPONENT", "U1", layerId=1),
+                   row("ATTR", "a", parentId="U1", key="Device", value="dev"),
+                   part("LOGO", x=300, fp="logo"), line(3, 20, 0, 40),
+                   head("device", "dev"), row("META", "m", attributes={"Footprint": "f"}),
+                   *footprint(), head("FOOTPRINT", "logo"), row("META", "l", title="Logo"), fp=[])
+        layout = extract_pcb_layout(self.root)
+        self.assertFalse(any("缺少封装几何" in w for w in layout["warnings"]))
+        self.assertEqual([len(c["pads"]) for c in layout["components"]], [2, 0])
+        hit, = [i for i in check_pcb_layout(layout)["issues"] if i["code"] == "PCB_SILKSCREEN_ON_PAD"]
+        self.assertEqual((hit["target_label"], hit["pad_nums"]), ("U1", ["1"]))
+
+    def test_bottom_silk_mirror_field_compat(self):
+        fields = [dict(mirror=True), dict(isMirror=True), dict(mirror=False, isMirror=True)]
+        self.board(pad("p", -100, 0),
+                   *(row("STRING", str(i), layerId=4, x=i*100, y=0, text="A", **flags)
+                     for i, flags in enumerate(fields)))
+        self.assertEqual([g["mirror"] for g in extract_pcb_layout(self.root)["silk_texts"]],
+                         [True, True, False])
+
     def test_silk(self):
         text = row("STRING","t",layerId=3,x=10,y=20,text="A<&",fontSize=15)
         hit, = self.check(part("R1"),text,line(3,20,65))

@@ -230,20 +230,33 @@ def extract_pcb_layout(project_path: str | Path, board: str | None = None) -> di
         paths.sort(key=lambda path: path.stem not in selected)
     for path in paths:
         footprints = {}
+        devices = {}
+        board_records = None
         for head, rows in _documents(path, layout["warnings"]):
-            kind = head.get("docType", "PCB")
+            kind = str(head.get("docType", "PCB")).upper()
             if kind == "FOOTPRINT":
                 footprints[head.get("uuid")] = _records(rows)
-            elif kind == "PCB":
+            elif kind == "DEVICE":
+                records = _records(rows)
+                attrs = _first(records, "META").get("attributes") or {}
+                fp_uuid = attrs.get("Footprint") or attrs.get("footprintUuid")
+                if not fp_uuid:
+                    fp_uuid = next((a["value"] for _, a in records["ATTR"]
+                                    if a.get("key") in ("Footprint", "footprintUuid") and a.get("value")), None)
+                if fp_uuid and head.get("uuid"):
+                    devices[head["uuid"]] = fp_uuid
+            elif kind == "PCB" and board_records is None:
                 records = _records(rows)
                 title = _first(records, "META").get("title")
                 if selected and not selected.intersection((path.stem, head.get("uuid"), title)):
                     continue
                 if not any(records[k] for k in ("COMPONENT", "PAD", "LINE", "POLY")):
                     continue
-                layout.update(has_pcb=True, pcb_skipped=False)
-                _populate(layout, records, footprints)
-                return layout
+                board_records = records
+        if board_records is not None:
+            layout.update(has_pcb=True, pcb_skipped=False)
+            _populate(layout, board_records, footprints, devices)
+            return layout
     return layout
 
 
@@ -251,11 +264,12 @@ def _first(records, kind):
     return next((item for _, item in records.get(kind, [])), {})
 
 
-def _populate(layout, records, footprints):
+def _populate(layout, records, footprints, devices=None):
     attrs = _extract_attr_map(records)
     for key, item in records["COMPONENT"]:
         attr = {**(item.get("attrs") or {}), **attrs.get(key, {})}
-        uuid = attr.get("Footprint") or item.get("footprintUuid") or ""
+        dev_uuid = attr.get("Device") or item.get("deviceUuid") or ""
+        uuid = attr.get("Footprint") or item.get("footprintUuid") or (devices or {}).get(dev_uuid) or ""
         fp = footprints.get(uuid, {})
         bottom = num(item.get("layerId")) == 2 or bool(item.get("isMirror"))
         x, y = num(item.get("x")), num(item.get("y"))
@@ -265,7 +279,7 @@ def _populate(layout, records, footprints):
                     name=attr.get("Name") or item.get("name") or "", x=x, y=y,
                     angle=num(item.get("angle", item.get("rotation"))),
                     side="bottom" if bottom else "top", pads=[])
-        if not fp:
+        if uuid not in footprints:
             layout["warnings"].append(f"{comp['designator']} 缺少封装几何")
         frames = _geometry(layout, fp, comp)
         pads = comp["pads"]
@@ -340,15 +354,29 @@ def _geometry(layout, records, comp=None):
                     continue
                 x, y = world(d["x"], d["y"])
                 h = num(d.get("fontSize")) or 40
-                w = h*sum(.62 if c.isascii() else .95 for c in text)
+                lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+                n = len(lines)
+                line_step = 1.25*h
                 origin = str(d.get("origin", "CENTER_MIDDLE")).upper()
-                dx = w/2 if "LEFT" in origin else -w/2 if "RIGHT" in origin else 0
-                dy = h/2 if "BOTTOM" in origin else -h/2 if "TOP" in origin else 0
-                u, v = _rotate(dx, sign*dy, angle)
-                g.update(text=text, cx=x+u, cy=y+v, height=h, width=w, angle=angle,
-                         mirror=bottom ^ bool(d.get("isMirror")),
-                         bbox=_box(_rect(x+u, y+v, .85*w, .78*h, angle)))
-                layout["silk_texts"].append(g)
+                raw_mirror = d.get("mirror") if d.get("mirror") is not None else d.get("isMirror")
+                for i, line in enumerate(lines):
+                    if n > 1 and not line.strip():
+                        continue
+                    w = h*sum(.62 if c.isascii() else .95 for c in line)
+                    dx = w/2 if "LEFT" in origin else -w/2 if "RIGHT" in origin else 0
+                    if "BOTTOM" in origin:
+                        dy = h/2 + (n-1-i)*line_step
+                    elif "TOP" in origin:
+                        dy = -h/2 - i*line_step
+                    else:
+                        dy = ((n-1)/2-i)*line_step
+                    u, v = _rotate(dx, sign*dy, angle)
+                    glyph = dict(g, text=line, cx=x+u, cy=y+v, height=h, width=w, angle=angle,
+                                 mirror=bottom ^ bool(raw_mirror),
+                                 bbox=_box(_rect(x+u, y+v, .85*w, .78*h, angle)))
+                    if n > 1:
+                        glyph["line_index"] = i
+                    layout["silk_texts"].append(glyph)
                 continue
             if kind in ("LINE", "ARC"):
                 a = (num(d.get("startX")), num(d.get("startY")))

@@ -2510,6 +2510,48 @@ class TestTopologyEngine(unittest.TestCase):
                 codes = [i["code"] for i in issues if i["code"].startswith("TYPEC_CC_")]
                 self.assertEqual(codes, [expected] if expected else [])
 
+    def test_paired_sdio_sdo_and_pclk_xclk_exempted_from_typo(self):
+        from pinbridge_eda.topology_engine import run_schematic_diagnostics
+
+        names = ("DAC_SDIO", "DAC_SDO", "CAM_PCLK", "CAM_XCLK", "SD_CD", "SD_CMD", "UART_TX", "URAT_TX")
+        nets = {name: dict(name=name, pins=[]) for name in names}
+        issues = run_schematic_diagnostics({}, {"nets": nets})["issues"]
+        pairs = {tuple(sorted(i["targets"])) for i in issues if i["code"] == "NET_TYPO_SUSPECT"}
+        self.assertEqual(pairs, {("SD_CD", "SD_CMD"), ("UART_TX", "URAT_TX")})
+
+    def test_exact_nc_pin_name_and_suffix_nc_net_exempted(self):
+        from pinbridge_eda.topology_engine import extract_mcu_pinmap, run_schematic_diagnostics
+
+        names = ("NC", "N.C.", "SYNC", "ENC", "NC_ENABLE", " nc ", "OUT")
+        pins = [dict(id=str(i), num=str(i), name=name, x=i*20, y=0)
+                for i, name in enumerate(names, 1)]
+        sheet = dict(components=[dict(id="u", designator="U1", symbol_uuid="s")],
+                     embedded_symbols={"s": dict(pins=pins)},
+                     wire_segments=[dict(start_x=x, start_y=0, end_x=x, end_y=20, net=net)
+                                    for x, net in [(120, "DP0_M2C_P_NC"), (140, "OUTPUT")]])
+        project = {"schematics": [sheet]}
+        topology = build_project_topology(project)
+        self.assertCountEqual([p["pin_name"] for p in topology["no_connect_pins"]], names[:2])
+        self.assertCountEqual([p["pin_name"] for p in topology["unconnected_pins"]], names[2:5])
+        self.assertEqual(topology["nets"]["DP0_M2C_P_NC"]["pins"][0]["pin_num"], "6")
+        mcu = extract_mcu_pinmap(topology, "U1")
+        self.assertEqual(mcu["total_pins"], len(names))
+        self.assertEqual({p["pin_num"] for p in mcu["pins"] if p.get("no_connect")}, {"1", "2", "6"})
+        issues = run_schematic_diagnostics(project, topology)["issues"]
+        self.assertEqual([i["targets"][0] for i in issues if i["code"] == "SINGLE_PIN_NET"], ["OUTPUT"])
+
+    def test_i2c_missing_pullup_message_mentions_external_module(self):
+        from pinbridge_eda.topology_engine import run_schematic_diagnostics
+
+        pin = dict(net="SDA", role="I2C", pin_num="1", pin_name="SDA",
+                   peers=["U2"], drive_hints=["missing_external_pullup"])
+        topology = {"nets": {"SDA": dict(name="SDA", pins=[])}}
+        issues = run_schematic_diagnostics({}, topology, {"designator": "U1", "pins": [pin]})["issues"]
+        warning, = [i for i in issues if i["code"] == "I2C_MISSING_PULLUP"]
+        self.assertEqual((warning["severity"], warning["targets"]), ("warning", ["SDA", "U1"]))
+        self.assertIn("本页未见直连上拉电阻", warning["message"])
+        self.assertIn("外接成品模块", warning["message"])
+
     def test_i2c_pullup_requires_explicit_net(self):
         from pinbridge_eda.topology_engine import run_schematic_diagnostics
 

@@ -107,6 +107,7 @@ _MCU_DEBUG_PIN_TOKENS = ("SWDIO", "SWCLK", "SWO", "JTAG", "JTMS", "JTCK", "JTDI"
 # 常见成对总线/差分/方向信号对，避免在拼写相似度检查中被误报为假连接
 _PAIRED_TOKEN_SWAPS = {
     frozenset({"TX", "RX"}),
+    frozenset({"SDIO", "SDO"}),
     frozenset({"TXD", "RXD"}),
     frozenset({"DP", "DM"}),
     frozenset({"D+", "D-"}),
@@ -129,7 +130,7 @@ _PAIRED_TOKEN_SWAPS = {
 }
 _PAIRED_TOKEN_GROUPS = (
     frozenset({"HSYNC", "VSYNC"}),
-    frozenset({"MCLK", "PCLK", "SCLK", "CCLK", "BCLK", "LRCLK", "LRCK", "WCLK"}),
+    frozenset({"MCLK", "PCLK", "SCLK", "CCLK", "BCLK", "LRCLK", "LRCK", "WCLK", "XCLK"}),
     frozenset({"PWROK", "PWRON", "PWREN"}),
 )
 _COMPLEMENTARY_CH_RE = re.compile(r"^CH(\d+)(N)?$", re.IGNORECASE)
@@ -522,7 +523,8 @@ def extract_sheet_netlist(sheet: dict[str, Any]) -> dict[str, Any]:
             )
             pk = _pt_key(wx, wy)
             pin_id = str(pin.get("id") or "")
-            is_nc = bool((str(comp["id"]), pin_id) in nc_comp_pin_keys or pk in nc_point_keys)
+            is_pin_name_nc = re.fullmatch(r"N\.?C\.?", str(pin.get("name") or "").strip(), re.IGNORECASE)
+            is_nc = bool((str(comp["id"]), pin_id) in nc_comp_pin_keys or pk in nc_point_keys or is_pin_name_nc)
             pin_info = {
                 "comp_id": comp["id"],
                 "pin_id": pin_id,
@@ -2243,7 +2245,7 @@ def run_schematic_diagnostics(
         if entry.get("auto"):
             continue
         upper = net_name.upper()
-        if net_name in global_nets or upper in {"NC", "DNC"} or upper.startswith("NC_"):
+        if net_name in global_nets or upper in {"NC", "DNC"} or upper.startswith("NC_") or upper.endswith("_NC"):
             continue
         if len(entry["pins"]) == 1:
             only_pin = entry["pins"][0]
@@ -2432,7 +2434,7 @@ def run_schematic_diagnostics(
                         "severity": "warning",
                         "message": (
                             f"I2C 信号网络 {net}（{mcu_des}.{p.get('pin_num')} {p.get('pin_name')}）"
-                            "未检测到外部上拉电阻，建议补充上拉电阻或确认启用内部上拉"
+                            "本页未见直连上拉电阻，建议补充上拉电阻或确认启用内部上拉；若外接成品模块请核查模块板内是否已自带上拉"
                         ),
                         "targets": [net, mcu_des],
                     }
