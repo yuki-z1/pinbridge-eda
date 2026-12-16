@@ -50,11 +50,13 @@ def _resolve_project_arg(args: argparse.Namespace) -> str:
     return str(proj_path)
 
 
-def _resolve_active_session(explicit_session: str | None) -> str:
+def _resolve_active_session(explicit_session: str | None = None, project_path: str | Path | None = None) -> str:
     if explicit_session:
         return explicit_session
     sessions = list_sessions()
-    session = find_matching_session(sessions, project_path=None)
+    session = find_matching_session(sessions, project_path)
+    if not session and project_path is not None:
+        session = find_matching_session(sessions, None)
     if session:
         return str(session["sessionId"])
     raise LcedaBridgeError("未发现可用的 lceda-pro 活跃会话，请先打开工程或传入 --session / --project")
@@ -230,7 +232,7 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
     drc_items: list[Any] | None = None
 
     if args.live:
-        sid = _resolve_active_session(args.session)
+        sid = _resolve_active_session(args.session, project_path=proj_path)
         page_info = ensure_schematic_open(sid)
         fetched = fetch_netlist_and_drc(sid)
         drc_items = fetched.get("drcViolations") if isinstance(fetched.get("drcViolations"), list) else []
@@ -497,7 +499,7 @@ def _cmd_diff(args: argparse.Namespace) -> int:
         nets = ht.get("nets") or []
         if comps or nets:
             try:
-                sid = _resolve_active_session(args.session)
+                sid = _resolve_active_session(args.session, project_path=args.v2_dir)
                 ensure_schematic_open(sid)
                 hl_res = highlight_targets(sid, components=comps or None, nets=nets or None, zoom=True)
                 result["live_highlight"] = {"session_id": sid, **hl_res}

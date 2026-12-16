@@ -159,7 +159,7 @@ class TestExamplesAndBenchmark(unittest.TestCase):
 
             report_md = (live_out / "benchmark_report.md").read_text(encoding="utf-8")
             self.assertIn("MiniMax-M4", report_md)
-            self.assertIn("deepseek-chat", report_md)
+            self.assertIn("deepseek-v4.1-flash-1214", report_md)
             self.assertIn("自修复", report_md)
 
             # 合规拦截：run_benchmark_suite 遇到 sk-sp- 订阅密钥或订阅端点返回 blocked_policy 且不发请求

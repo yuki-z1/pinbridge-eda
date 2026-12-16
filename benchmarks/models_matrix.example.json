@@ -115,7 +115,7 @@
       "vendor": "DeepSeek（深度求索）",
       "platform": "官方直连",
       "provider_id": "deepseek",
-      "model": "deepseek-chat",
+      "model": "deepseek-v4.1-flash-1214",
       "supports_vision": false,
       "tier": "economy",
       "env_key": "DEEPSEEK_API_KEY",

@@ -26,6 +26,17 @@ def _run_cli(argv: list[str]) -> tuple[int, str, str]:
 
 
 class TestUnifiedCli(unittest.TestCase):
+    def test_session_prefers_project_then_falls_back(self):
+        from pinbridge_eda import cli
+
+        sessions = [{"sessionId": "home", "path": None},
+                    {"sessionId": "other", "path": "other/board.eprj3"},
+                    {"sessionId": "target", "path": "target/board.eprj3"}]
+        with patch.object(cli, "list_sessions", return_value=sessions):
+            self.assertEqual(cli._resolve_active_session(None, "target"), "target")
+            self.assertEqual(cli._resolve_active_session(None, "missing"), "other")
+            self.assertEqual(cli._resolve_active_session(), "other")
+
     def test_text_analysis_modes_and_live_errors(self):
         with tempfile.TemporaryDirectory() as tmp:
             board = _build_synthetic_board(Path(tmp), include_faults=False)

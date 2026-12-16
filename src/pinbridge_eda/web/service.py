@@ -109,6 +109,9 @@ def validate_project_path(path_str: str) -> Path:
             )
         return target
 
+    if target.is_file() and target.suffix.lower() not in {".eprj3", ".eprj2", ".eprj", ".elib"}:
+        raise ValueError(f"不支持的工程文件类型: {target.suffix}")
+
     scan_dir = target.parent if target.is_file() else target
     if not scan_dir.is_dir():
         raise FileNotFoundError(f"工程目录不存在: {scan_dir}")
@@ -741,24 +744,27 @@ def run_analyze(
     drc_items: list[Any] | None = None
     live_data: dict[str, Any] | None = None
     if live:
-        sid = session_id
-        if not sid:
-            for sess in list_sessions():
-                if sess.get("sessionId") and sess.get("status") != "closed":
-                    sid = str(sess["sessionId"])
-                    break
-        if not sid:
-            raise LcedaBridgeError("未发现可用的嘉立创EDA活跃会话，请先打开编辑器或指定 session_id")
+        sessions = list_sessions()
+        if session_id:
+            candidates = [s for s in sessions if str(s.get("sessionId")) == str(session_id)]
+            matched = find_matching_session(candidates, None)
+        else:
+            matched = find_matching_session(sessions, validated) or find_matching_session(sessions, None)
+        if not matched:
+            raise LcedaBridgeError("未发现有效的工程会话，请先在嘉立创EDA中打开工程")
+        sid = str(matched["sessionId"])
         page_info = ensure_schematic_open(sid)
-        fetched = fetch_netlist_and_drc(sid)
-        drc_items = fetched.get("drcViolations") if isinstance(fetched.get("drcViolations"), list) else []
-        live_data = {
-            "session_id": sid,
-            "schematic_page": page_info,
-            "component_count": len(fetched.get("components") or []),
-            "has_netlist": bool(fetched.get("netlist")),
-            "drc_violation_count": len(drc_items),
-        }
+        live_data = {"session_id": sid, "schematic_page": page_info}
+        if page_info.get("alreadyOpen") or page_info.get("opened"):
+            fetched = fetch_netlist_and_drc(sid)
+            drc_items = fetched.get("drcViolations") if isinstance(fetched.get("drcViolations"), list) else []
+            live_data.update({
+                "component_count": len(fetched.get("components") or []),
+                "has_netlist": bool(fetched.get("netlist")),
+                "drc_violation_count": len(drc_items),
+            })
+        else:
+            live_data["errors"] = ["未打开原理图图页，无法读取实时网表与 DRC，请打开图页后重试"]
 
     drc_zh = translate_drc_violations(drc_items=drc_items, diagnostics=analysis.get("diagnostics"))
     diagnostics_cards = _enrich_diagnostics(analysis, drc_zh)
@@ -1728,6 +1734,19 @@ def get_models_state() -> dict[str, Any]:
     }
 
 
+def _saved_model_key(existing: dict[str, Any] | None, base_url: str) -> str:
+    if not existing or not existing.get("api_key"):
+        return ""
+
+    def origin(url: str) -> tuple[str, str]:
+        parsed = urllib.parse.urlsplit(url.strip())
+        return parsed.scheme.lower(), parsed.netloc.lower()
+
+    if base_url and origin(base_url) != origin(str(existing.get("base_url") or "")):
+        raise ValueError("API 地址已变更，请重新输入对应的 API 密钥")
+    return str(existing["api_key"])
+
+
 def discover_models_for_web(payload: dict[str, Any]) -> dict[str, Any]:
     """代理检测可用模型列表；编辑已保存配置未重输密钥时自动复用本机已存密钥，绝不回传明文 Key。"""
     store = load_models_store()
@@ -1745,14 +1764,13 @@ def discover_models_for_web(payload: dict[str, Any]) -> dict[str, Any]:
     if existing is None and kind == "preset" and preset_id:
         existing = next((m for m in configured if m.get("kind") == "preset" and m.get("preset") == preset_id), None)
 
-    if not raw_key or "••••" in raw_key:
-        resolved_key = str(existing.get("api_key") or "") if existing else ""
-    else:
-        resolved_key = raw_key
-
     effective_pid = preset_id or (str(existing.get("preset") or "") if existing and existing.get("kind") == "preset" else "")
     preset_base = str((PROVIDER_PRESETS.get(effective_pid) or {}).get("base_url") or "").strip()
     resolved_base_url = raw_base_url or (str(existing.get("base_url") or "").strip() if existing else "") or preset_base
+
+    resolved_key = raw_key
+    if not raw_key or "••••" in raw_key:
+        resolved_key = _saved_model_key(existing, resolved_base_url)
 
     if raw_proto and raw_proto != "auto":
         resolved_proto: str | None = raw_proto
@@ -1903,14 +1921,14 @@ def _apply_model_action(payload: dict[str, Any], action: str) -> dict[str, Any]:
         if existing is None and kind == "preset" and preset_id:
             existing = next((m for m in configured if m.get("kind") == "preset" and m.get("preset") == preset_id), None)
 
+        requested_url = str(payload.get("base_url") or "").strip()
+        if kind == "preset" and not requested_url:
+            requested_url = str((PROVIDER_PRESETS.get(preset_id) or {}).get("base_url") or "")
+        resolved_key = raw_key
         if not raw_key or "••••" in raw_key:
-            if existing and existing.get("api_key"):
-                resolved_key = str(existing["api_key"])
-            else:
+            resolved_key = _saved_model_key(existing, requested_url)
+            if not resolved_key:
                 raise ValueError("请填写有效的 API 密钥")
-        else:
-            resolved_key = raw_key
-
         if kind == "preset":
             meta = PROVIDER_PRESETS.get(preset_id)
             if not meta:

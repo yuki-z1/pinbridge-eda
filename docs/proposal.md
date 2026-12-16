@@ -79,7 +79,7 @@
   2. **Anthropic**（Claude 系列）
   3. **阿里云**（通义千问 `qwen-max` / `qwen-turbo`）
   4. **月之暗面**（Kimi `kimi-k2` / `Kimi 3.1 Pro`）
-  5. **DeepSeek**（`deepseek-chat` 高性价比基线）
+  5. **DeepSeek**（`deepseek-v4.1-flash-1214` 高性价比基线）
   6. **智谱 AI**（GLM `glm-4-plus` / `glm-4-flash`）
   7. **字节跳动**（豆包 `doubao-pro-32k`）
   8. **阶跃星辰**（StepFun `step-2-16k`）

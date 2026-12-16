@@ -12,6 +12,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from pinbridge_eda.verifier import verify_generated_header
@@ -58,7 +59,7 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "vendor": "DeepSeek（深度求索）",
         "base_url": "https://api.deepseek.com/v1",
         "env_key": "DEEPSEEK_API_KEY",
-        "default_model": "deepseek-chat",
+        "default_model": "deepseek-v4.1-flash-1214",
         "supports_vision": False,
         "tier": "economy",
     },
@@ -159,7 +160,7 @@ def resolve_model_vision_capability(
     if isinstance(explicit_supports_vision, bool):
         capability = explicit_supports_vision
     elif name.startswith(("deepseek-v4", "step-2-", "hunyuan-turbos-")) or name in {
-        "deepseek-reasoner", "glm-4-flash",
+        "deepseek-chat", "deepseek-reasoner", "glm-4-flash",
     }:
         capability = False
     elif name in {"gpt-6-luna", "gemini-4-hydrogen", "claude-opus-5-5", "qwen3.8-flash"}:
@@ -201,7 +202,18 @@ def _sanitize_secret(text: str, api_key: str = "") -> str:
     cleaned = re.sub(r"(?i)(Bearer\s+)[^\s,;\"']+", r"\1[REDACTED]", cleaned)
     cleaned = re.sub(r"(?i)(x-api-key[\"']?\s*[:=]\s*[\"']?)[^\s,;\"']+", r"\1[REDACTED]", cleaned)
     cleaned = re.sub(r"(?i)\bsk-(?:sp-)?[A-Za-z0-9_-]{8,}\b", "[REDACTED]", cleaned)
-    return cleaned
+    home = Path.home()
+    for prefix in {str(home), home.as_posix(), str(home).replace("\\", "\\\\")}:
+        if prefix != home.anchor:
+            cleaned = re.sub(re.escape(prefix) + r"""(?=$|[\\/\s"'<>:,;])""", "~", cleaned)
+    return re.sub(
+        r"""(?i)(?:[a-z]:[\\/]+users[\\/]+|/(?:home|users)/)[^\\/\s"'<>:,;]+""",
+        "~", cleaned,
+    )
+
+
+_SENSITIVE_KEYS = {"apikey", "authorization", "xapikey", "accesstoken", "secret", "token",
+                   "refreshtoken", "clientsecret", "password", "authtoken"}
 
 
 def sanitize_secrets_in_obj(obj: Any, secrets: Iterable[str] = ()) -> Any:
@@ -215,7 +227,14 @@ def sanitize_secrets_in_obj(obj: Any, secrets: Iterable[str] = ()) -> Any:
     if isinstance(obj, list):
         return [sanitize_secrets_in_obj(item, secret_list) for item in obj]
     if isinstance(obj, dict):
-        return {k: sanitize_secrets_in_obj(v, secret_list) for k, v in obj.items()}
+        result = {}
+        for k, v in obj.items():
+            normalized = str(k).lower().replace("-", "").replace("_", "")
+            if normalized in _SENSITIVE_KEYS and isinstance(v, str) and v:
+                result[k] = "[REDACTED]"
+            else:
+                result[k] = sanitize_secrets_in_obj(v, secret_list)
+        return result
     return obj
 
 
@@ -1323,7 +1342,7 @@ def enhance_with_verification_loop(
                 "model": resp.get("model"),
                 "latency_ms": resp.get("latency_ms"),
                 "usage": resp.get("usage", {}),
-                "raw_output_preview": raw_content[:2000],
+                "raw_output_preview": _sanitize_secret(raw_content)[:2000],
                 "preview_truncated": len(raw_content) > 2000,
                 "extracted_header_sha256": hashlib.sha256(header_code.encode("utf-8")).hexdigest(),
                 "extracted_header_code": sanitize_secrets_in_obj(header_code),

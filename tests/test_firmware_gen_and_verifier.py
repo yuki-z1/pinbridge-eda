@@ -112,6 +112,44 @@ def _make_sample_board(root: Path, with_case_fault: bool = False) -> Path:
 
 
 class TestFirmwareGenAndVerifier(unittest.TestCase):
+    def test_trace_redacts_paths_and_nested_credentials(self):
+        from pinbridge_eda.llm_client import _sanitize_secret, sanitize_secrets_in_obj
+
+        for prefix in (str(Path.home()), "/home/demo", "/Users/demo", r"D:\Users\demo"):
+            self.assertEqual(_sanitize_secret(prefix + "/board"), "~/board")
+        keys = ("API_KEY", "apiKey", "Authorization", "X-API-Key", "access_token", "secret", "token")
+        data = {"fields": [{key: "opaque" for key in keys}], "token": "", "total_tokens": 12}
+        clean = sanitize_secrets_in_obj(data)
+        self.assertEqual(clean["fields"][0], dict.fromkeys(keys, "[REDACTED]"))
+        self.assertEqual(clean["token"], "")
+        self.assertEqual(clean["total_tokens"], 12)
+
+    def test_trace_file_redacts_runtime_data_before_preview_cutoff(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict("os.environ", {"TEST_API_KEY": "fixture-value"}):
+            board = _make_sample_board(Path(tmp))
+            header = render_board_pins_h(analyze_project(board))
+            content = "/* " + "x" * 1987 + " sk-abcdefghijklmno */\n" + header
+            output = Path(tmp) / "output"
+            generate_firmware_bundle(
+                board, output, llm_targets=["pins"],
+                llm_client_fn=lambda _: {
+                    "content": content, "model": "test-model",
+                    "usage": {"token": "opaque", "note": f"{Path.home()} fixture-value"},
+                },
+            )
+            trace = (output / "llm_trace.json").read_text(encoding="utf-8")
+            self.assertIn("[REDACTED]", trace)
+            for value in ("sk-abcdef", "opaque", "fixture-value", json.dumps(str(Path.home()))[1:-1]):
+                self.assertNotIn(value, trace)
+
+    def test_deepseek_defaults_and_text_models(self):
+        from pinbridge_eda.llm_client import PROVIDER_PRESETS, resolve_model_vision_capability
+
+        default = PROVIDER_PRESETS["deepseek"]["default_model"]
+        self.assertEqual(default, "deepseek-v4.1-flash-1214")
+        for name in (default, "deepseek-v4-legacy", "deepseek-reasoner", "deepseek-chat"):
+            self.assertIs(resolve_model_vision_capability(model=name)["supports_vision"], False)
+
     def test_annotation_and_package_gate(self):
         pins = {"pins": [{"pin_num": "10", "net": "A"}, {"pin_num": "10", "net": "B"},
                          {"pin_num": "2", "net": "GND", "role": "POWER"}]}

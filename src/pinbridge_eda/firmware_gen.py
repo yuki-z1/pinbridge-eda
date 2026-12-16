@@ -1218,7 +1218,11 @@ def generate_firmware_bundle(
 
     if trace_payload is not None:
         trace_file = out_path / "llm_trace.json"
-        sanitized_trace = sanitize_secrets_in_obj(trace_payload)
+        runtime_secrets = [
+            value for name, value in os.environ.items()
+            if name.upper().endswith(("_API_KEY", "_ACCESS_TOKEN", "_SECRET")) and value
+        ]
+        sanitized_trace = sanitize_secrets_in_obj(trace_payload, runtime_secrets)
         _atomic_write_text(trace_file, json.dumps(sanitized_trace, ensure_ascii=False, indent=2))
         extra_files["llm_trace"] = str(trace_file)
 

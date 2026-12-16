@@ -26,6 +26,37 @@ from pinbridge_eda.eda_bridge import (
 
 
 class TestEdaBridge(unittest.TestCase):
+    def test_zoom_after_selection_with_empty_id_readback(self):
+        import shutil
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node.js unavailable")
+
+        def invoke_js(session, code, args):
+            script = """
+            const __CLI__ = {args: %s};
+            let calls = 0;
+            const eda = {
+              sch_SelectControl: {
+                doCrossProbeSelect: async () => false,
+                doSelectPrimitives: async () => true,
+                getSelectedPrimitives_PrimitiveId: async () => []
+              },
+              dmt_EditorControl: {zoomToSelectedPrimitives: async () => ++calls === 1}
+            };
+            (async () => { %s })().then(result => console.log(JSON.stringify(result)));
+            """ % (json.dumps(args), code)
+            return json.loads(subprocess.check_output([node, "-e", script], timeout=10))
+
+        with patch("pinbridge_eda.eda_bridge.invoke", side_effect=invoke_js):
+            result = highlight_targets("board", nets=["N"], primitive_ids=["id"], zoom=True)
+        self.assertTrue(result["selected"])
+        self.assertFalse(result["crossProbed"])
+        self.assertEqual(result["selectedCount"], 0)
+        self.assertTrue(result["zoomAttempted"])
+        self.assertTrue(result["zoomed"])
+
     def test_command_failure_and_no_open_replay(self) -> None:
         exe = Path("mock.exe")
         with patch.object(cli_probe.os, "name", "nt"), patch("subprocess.Popen") as popen, patch("subprocess.run"):

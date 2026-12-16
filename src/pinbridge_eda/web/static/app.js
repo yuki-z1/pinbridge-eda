@@ -2860,8 +2860,8 @@
     var seq = S.loadSeq;
     return Api.highlight(targets, null, projectPath).then(function (res) {
       if (seq !== S.loadSeq) return null;
+      S.syncing = false;
       if (res && res.offline) {
-        S.syncing = false;
         if (btn) {
           btn.disabled = false;
           updateSyncButton();
@@ -2893,12 +2893,9 @@
       }).catch(function () {});
       if (res && res.ok) {
         S.syncTimerId = setTimeout(function () {
-          S.syncing = false;
           S.syncTimerId = null;
           updateSyncButton();
         }, 1200);
-      } else {
-        S.syncing = false;
       }
       return res;
     }).catch(function (err) {

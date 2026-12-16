@@ -349,9 +349,9 @@ def highlight_targets(
     """在原理图画布中按位号/引脚/网络进行交叉高亮，或按图元 ID 选中并可自动缩放定位。"""
     js_code = """
 const a = __CLI__.args || {};
-const res = { crossProbed: false, selected: false, selectedIds: [], selectedCount: 0, zoomed: false };
+const res = { crossProbed: false, selected: false, selectedIds: [], selectedCount: 0, zoomAttempted: false, zoomed: false };
 if ((a.components && a.components.length) || (a.pins && a.pins.length) || (a.nets && a.nets.length)) {
-  res.crossProbed = Boolean(eda.sch_SelectControl.doCrossProbeSelect(a.components, a.pins, a.nets, true, true));
+  res.crossProbed = Boolean(await eda.sch_SelectControl.doCrossProbeSelect(a.components, a.pins, a.nets, true, true));
 }
 let targetIds = Array.isArray(a.primitiveIds) ? [...a.primitiveIds] : [];
 if (targetIds.length === 0 && Array.isArray(a.components) && a.components.length > 0) {
@@ -377,7 +377,8 @@ try {
     res.selectedCount = ids.length;
   }
 } catch (e) {}
-if (a.zoom && res.selectedCount > 0) {
+if (a.zoom && (res.selectedCount > 0 || res.selected || res.crossProbed)) {
+  res.zoomAttempted = true;
   try {
     res.zoomed = Boolean(await eda.dmt_EditorControl.zoomToSelectedPrimitives());
   } catch (e) {}
@@ -386,7 +387,7 @@ return res;
 """.strip()
     groups = {"components": components, "pins": pins, "nets": nets, "primitiveIds": primitive_ids}
     total = sum(len(items or []) for items in groups.values())
-    merged: dict[str, Any] = {}
+    merged: dict[str, Any] = {"zoomAttempted": False}
     selected_ids: dict[str, None] = {}
     applied = 0
     batches = 0
@@ -400,7 +401,7 @@ return res;
         if not isinstance(result, dict):
             return
         applied += count
-        for flag in ("crossProbed", "selected", "zoomed"):
+        for flag in ("crossProbed", "selected", "zoomAttempted", "zoomed"):
             merged[flag] = bool(merged.get(flag) or result.get(flag))
         selected_ids.update(dict.fromkeys(result.get("selectedIds") or []))
 

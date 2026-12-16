@@ -23,6 +23,63 @@ from pinbridge_eda.web.server import create_server
 
 
 class WebServerTest(unittest.TestCase):
+    def test_live_analysis_requires_project_session_and_open_page(self):
+        from pinbridge_eda.web import service
+
+        board = ROOT / "examples/01_normal_stm32_board"
+        sessions = [{"sessionId": "home", "path": None},
+                    {"sessionId": "other", "path": "other/project.eprj3"},
+                    {"sessionId": "board", "path": str(board)}]
+        with (
+            patch.object(service, "list_sessions", return_value=sessions),
+            patch.object(service, "ensure_schematic_open", return_value={"opened": False}) as page,
+            patch.object(service, "fetch_netlist_and_drc", return_value={"netlist": "data"}) as fetch,
+        ):
+            live = service.run_analyze(str(board), live=True)["live"]
+            page.assert_called_once_with("board")
+            self.assertTrue(live["errors"])
+            self.assertNotIn("component_count", live)
+            fetch.assert_not_called()
+            for flag in ("alreadyOpen", "opened"):
+                page.return_value = {flag: True}
+                live = service.run_analyze(str(board), live=True, session_id="board")["live"]
+                self.assertTrue(live["has_netlist"])
+            self.assertEqual(fetch.call_count, 2)
+            with self.assertRaises(service.LcedaBridgeError):
+                service.run_analyze(str(board), live=True, session_id="home")
+            del sessions[1:]
+            with self.assertRaises(service.LcedaBridgeError):
+                service.run_analyze(str(board), live=True)
+
+    def test_saved_key_bound_to_origin(self):
+        from pinbridge_eda.web import service
+
+        existing = {"id": "one", "base_url": "https://example.test/v1", "api_key": "fixture"}
+        with (
+            patch.object(service, "load_models_store", return_value={"configured": [existing]}),
+            patch.object(service, "discover_models", return_value={}) as discover,
+            patch.object(service, "save_models_store") as save,
+        ):
+            for action in (service.discover_models_for_web, service.mutate_models):
+                for key in ("", "••••"):
+                    for url in ("https://other.test", "http://example.test", "https://example.test:9999"):
+                        with self.assertRaisesRegex(ValueError, "API 地址已变更"):
+                            action({"id": "one", "api_key": key, "base_url": url})
+            discover.assert_not_called()
+            save.assert_not_called()
+            service.discover_models_for_web({"id": "one", "base_url": "HTTPS://EXAMPLE.TEST/v2"})
+            self.assertEqual(discover.call_args.args[1], "fixture")
+
+    def test_non_project_file_rejected_before_parent_scan(self):
+        from pinbridge_eda.web.service import validate_project_path
+
+        folder = Path(self._tmp.name)
+        (folder / "board.eprj3").touch()
+        ordinary = folder / "notes.txt"
+        ordinary.touch()
+        with self.assertRaisesRegex(ValueError, "不支持的工程文件类型"):
+            validate_project_path(str(ordinary))
+
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self._old_home = os.environ.get("PINBRIDGE_HOME")
