@@ -116,6 +116,73 @@ def _write_eprj3_variant(
 
 
 class TestDiffEngine(unittest.TestCase):
+    def test_passive_nets_pin_metadata_and_value(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            old, new = [_write_eprj3_variant(Path(tmp) / v, add_pullup=True) for v in ("old", "new")]
+            page = Path("sch/Schematic1/P1.esch2")
+            original = (old / page).read_text("utf8")
+            (new / page).write_text(original.replace("PA0", "PA3"), "utf8")
+            result = diff_projects(old, new)
+            self.assertTrue(result["has_semantic_changes"])
+            self.assertEqual(result["pin_changes"][0]["change"], "pin_metadata_changed")
+            self.assertIn("PA3", result["header_patch"])
+
+            (new / page).write_text(original.replace("10k", "4.7k"), "utf8")
+            result = diff_projects(old, new)
+            self.assertTrue(result["has_semantic_changes"])
+            self.assertEqual(result["component_changes"][0]["fields"]["value"],
+                             {"before": "10k", "after": "4.7k"})
+
+            (new / page).write_text(original.replace("PA0", "PA3").replace("R_PU", "LED1"), "utf8")
+            result = diff_projects(old, new)
+            self.assertIn("DUPLICATE_DESIGNATOR", {w["code"] for w in result["warnings"]})
+            self.assertFalse(result["header_patch"])
+
+            passive = (_write_eprj3_variant(old) / page).read_text("utf8")
+            passive = passive.replace("U1", "J1").replace("STM32F103C8T6", "Connector").replace("CPU Core", "Note")
+            for auto in (False, True):
+                text = "\n".join(line for line in passive.splitlines() if not auto or "wa_led" not in line)
+                (old / page).write_text(text, "utf8")
+                (new / page).write_text(text.replace("220", "210"), "utf8")
+                result = diff_projects(old, new)
+                self.assertTrue(result["has_semantic_changes"])
+                self.assertFalse(result["pin_changes"])
+                if auto:
+                    self.assertIn("J1", result["highlight_targets"]["components"])
+                    self.assertEqual(len(result["auto_net_changes"]), 2)
+                else:
+                    self.assertEqual(result["net_changes"], [{"net": "LED_STATUS", "change": "modified",
+                                      "added_pins": ["J1.2"], "removed_pins": ["J1.1"]}])
+                    self.assertIn("LED_STATUS", result["highlight_targets"]["nets"])
+
+    def test_board_isolation_and_orphan(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            old, new = [_write_eprj3_variant(Path(tmp) / v) for v in ("old", "new")]
+            for root in (old, new):
+                profile = {"boards": {"a": {"title": "BoardA"}, "b": {"title": "BoardB"}},
+                           "schematics": {"1": {"name": "Schematic1", "board": "a"},
+                                          "2": {"name": "Schematic2", "board": "b"}}}
+                (root / "DemoBoard.eprj3").write_text(json.dumps({"profile": profile}), "utf8")
+                other = root / "sch/Schematic2/P1.esch2"
+                other.parent.mkdir()
+                text = (root / "sch/Schematic1/P1.esch2").read_text("utf8")
+                other.write_text(text if root == old else text.replace("PA0", "PA3"), "utf8")
+            result = diff_projects(old, new, board="BoardA")
+            self.assertEqual(result["v1_selected_board"], "BoardA")
+            self.assertFalse(result["has_semantic_changes"])
+            self.assertTrue(diff_projects(old, new, board="BoardB")["header_patch"])
+            profile["boards"]["a"]["title"] = "RenamedA"
+            profile["boards"]["b"]["title"] = "RenamedB"
+            (new / "DemoBoard.eprj3").write_text(json.dumps({"profile": profile}), "utf8")
+            result = diff_projects(old, new)
+            self.assertIn("BOARD_MISMATCH", {w["code"] for w in result["warnings"]})
+            self.assertEqual(result["header_patch"], "")
+            orphan = Path(tmp) / "empty/demo.eprj3"
+            orphan.parent.mkdir()
+            orphan.write_text("{}", "utf8")
+            with self.assertRaises(ValueError):
+                diff_projects(old, orphan)
+
     def test_noise_only_changes_produce_zero_semantic_diff(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             v1 = _write_eprj3_variant(Path(tmp) / "v1", name="NoiseBoard", coord_shift=0, ticket_offset=0)

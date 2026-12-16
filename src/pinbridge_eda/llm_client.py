@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import http.client
 import json
 import os
@@ -824,6 +825,24 @@ def chat_completion(
     raise LlmClientError("模型请求未完成，请重试。")
 
 
+def _build_prompt_macro_prefix_map(signal_pins: list[dict[str, Any]]) -> dict[tuple[str, str], str]:
+    """Mirror firmware_gen._build_pin_ident_map without importing the generator."""
+    def ident(value: str) -> str:
+        cleaned = re.sub(r"[^A-Za-z0-9_]+", "_", value.strip()).strip("_").upper() or "SIGNAL"
+        return f"NET_{cleaned}" if cleaned[0].isdigit() else cleaned
+
+    used: set[str] = set()
+    mapping = {}
+    for pin in signal_pins:
+        num, net = str(pin.get("pin_num") or ""), str(pin.get("net") or "")
+        prefix = f"PIN_{ident(net)}"
+        if prefix in used:
+            prefix += f"_P{ident(num)}"
+        used.add(prefix)
+        mapping[num, net] = prefix
+    return mapping
+
+
 def build_compact_topology_prompt(analysis: dict[str, Any]) -> list[dict[str, str]]:
     """将全板网表拓扑与体检压缩为低 Token 提示词，约束模型严禁编造引脚。"""
     mcu = analysis.get("mcu") or {}
@@ -838,6 +857,9 @@ def build_compact_topology_prompt(analysis: dict[str, Any]) -> list[dict[str, st
         for p in (mcu.get("pins") or [])
         if p.get("net") is not None and p.get("role") != "POWER"
     ]
+    prefixes = _build_prompt_macro_prefix_map(signal_pins)
+    for pin in signal_pins:
+        pin["macro_prefix"] = prefixes[str(pin["pin_num"] or ""), str(pin["net"] or "")]
     compact_context = {
         "project_name": analysis.get("project_name"),
         "mcu": {
@@ -853,7 +875,7 @@ def build_compact_topology_prompt(analysis: dict[str, Any]) -> list[dict[str, st
         "你是嵌入式硬件协同专家。请严格依据给定的主控引脚拓扑 JSON 生成 C 语言 `board_pins.h` 头文件。\n"
         "硬性约束：\n"
         "1. 必须包含 `#ifndef ...` / `#define ...` / `#endif` 头文件守卫。\n"
-        "2. 每个已连信号引脚必须生成 `#define PIN_<NET>_NUM <pin> /* @pinbridge pin=<pin_num> net=<net> */`。\n"
+        "2. 每个已连信号引脚优先使用给定的 macro_prefix，必须生成 `#define <macro_prefix>_NUM <pin> /* @pinbridge pin=<pin_num> net=<net> */`。\n"
         "3. 严禁虚构任何不在 JSON 中的引脚号或网络名，必须覆盖全部 signal_pins。\n"
         "4. 将完整头文件放在单个 ```c 代码块内输出。"
     )
@@ -985,7 +1007,10 @@ def build_engineering_report_prompt(
         for p in (mcu.get("pins") or [])
         if p.get("net") is not None and p.get("role") != "POWER"
     ]
+    layout = analysis.get("layout_check") or {}
     report_ctx = {
+        "visual_review_executed": bool(layout.get("visual_review_executed", False)),
+        "visual_review_status": layout.get("visual_review_status") or "skipped",
         "project_name": analysis.get("project_name"),
         "model": model_name or "configured-llm",
         "component_count": analysis.get("component_count", 0),
@@ -1299,6 +1324,9 @@ def enhance_with_verification_loop(
                 "latency_ms": resp.get("latency_ms"),
                 "usage": resp.get("usage", {}),
                 "raw_output_preview": raw_content[:2000],
+                "preview_truncated": len(raw_content) > 2000,
+                "extracted_header_sha256": hashlib.sha256(header_code.encode("utf-8")).hexdigest(),
+                "extracted_header_code": sanitize_secrets_in_obj(header_code),
                 "extracted_header_lines": len(header_code.splitlines()) if header_code else 0,
                 "verification": verify_res,
                 "feedback_sent": feedback_sent,

@@ -16,9 +16,12 @@ from pinbridge_eda.topology_engine import (
 )
 
 
-def _load_snapshot(project_path: str | Path) -> dict[str, Any]:
+def _load_snapshot(project_path: str | Path, board: str | None = None) -> dict[str, Any]:
     """解析工程并构建完整拓扑与分析摘要。"""
-    parsed = parse_eprj3_project(project_path)
+    parsed = parse_eprj3_project(project_path, board=board)
+    health = parsed["project_health"]
+    if health["is_orphan_index"] or not health["has_schematics"]:
+        raise ValueError(f"工程缺少原理图，无法对比: {project_path}")
     topology = build_project_topology(parsed)
     mcu = extract_mcu_pinmap(topology)
     diagnostics = run_schematic_diagnostics(parsed, topology)
@@ -52,13 +55,19 @@ def _aggregate_components_by_designator(topology: dict[str, Any]) -> dict[str, d
                 "name": "",
                 "footprint": "",
                 "lcsc_id": "",
+                "value": "",
             },
         )
-        for field in ("name", "footprint", "lcsc_id"):
-            val = str(comp.get(field) or "").strip()
+        for field in ("name", "footprint", "lcsc_id", "value"):
+            raw = (comp.get("attributes") or {}).get("Value") if field == "value" else comp.get(field)
+            val = str(raw if raw is not None else "").strip()
             if val and not entry[field]:
                 entry[field] = val
     return by_des
+
+
+def _members(entry: dict[str, Any]) -> set[str]:
+    return {f"{p.get('designator', '')}.{p.get('pin_num', '')}" for p in entry.get("pins") or []}
 
 
 def _canonical_net_key(net_name: str | None, topology: dict[str, Any]) -> str | None:
@@ -67,10 +76,7 @@ def _canonical_net_key(net_name: str | None, topology: dict[str, Any]) -> str | 
         return None
     net_entry = (topology.get("nets") or {}).get(net_name)
     if net_entry and net_entry.get("auto"):
-        members = sorted(
-            f"{p.get('designator', '')}.{p.get('pin_num', '')}"
-            for p in (net_entry.get("pins") or [])
-        )
+        members = sorted(_members(net_entry))
         return f"AUTO({','.join(members)})"
     return str(net_name)
 
@@ -106,7 +112,7 @@ def _diff_components(
             changes.append({"designator": des, "change": "removed", "before": c1})
         elif c1 is not None and c2 is not None:
             field_diffs: dict[str, dict[str, str]] = {}
-            for field in ("name", "footprint", "lcsc_id"):
+            for field in ("name", "footprint", "lcsc_id", "value"):
                 if c1[field] != c2[field]:
                     field_diffs[field] = {"before": c1[field], "after": c2[field]}
             if field_diffs:
@@ -190,7 +196,23 @@ def _diff_explicit_nets(
                     "pin_count": len(v1_explicit[name].get("pins") or []),
                 }
             )
+    for name in sorted(v1_explicit.keys() & v2_explicit.keys()):
+        before, after = _members(v1_explicit[name]), _members(v2_explicit[name])
+        if before != after:
+            changes.append({"net": name, "change": "modified",
+                            "added_pins": sorted(after - before), "removed_pins": sorted(before - after)})
     return changes
+
+
+def _diff_auto_nets(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, Any]]:
+    def signatures(topo):
+        return {_canonical_net_key(name, topo): sorted(_members(entry))
+                for name, entry in topo["nets"].items() if entry.get("auto")}
+
+    before, after = signatures(old), signatures(new)
+    return [{"net": key, "change": "added" if key in after else "removed",
+             "pins": after[key] if key in after else before[key]}
+            for key in sorted(before.keys() ^ after.keys())]
 
 
 def _diff_mcu_and_pins(
@@ -277,10 +299,14 @@ def _diff_mcu_and_pins(
         role1 = p1.get("role")
         role2 = p2.get("role")
 
+        metadata = {key: {"before": p1.get(key), "after": p2.get(key)}
+                    for key in ("pin_name", "software_gpio") if p1.get(key) != p2.get(key)}
         if net1_key != net2_key:
             change_type = "net_changed"
         elif role1 != role2 or peers1 != peers2:
             change_type = "role_or_peer_changed"
+        elif metadata:
+            change_type = "pin_metadata_changed"
         else:
             continue
 
@@ -289,6 +315,7 @@ def _diff_mcu_and_pins(
                 "pin_num": pin_num,
                 "pin_name": p2["pin_name"] or p1["pin_name"],
                 "change": change_type,
+                **({"fields": metadata} if metadata else {}),
                 "before_net": p1.get("net"),
                 "after_net": p2.get("net"),
                 "before_role": role1,
@@ -379,7 +406,11 @@ def _collect_highlight_targets(
 
     for nch in net_changes:
         net_name = nch["net"]
-        if nch["change"] == "added" and net_name in v2_nets and not v2_nets[net_name].get("auto"):
+        for pin in nch.get("pins", []):
+            des = pin.rsplit(".", 1)[0]
+            if des in v2_comps:
+                target_comps.add(des)
+        if nch["change"] != "removed" and net_name in v2_nets and not v2_nets[net_name].get("auto"):
             target_nets.add(net_name)
 
     return {
@@ -393,16 +424,33 @@ def diff_projects(
     v2_path: str | Path,
     v1_header_path: str | Path | None = None,
     report_only: bool = False,
+    board: str | None = None,
 ) -> dict[str, Any]:
     """执行 V1→V2 原理图语义 Diff，过滤坐标/ticket 噪音；可选仅输出报告不生成代码补丁。"""
-    v1_snap = _load_snapshot(v1_path)
-    v2_snap = _load_snapshot(v2_path)
+    v1_snap = _load_snapshot(v1_path, board)
+    v2_snap = _load_snapshot(v2_path, board)
 
     v1_comps = _aggregate_components_by_designator(v1_snap["topology"])
     v2_comps = _aggregate_components_by_designator(v2_snap["topology"])
 
     component_changes = _diff_components(v1_comps, v2_comps)
     diff_warnings = _collect_diff_warnings(v1_comps, v2_comps, component_changes)
+    boards = [snap["parsed"].get("selected_board") for snap in (v1_snap, v2_snap)]
+    blocked = False
+    if not (board or "").strip() and boards[0] != boards[1]:
+        blocked = True
+        diff_warnings.append({"code": "BOARD_MISMATCH", "message": f"自动选板不一致 V1={boards[0]}, V2={boards[1]}"})
+    for version, snap in (("V1", v1_snap), ("V2", v2_snap)):
+        analysis = snap["analysis"]
+        issues = [{"code": "PARSE_WARNING", "message": str(w)} for w in analysis["parse_warnings"]]
+        issues.extend(i for i in analysis["diagnostics"]["issues"]
+                      if i.get("severity") == "error" or i.get("code") == "DUPLICATE_DESIGNATOR")
+        for issue in issues:
+            blocked = True
+            diff_warnings.append({**issue, "version": version, "message": f"{version} {issue.get('message', '')}"})
+    if blocked:
+        diff_warnings.append({"code": "PATCH_BLOCKED", "message": "请核对选板并修复解析或电气错误后重新生成补丁。"})
+    auto_changes = _diff_auto_nets(v1_snap["topology"], v2_snap["topology"])
     net_changes = _diff_explicit_nets(v1_snap["topology"], v2_snap["topology"])
     mcu_change, pin_changes, remapped_signals = _diff_mcu_and_pins(v1_snap, v2_snap)
 
@@ -411,23 +459,23 @@ def diff_projects(
         or mcu_change["replaced"]
         or pin_changes
         or remapped_signals
+        or auto_changes
         or net_changes
     )
 
-    v1_header: str | None = None
-    if v1_header_path is not None:
-        v1_header = Path(v1_header_path).read_text(encoding="utf-8")
-    elif v1_snap["analysis"].get("mcu"):
-        v1_header = render_board_pins_h(v1_snap["analysis"])
-
-    v2_header: str | None = None
-    if v2_snap["analysis"].get("mcu"):
-        v2_header = render_board_pins_h(v2_snap["analysis"])
+    v1_header = v2_header = None
+    if not blocked and not report_only and (has_semantic_changes or v1_header_path is not None):
+        if v1_header_path is not None:
+            v1_header = Path(v1_header_path).read_text(encoding="utf-8")
+        elif v1_snap["analysis"].get("mcu"):
+            v1_header = render_board_pins_h(v1_snap["analysis"])
+        if v2_snap["analysis"].get("mcu"):
+            v2_header = render_board_pins_h(v2_snap["analysis"])
 
     header_patch = ""
     patch_added = 0
     patch_removed = 0
-    if not report_only and v1_header is not None and v2_header is not None and (has_semantic_changes or v1_header_path is not None):
+    if v1_header is not None and v2_header is not None:
         diff_lines = list(
             difflib.unified_diff(
                 v1_header.splitlines(),
@@ -454,10 +502,13 @@ def diff_projects(
         component_changes,
         pin_changes,
         remapped_signals,
-        net_changes,
+        net_changes + auto_changes,
     )
 
     return {
+        "v1_selected_board": boards[0],
+        "v2_selected_board": boards[1],
+        "auto_net_changes": auto_changes,
         "v1_project": v1_snap["analysis"].get("project_name") or Path(v1_path).name,
         "v2_project": v2_snap["analysis"].get("project_name") or Path(v2_path).name,
         "has_semantic_changes": has_semantic_changes,
@@ -465,7 +516,7 @@ def diff_projects(
             "component_changes": len(component_changes),
             "pin_changes": len(pin_changes),
             "remapped_signals": len(remapped_signals),
-            "net_changes": len(net_changes),
+            "net_changes": len(net_changes) + len(auto_changes),
             "warnings": len(diff_warnings),
         },
         "mcu_change": mcu_change,
@@ -495,10 +546,10 @@ def render_diff_markdown(diff_res: dict[str, Any]) -> str:
         f"- **器件增删改**：{counts.get('component_changes', 0)} 项",
         f"- **主控引脚变更**：{counts.get('pin_changes', 0)} 项",
         f"- **信号换脚重映射**：{counts.get('remapped_signals', 0)} 项",
-        f"- **显式网络增删**：{counts.get('net_changes', 0)} 项",
+        f"- **网络变更**：{counts.get('net_changes', 0)} 项",
     ]
     if diff_warnings:
-        lines.append(f"- **物料/封装一致性告警**：{len(diff_warnings)} 项")
+        lines.append(f"- **对比告警**：{len(diff_warnings)} 项")
     if diff_res.get("report_only"):
         lines.append("- **输出模式**：仅报告模式（`--report-only`，未生成 `board_pins.patch` 代码补丁）")
     lines.append("")
@@ -535,6 +586,9 @@ def render_diff_markdown(diff_res: dict[str, Any]) -> str:
         for pch in pin_changes:
             v1_desc = f"{pch['before_net'] or '-'} ({pch['before_role'] or '-'})"
             v2_desc = f"{pch['after_net'] or '-'} ({pch['after_role'] or '-'})"
+            for key, values in pch.get("fields", {}).items():
+                v1_desc += f" {key}={values['before']}"
+                v2_desc += f" {key}={values['after']}"
             lines.append(
                 f"| {pch['pin_num']} | `{pch['pin_name']}` | `{pch['change']}` | `{v1_desc}` | `{v2_desc}` |"
             )
@@ -566,11 +620,24 @@ def render_diff_markdown(diff_res: dict[str, Any]) -> str:
         lines.append("")
         section_no += 1
 
+    networks = (diff_res.get("net_changes") or []) + (diff_res.get("auto_net_changes") or [])
+    if networks:
+        lines.extend([f"## {section_no}. 网络变更", ""])
+        for change in networks:
+            detail = ""
+            if change["change"] == "modified":
+                added = ", ".join(change["added_pins"]) or "无"
+                removed = ", ".join(change["removed_pins"]) or "无"
+                detail = f"（新增 {added}，移除 {removed}）"
+            lines.append(f"- `{change['net']}` {change['change']}{detail}")
+        lines.append("")
+        section_no += 1
     if diff_warnings:
-        lines.extend([f"## {section_no}. 物料与封装一致性告警", ""])
+        lines.extend([f"## {section_no}. 对比告警", ""])
         for warn in diff_warnings:
             lines.append(f"- **[{str(warn.get('severity') or 'warning').upper()}] `{warn.get('code')}`**：{warn.get('message')}")
-            lines.append("  - 建议操作：在嘉立创EDA中核对目标封装对应的立创商城 C 码并同步更新器件属性。")
+            if warn.get("code") == "FOOTPRINT_LCSC_MISMATCH":
+                lines.append("  - 建议操作：在嘉立创EDA中核对目标封装对应的立创商城 C 码并同步更新器件属性。")
         lines.append("")
         section_no += 1
 
@@ -607,9 +674,10 @@ def write_diff_bundle(
     out_dir: str | Path,
     v1_header_path: str | Path | None = None,
     report_only: bool = False,
+    board: str | None = None,
 ) -> dict[str, Any]:
     """执行语义 Diff 并将报告、JSON 摘要与可选 .patch 补丁写出到指定目录。"""
-    diff_res = diff_projects(v1_path, v2_path, v1_header_path=v1_header_path, report_only=report_only)
+    diff_res = diff_projects(v1_path, v2_path, v1_header_path=v1_header_path, report_only=report_only, board=board)
     out_path = Path(out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
 

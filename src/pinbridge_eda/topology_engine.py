@@ -399,6 +399,35 @@ def extract_sheet_netlist(sheet: dict[str, Any]) -> dict[str, Any]:
             net_to_nodes[net_name].append(k1)
     _union_near_pts(unique_wire_pts)
 
+    # Only endpoints form T junctions. Interior crossings stay separate.
+    cell_size = 50.0
+    wire_grid: dict[tuple[int, int], list[int]] = defaultdict(list)
+    for idx, seg in enumerate(wire_segments):
+        x0, x1 = sorted((float(seg["start_x"]), float(seg["end_x"])))
+        y0, y1 = sorted((float(seg["start_y"]), float(seg["end_y"])))
+        for gx in range(math.floor(x0 / cell_size), math.floor(x1 / cell_size) + 1):
+            for gy in range(math.floor(y0 / cell_size), math.floor(y1 / cell_size) + 1):
+                wire_grid[gx, gy].append(idx)
+
+    for pk, (px, py) in unique_wire_pts.items():
+        gx, gy = math.floor(px / cell_size), math.floor(py / cell_size)
+        candidates = set()
+        for ix in range(gx - 1, gx + 2):
+            for iy in range(gy - 1, gy + 2):
+                candidates.update(wire_grid.get((ix, iy), ()))
+        for idx in candidates:
+            seg = wire_segments[idx]
+            sx, sy = float(seg["start_x"]), float(seg["start_y"])
+            ex, ey = float(seg["end_x"]), float(seg["end_y"])
+            if not (min(sx, ex) - _EPS <= px <= max(sx, ex) + _EPS
+                    and min(sy, ey) - _EPS <= py <= max(sy, ey) + _EPS):
+                continue
+            if pk in (_pt_key(sx, sy), _pt_key(ex, ey)):
+                continue
+            if _point_to_segment_dist(px, py, sx, sy, ex, ey) < _EPS:
+                uf.union(pk, _pt_key(sx, sy))
+
+
     # 2. 合并落在导线上的 _NETLABEL_，未命中导线时尝试吸附到 BUSENTRY 或 BUS
     bus_entry_label_nets: dict[int, str] = {}
     bus_seg_label_nets: dict[int, list[str]] = defaultdict(list)
@@ -1184,6 +1213,7 @@ def _classify_signal_role(
     peers: list[dict[str, Any]] | None = None,
 ) -> str:
     """根据引脚名、网络名与对端器件类型推断信号功能角色。"""
+    net_name = _strip_auto_net_scope_prefix(net_name)
     if not net_name:
         return "UNCONNECTED"
     combined = f"{pin_name} {net_name}".upper()
@@ -1388,7 +1418,10 @@ _PWR_TOKENS = frozenset(
         "V1P8",
     }
 )
-_PWR_EXCLUDE_TOKENS = frozenset({"EN", "CTRL", "PG", "PGOOD", "FLT", "FAULT", "DET", "ADC", "MON", "SENSE", "SW", "ENABLE", "CONTROL", "DETECT", "MONITOR", "STATUS"})
+_PWR_EXCLUDE_RE = re.compile(
+    r"^(?:EN|CTRL|PG|PGOOD|FLT|FAULT|DET|ADC|MON|SENSE|SW|ENABLE|CONTROL|DETECT|MONITOR|STATUS)\d*$",
+    re.IGNORECASE,
+)
 _PWR_VOLTAGE_RE = re.compile(r"^\+?\d+(?:[._P]\d+)?V$|^V\d+(?:P\d+)?$")
 
 
@@ -1398,7 +1431,14 @@ def _split_net_tokens(net_name: str | None) -> list[str]:
     return [tok for tok in re.split(r"[^A-Za-z0-9.+]+", net_name.strip().upper()) if tok]
 
 
+def _strip_auto_net_scope_prefix(net_name: str | None) -> str:
+    name = (net_name or "").strip()
+    match = re.fullmatch(r"s\d+:(?:.+:)?(N\$\d+)", name)
+    return match.group(1) if match else name
+
+
 def _is_ground_net(net_name: str | None) -> bool:
+    net_name = _strip_auto_net_scope_prefix(net_name)
     if not net_name:
         return False
     upper = net_name.strip().upper()
@@ -1409,13 +1449,14 @@ def _is_ground_net(net_name: str | None) -> bool:
 
 
 def _is_power_rail_net(net_name: str | None) -> bool:
+    net_name = _strip_auto_net_scope_prefix(net_name)
     if not net_name or _is_ground_net(net_name):
         return False
     upper = net_name.strip().upper()
     tokens = _split_net_tokens(upper)
     if not tokens:
         return False
-    if any(tok in _PWR_EXCLUDE_TOKENS for tok in tokens):
+    if any(_PWR_EXCLUDE_RE.fullmatch(tok) for tok in tokens):
         return False
     for tok in tokens:
         clean_tok = tok.lstrip("+")
@@ -1496,6 +1537,48 @@ def _get_two_pin_other_net(comp: dict[str, Any], current_net: str, current_pin_n
     return None, ""
 
 
+def _is_ignored_reserved_component(comp: dict[str, Any], net_name: str) -> bool:
+    des = str(comp.get("designator") or "").strip().upper()
+    if re.match(r"^(?:TP\d*|TP_.*|TEST.*|NC\d*)$", des):
+        return True
+    net_u = str(net_name or "").strip().upper()
+    if net_u in {"NC", "DNC"} or net_u.startswith("NC_") or bool(re.match(r"^TP(?:\d+|_|$)", net_u)):
+        return True
+    attrs = comp.get("attributes") or {}
+    bom_val = attrs.get("Add into BOM")
+    if bom_val is False or bom_val == 0 or str(bom_val).strip().lower() in {"no", "false", "0"}:
+        return True
+    dnp_val = attrs.get("DNP")
+    if dnp_val is True or dnp_val == 1 or str(dnp_val).strip().lower() in {"yes", "true", "1"}:
+        return True
+    text_fields = " ".join(
+        str(x or "")
+        for x in (
+            comp.get("name"),
+            attrs.get("Value"),
+            attrs.get("Comment"),
+            attrs.get("Description"),
+            attrs.get("LCSC Part Name"),
+        )
+    )
+    if _has_hw_token(text_fields, _RESERVED_COMP_TOKENS):
+        return True
+    return any(zh in text_fields for zh in ("不焊", "空贴", "预留", "测试点"))
+
+
+def _parse_resistance_ohms(value: Any) -> float | None:
+    text = str(value).strip().upper()
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([RKM]?)(\d*)\s*(?:Ω|OHMS?)?", text)
+    if not match:
+        return None
+    number, unit, fraction = match.groups()
+    if fraction:
+        if not unit or "." in number:
+            return None
+        number += "." + fraction
+    return float(number) * {"": 1, "R": 1, "K": 1000, "M": 1000000}[unit]
+
+
 def _resolve_two_hop_termination(
     start_net: str,
     exclude_comp_ids: set[str],
@@ -1514,7 +1597,7 @@ def _resolve_two_hop_termination(
         if not cid or cid in exclude_comp_ids:
             continue
         comp = components.get(cid)
-        if not comp or _classify_component_kind(comp) != "RESISTOR":
+        if not comp or _is_ignored_reserved_component(comp, "") or _classify_component_kind(comp) != "RESISTOR":
             continue
         other_net, _ = _get_two_pin_other_net(comp, start_net, str(member.get("pin_num") or ""))
         res_label = _component_label(comp)
@@ -1559,7 +1642,7 @@ def _analyze_pin_polarity(
         for m in (nets.get(target_net) or {}).get("pins") or []:
             cid = m.get("comp_id")
             c = components.get(cid) if cid else None
-            if not c or _classify_component_kind(c) != "RESISTOR":
+            if not c or _is_ignored_reserved_component(c, "") or _classify_component_kind(c) != "RESISTOR":
                 continue
             onet, _ = _get_two_pin_other_net(c, target_net, str(m.get("pin_num") or ""))
             if _is_power_rail_net(onet) and onet:
@@ -1678,7 +1761,7 @@ def _analyze_pin_polarity(
     for member in direct_members:
         cid = member.get("comp_id")
         comp = components.get(cid) if cid else None
-        if not comp:
+        if not comp or _is_ignored_reserved_component(comp, ""):
             continue
         kind = _classify_component_kind(comp)
         m_pin_num = str(member.get("pin_num") or "")
@@ -1711,7 +1794,7 @@ def _analyze_pin_polarity(
             if not h_cid or h_cid == res_comp["id"] or h_cid in mcu_comp_ids:
                 continue
             h_comp = components.get(h_cid)
-            if not h_comp:
+            if not h_comp or _is_ignored_reserved_component(h_comp, ""):
                 continue
             h_kind = _classify_component_kind(h_comp)
             h_pin_num = str(hop2_m.get("pin_num") or "")
@@ -2051,7 +2134,7 @@ def _is_strict_power_or_gnd_pin(pin_name: str) -> tuple[bool, bool]:
     segs = [s.strip().upper() for s in re.split(r"[/\\,\s]+", raw) if s.strip()]
     if not segs:
         return False, False
-    if _PWR_EXCLUDE_TOKENS.intersection(_split_net_tokens(raw)):
+    if any(_PWR_EXCLUDE_RE.fullmatch(tok) for tok in _split_net_tokens(raw)):
         return False, False
     has_aux = False
     for seg in segs:
@@ -2283,32 +2366,6 @@ def run_schematic_diagnostics(
             )
 
     # 4. 上浮高风险电气隐患为 warning 级诊断（克制防误报，绝不阻断正常代码生成）
-    def _is_ignored_reserved_component(comp: dict[str, Any], net_name: str) -> bool:
-        des = str(comp.get("designator") or "").strip().upper()
-        if re.match(r"^(?:TP\d*|TP_.*|TEST.*|NC\d*)$", des):
-            return True
-        net_u = str(net_name or "").strip().upper()
-        if net_u in {"NC", "DNC"} or net_u.startswith("NC_") or bool(re.match(r"^TP(?:\d+|_|$)", net_u)):
-            return True
-        attrs = comp.get("attributes") or {}
-        if str(attrs.get("Add into BOM") or "").strip().lower() in {"no", "false", "0"}:
-            return True
-        if str(attrs.get("DNP") or "").strip().lower() in {"yes", "true", "1"}:
-            return True
-        text_fields = " ".join(
-            str(x or "")
-            for x in (
-                comp.get("name"),
-                attrs.get("Value"),
-                attrs.get("Comment"),
-                attrs.get("Description"),
-                attrs.get("LCSC Part Name"),
-            )
-        )
-        if _has_hw_token(text_fields, _RESERVED_COMP_TOKENS):
-            return True
-        return any(zh in text_fields for zh in ("不焊", "空贴", "预留", "测试点"))
-
     if mcu:
         mcu_des = str(mcu.get("designator") or "MCU")
         mcu_name = str(mcu.get("name") or "").strip()
@@ -2475,17 +2532,39 @@ def run_schematic_diagnostics(
             net_name = str(pin_item.get("net") or "").strip()
             if not net_name or pin_item.get("no_connect"):
                 return False
+            terminated = False
             for member in (nets.get(net_name) or {}).get("pins") or []:
                 mdes = str(member.get("designator") or "").strip()
                 if not mdes or mdes.upper() == des.upper():
                     continue
                 mcomp = grouped_comps_diag.get(mdes)
-                if (mcomp and mcomp.get("kind") in {"RESISTOR", "IC"}
-                        and not _is_ignored_reserved_component(mcomp, "")):
+                if not mcomp or _is_ignored_reserved_component(mcomp, ""):
+                    continue
+                if mcomp["kind"] == "IC":
                     return True
-            return False
+                if mcomp["kind"] != "RESISTOR":
+                    continue
+                other_net, _ = _get_two_pin_other_net(mcomp, net_name, str(member.get("pin_num") or ""))
+                if not _is_ground_net(other_net):
+                    continue
+                value = mcomp["attributes"].get("Value")
+                if value is None or value == "":
+                    value = mcomp["name"]
+                ohms = _parse_resistance_ohms(value)
+                if ohms is not None and not 4700.0 <= ohms <= 5600.0:
+                    bad_cc_values[mdes] = f"{pin_item.get('pin_name')} {mdes} ({value})"
+                terminated = True
+            return terminated
 
+        bad_cc_values: dict[str, str] = {}
         missing_cc = [cp for cp in cc_pins if not _is_cc_terminated(cp)]
+        if bad_cc_values:
+            issues.append({
+                "code": "TYPEC_CC_PULLDOWN_VALUE",
+                "severity": "warning",
+                "message": f"Type-C {des} {', '.join(bad_cc_values.values())} \u4e0b\u62c9\u963b\u503c\u5f02\u5e38\uff0c\u8bf7\u6838\u5bf9\u662f\u5426\u4e3a 5.1k\u03a9\u3002",
+                "targets": [des, *bad_cc_values],
+            })
         if missing_cc:
             cc_names = sorted({str(cp.get("pin_name") or "CC").strip() for cp in missing_cc})
             cc_nets = sorted(

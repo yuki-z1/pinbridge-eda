@@ -771,7 +771,9 @@ class TestTopologyEngine(unittest.TestCase):
                 '{"type":"ATTR","ticket":165,"id":"wa_dp"}||{"parentId":"w_dp","key":"NET","value":"USB_DP"}|',
                 # 供电网络 VBUS / 5V / 3V3 / GND
                 '{"type":"WIRE","ticket":166,"id":"w_vbus"}||{"zIndex":1}|',
-                '{"type":"LINE","ticket":167,"id":"l_vbus"}||{"startX":40,"startY":210,"endX":340,"endY":260,"lineGroup":"w_vbus"}|',
+                # 绕开 USB_DM 端点 (160, 230)，避免形成 T 形短接。
+                '{"type":"LINE","ticket":167,"id":"l_vbus"}||{"startX":40,"startY":210,"endX":200,"endY":210,"lineGroup":"w_vbus"}|',
+                '{"type":"LINE","ticket":178,"id":"l_vbus2"}||{"startX":200,"startY":210,"endX":340,"endY":260,"lineGroup":"w_vbus"}|',
                 '{"type":"ATTR","ticket":168,"id":"wa_vbus"}||{"parentId":"w_vbus","key":"NET","value":"VBUS"}|',
                 '{"type":"WIRE","ticket":169,"id":"w_5v"}||{"zIndex":1}|',
                 '{"type":"LINE","ticket":170,"id":"l_5v"}||{"startX":380,"startY":260,"endX":340,"endY":220,"lineGroup":"w_5v"}|',
@@ -2003,7 +2005,7 @@ class TestTopologyEngine(unittest.TestCase):
                 '{"type":"ATTR","ticket":131,"id":"ub2a"}||{"parentId":"usb2","key":"Designator","value":"USB2"}|',
                 '{"type":"ATTR","ticket":132,"id":"ub2b"}||{"parentId":"usb2","key":"Name","value":"TYPE-C 16PIN"}|',
                 '{"type":"ATTR","ticket":133,"id":"ub2c"}||{"parentId":"usb2","key":"Symbol","value":"sym_typec"}|',
-                '{"type":"COMPONENT","ticket":134,"id":"r1"}||{"x":240,"y":10}|',
+                '{"type":"COMPONENT","ticket":134,"id":"r1"}||{"x":180,"y":10}|',
                 '{"type":"ATTR","ticket":135,"id":"r1a"}||{"parentId":"r1","key":"Designator","value":"R1"}|',
                 '{"type":"ATTR","ticket":136,"id":"r1b"}||{"parentId":"r1","key":"Value","value":"5.1k"}|',
                 '{"type":"ATTR","ticket":137,"id":"r1c"}||{"parentId":"r1","key":"Symbol","value":"sym_res"}|',
@@ -2012,9 +2014,13 @@ class TestTopologyEngine(unittest.TestCase):
                 '{"type":"ATTR","ticket":140,"id":"r2b"}||{"parentId":"r2","key":"Value","value":"5.1k"}|',
                 '{"type":"ATTR","ticket":141,"id":"r2c"}||{"parentId":"r2","key":"Symbol","value":"sym_res"}|',
                 '{"type":"WIRE","ticket":142,"id":"wcc1"}||{"zIndex":1}|',
-                '{"type":"LINE","ticket":143,"id":"lcc1"}||{"startX":200,"startY":10,"endX":240,"endY":10,"lineGroup":"wcc1"}|',
+                '{"type":"LINE","ticket":143,"id":"lcc1"}||{"startX":200,"startY":10,"endX":180,"endY":10,"lineGroup":"wcc1"}|',
                 '{"type":"WIRE","ticket":144,"id":"wcc2"}||{"zIndex":1}|',
                 '{"type":"LINE","ticket":145,"id":"lcc2"}||{"startX":200,"startY":20,"endX":260,"endY":20,"lineGroup":"wcc2"}|',
+                '{"type":"WIRE","ticket":146,"id":"wgnd"}||{"zIndex":1}|',
+                '{"type":"LINE","ticket":147,"id":"lg1"}||{"startX":180,"startY":20,"endX":180,"endY":30,"lineGroup":"wgnd"}|',
+                '{"type":"LINE","ticket":148,"id":"lg2"}||{"startX":180,"startY":30,"endX":260,"endY":30,"lineGroup":"wgnd"}|',
+                '{"type":"ATTR","ticket":149,"id":"agnd"}||{"parentId":"wgnd","key":"NET","value":"GND"}|',
                 # USB3（反例 2）：Type-C 的 CC1/CC2 连至 PD 控制器 U2
                 '{"type":"COMPONENT","ticket":150,"id":"usb3"}||{"x":300,"y":0}|',
                 '{"type":"ATTR","ticket":151,"id":"ub3a"}||{"parentId":"usb3","key":"Designator","value":"USB3"}|',
@@ -2413,6 +2419,96 @@ class TestTopologyEngine(unittest.TestCase):
                 issues = analyze_project(root, include_layout_preview=False)["diagnostics"]["issues"]
                 rails = [i["targets"][0] for i in issues if i["code"] == "POWER_RAIL_NO_DECOUPLING"]
                 self.assertEqual("VCC_5V" in rails, value == "yes")
+
+    @staticmethod
+    def _wire_sheet():
+        return dict(
+            title="3V3_LED_SDA",
+            embedded_symbols={"pad": dict(pins=[dict(id="p", num="1", name="PA0", x=0, y=0)])},
+            components=[dict(id=des, designator=des, symbol_uuid="pad", x=x, y=0)
+                        for des, x in (("U1", 0), ("J1", 100))],
+            wire_segments=[dict(start_x=0, start_y=0, end_x=100, end_y=0)],
+        )
+
+    def test_auto_net_scope_preserves_gpio(self):
+        from pinbridge_eda.topology_engine import extract_mcu_pinmap, _is_ground_net
+
+        topology = build_project_topology({"schematics": [self._wire_sheet()]})
+        self.assertIn("s0:3V3_LED_SDA:N$1", topology["nets"])
+        pin, = extract_mcu_pinmap(topology, "U1")["pins"]
+        self.assertEqual(pin["net"], "s0:3V3_LED_SDA:N$1")
+        self.assertEqual(pin["role"], "GPIO")
+        self.assertFalse(_is_ground_net("s1:GND:N$2"))
+
+    def test_unsplit_wire_t_junction(self):
+        from pinbridge_eda.topology_engine import run_schematic_diagnostics
+
+        sheet = self._wire_sheet()
+        sheet["components"].append(dict(id="J2", designator="J2", symbol_uuid="pad", x=50, y=50))
+        sheet["wire_segments"].append(dict(start_x=50, start_y=0, end_x=50, end_y=50))
+        project = {"schematics": [sheet]}
+        topology = build_project_topology(project)
+        net, = topology["nets"].values()
+        self.assertEqual({p["designator"] for p in net["pins"]}, {"U1", "J1", "J2"})
+        self.assertFalse(topology["unconnected_pins"])
+        issues = run_schematic_diagnostics(project, topology, None)["issues"]
+        self.assertFalse({"SINGLE_PIN_NET", "FLOATING_COMPONENT_TERMINAL"} & {i["code"] for i in issues})
+
+    def test_reserved_and_dnp_resistors_do_not_count(self):
+        from pinbridge_eda.topology_engine import extract_mcu_pinmap, run_schematic_diagnostics
+
+        sheet = self._wire_sheet()
+        sheet["wire_segments"][0]["net"] = "SDA"
+        sheet["embedded_symbols"]["res"] = dict(pins=[
+            dict(id="a", num="1", x=0, y=0), dict(id="b", num="2", x=0, y=10)])
+        sheet["components"].extend([
+            dict(id="R1", designator="R1", symbol_uuid="res", x=20, attributes={"Add into BOM": False}),
+            dict(id="R2", designator="R2", symbol_uuid="res", x=40, attributes={"DNP": "yes"}),
+        ])
+        sheet["net_flag_nodes"] = [dict(x=40, y=10, net="VDD")]
+        project = {"schematics": [sheet]}
+        for populated in (False, True):
+            if populated:
+                for comp in sheet["components"][-2:]:
+                    comp["attributes"] = {}
+            topology = build_project_topology(project)
+            mcu = extract_mcu_pinmap(topology, "U1")
+            codes = {i["code"] for i in run_schematic_diagnostics(project, topology, mcu)["issues"]}
+            self.assertEqual("FLOATING_COMPONENT_TERMINAL" in codes, populated)
+            self.assertEqual("I2C_MISSING_PULLUP" in codes, not populated)
+        sheet["wire_segments"][0]["net"] = "TP_SDA"
+        topology = build_project_topology(project)
+        mcu = extract_mcu_pinmap(topology, "U1")
+        codes = {i["code"] for i in run_schematic_diagnostics(project, topology, mcu)["issues"]}
+        self.assertNotIn("I2C_MISSING_PULLUP", codes)
+
+    def test_numbered_supply_controls_and_cc_termination(self):
+        from pinbridge_eda.topology_engine import (
+            _classify_signal_role, _is_strict_power_or_gnd_pin, run_schematic_diagnostics,
+        )
+
+        for name in ("VDD_EN1", "VDD_SENSE1", "VDD_MON2"):
+            self.assertNotEqual(_classify_signal_role("PA0", name, []), "POWER")
+            self.assertEqual(_is_strict_power_or_gnd_pin(name), (False, False))
+        missing = "TYPEC_CC_MISSING_PULLDOWN"
+        wrong = "TYPEC_CC_PULLDOWN_VALUE"
+        for rail, value, expected in [
+            ("VBUS", "10k", missing), (None, "5k1", missing),
+            ("GND", "5.1kΩ", None), ("GND", "5k1", None), ("GND", "5100", None),
+            ("GND", "4.7k", None), ("GND", "5600", None), ("GND", "", None),
+            ("GND", "10k", wrong), ("GND", "0R", wrong), ("GND", "1k", wrong),
+        ]:
+            with self.subTest(rail=rail, value=value):
+                cc = dict(designator="USB1", pin_name="CC1", pin_num="1", net="CC1")
+                rpin = dict(designator="R1", pin_num="1", net="CC1")
+                topology = dict(nets={"CC1": dict(name="CC1", pins=[cc, rpin])}, components={
+                    "usb": dict(designator="USB1", name="TYPE-C", pins=[cc]),
+                    "r": dict(designator="R1", attributes={"Value": value},
+                              pins=[rpin, dict(pin_num="2", net=rail)]),
+                })
+                issues = run_schematic_diagnostics({}, topology, None)["issues"]
+                codes = [i["code"] for i in issues if i["code"].startswith("TYPEC_CC_")]
+                self.assertEqual(codes, [expected] if expected else [])
 
     def test_i2c_pullup_requires_explicit_net(self):
         from pinbridge_eda.topology_engine import run_schematic_diagnostics

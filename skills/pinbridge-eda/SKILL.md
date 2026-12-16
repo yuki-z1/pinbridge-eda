@@ -141,6 +141,8 @@ description: >-
 
 1. **电源脚不计入覆盖率**：`role == "POWER"` 的引脚不参与信号脚覆盖率统计，不要为电源脚瞎写 `@pinbridge` 标注；若要对某信号脚写，也必须保证 `pin=<num>` 与 `net=<net>` 真实存在。
 2. **信号脚必须 100% 覆盖**：`analyze --compact --json` 中所有 `net != null` 且 `role != "POWER"` 的主控引脚，**MUST** 全部在 `board_pins.h` 中出现对应的 `/* @pinbridge pin=<num> net=<net> */` 标注，覆盖率必须达到 `100%`（`1.0`）。
+   - `ORPHAN_PINBRIDGE`：禁止把 `@pinbridge` 写在独立注释块中，必须与有效的 `#define` 宏同行。
+   - `UNVERIFIED_PACKAGE_PIN`：独立行的 `*_PACKAGE_PIN` 必须自带有效同行标注，或绑定同前缀且已标注的 `*_NUM`，封装脚号必须一致。
 3. **`*_NUM` / `*_PACKAGE_PIN` 宏值必须严格等于 `pin=<num>`**：凡是同行定义以 `_NUM` 或 `_PACKAGE_PIN` 结尾的宏（如 `#define PIN_KEY_USER_NUM 11 /* @pinbridge pin=11 net=KEY_USER */` 或 `#define BOARD_KEY_PACKAGE_PIN 11u /* @pinbridge pin=11 net=KEY_USER */`），宏展开值剥离 `u`/`UL` 后缀后必须与 `pin=` 完全一致；`net=` 必须与网表网络名**区分大小写逐字一致**，不可改名或省略。
 4. **严禁重复 `#define` 同名宏**：全头文件内（除 `#ifndef GUARD` 紧跟的 `#define GUARD` 外）绝不允许出现两个同名的 `#define` 宏。
 5. **C 代码必须兼容 ANSI C / `sdcc`**：本机 C 语法检查可能调用 `sdcc`、`gcc` 或 `clang`。编写 `bringup_test.c` 时**MUST**遵守：

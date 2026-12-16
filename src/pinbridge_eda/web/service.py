@@ -79,7 +79,9 @@ _VER_RE = re.compile(r"(\d+\.\d+\.\d+(?:\.[A-Za-z0-9]+)?)")
 
 
 def _repo_root() -> Path:
-    return Path(__file__).resolve().parents[3]
+    package = Path(__file__).resolve().parent.parent
+    root = package.parent.parent
+    return root if (root / "examples").is_dir() else package
 
 
 def _slugify(name: str) -> str:

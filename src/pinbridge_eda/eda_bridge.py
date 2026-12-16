@@ -384,15 +384,47 @@ if (a.zoom && res.selectedCount > 0) {
 }
 return res;
 """.strip()
-    result = invoke(
-        session_id,
-        js_code,
-        args={
-            "components": components,
-            "pins": pins,
-            "nets": nets,
-            "primitiveIds": primitive_ids,
-            "zoom": bool(zoom),
-        },
-    )
-    return result if isinstance(result, dict) else {}
+    groups = {"components": components, "pins": pins, "nets": nets, "primitiveIds": primitive_ids}
+    total = sum(len(items or []) for items in groups.values())
+    merged: dict[str, Any] = {}
+    selected_ids: dict[str, None] = {}
+    applied = 0
+    batches = 0
+    max_batches = 64
+    max_chars = 6000
+
+    def send(batch: dict[str, Any], count: int) -> None:
+        nonlocal applied, batches
+        batches += 1
+        result = invoke(session_id, js_code, args=batch)
+        if not isinstance(result, dict):
+            return
+        applied += count
+        for flag in ("crossProbed", "selected", "zoomed"):
+            merged[flag] = bool(merged.get(flag) or result.get(flag))
+        selected_ids.update(dict.fromkeys(result.get("selectedIds") or []))
+
+    empty = {**dict.fromkeys(groups), "zoom": bool(zoom)}
+    base_size = len(json.dumps(empty))
+    batch = empty.copy()
+    size, count = base_size, 0
+    for key, items in groups.items():
+        for item in items or []:
+            if batches >= max_batches:
+                break
+            # Replacing null with [item] saves two characters besides the item itself.
+            length = len(json.dumps(item, ensure_ascii=False).encode("utf-16-le")) // 2
+            if base_size + length - 2 > max_chars:
+                continue
+            if size + length + (2 if batch[key] else -2) > max_chars:
+                send(batch, count)
+                batch, size, count = empty.copy(), base_size, 0
+            size += length + (2 if batch[key] else -2)
+            if batch[key] is None:
+                batch[key] = []
+            batch[key].append(item)
+            count += 1
+    if count and batches < max_batches:
+        send(batch, count)
+    return {**merged, "selectedIds": list(selected_ids), "selectedCount": len(selected_ids),
+            "total_targets": total, "applied_targets": applied, "truncated": applied < total}

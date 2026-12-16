@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import io
 import json
+import subprocess
+from contextlib import redirect_stdout
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from pinbridge_eda import cli, cli_probe
 from pinbridge_eda.eda_bridge import (
     LcedaBridgeError,
     ensure_schematic_open,
@@ -22,6 +26,51 @@ from pinbridge_eda.eda_bridge import (
 
 
 class TestEdaBridge(unittest.TestCase):
+    def test_command_failure_and_no_open_replay(self) -> None:
+        exe = Path("mock.exe")
+        with patch.object(cli_probe.os, "name", "nt"), patch("subprocess.Popen") as popen, patch("subprocess.run"):
+            proc = popen.return_value
+            proc.communicate.side_effect = subprocess.TimeoutExpired("open", 1)
+            result = cli_probe.run_cli_command(exe, ["open"])
+            self.assertTrue(result["timeout"])
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["returncode"], -1)
+            proc.communicate.side_effect = None
+            proc.communicate.return_value = (b"", b"")
+            proc.returncode = 0
+            popen.reset_mock()
+            cli_probe.run_cli_command(exe, ["open"])
+            popen.assert_called_once()
+            popen.side_effect = OSError("failed")
+            self.assertFalse(cli_probe.run_cli_command(exe, ["doctor"])["ok"])
+        self.assertEqual(cli_probe._decode("中文错误".encode("gbk")), "中文错误")
+
+    def test_session_and_large_highlight(self) -> None:
+        sessions = [{"sessionId": "home", "path": None}, {"sessionId": "project", "path": "demo"}]
+        with patch.object(cli, "list_sessions", return_value=sessions):
+            self.assertEqual(cli._resolve_active_session(None), "project")
+        items = [f"target_{i}" for i in range(800)]
+        with patch("pinbridge_eda.eda_bridge.invoke", return_value={"crossProbed": True}) as send:
+            result = highlight_targets("project", items, items, items, items)
+            self.assertGreater(send.call_count, 1)
+            for call in send.call_args_list:
+                self.assertLessEqual(len(json.dumps(call.kwargs["args"], ensure_ascii=False)), 6000)
+            self.assertEqual(result["total_targets"], 3200)
+            self.assertEqual(result["applied_targets"], 3200)
+            self.assertFalse(result["truncated"])
+
+    def test_failed_highlight_keeps_diff_bundle(self) -> None:
+        base = Path(__file__).resolve().parents[1] / "examples/03_revision_v1_v2"
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as out, patch.object(
+            cli, "list_sessions", side_effect=cli.LcedaBridgeError("offline")
+        ):
+            self.assertEqual(cli.main(["diff", str(base / "v1"), str(base / "v2"),
+                                       "--highlight", "--json", "--out", tmp]), 0)
+            result = json.loads(out.getvalue())
+            self.assertTrue(result["has_semantic_changes"])
+            self.assertEqual(result["live_highlight"], {"ok": False, "skipped": True, "error": "offline"})
+            self.assertTrue((Path(tmp) / "board_pins.patch").is_file())
+
     @patch("pinbridge_eda.eda_bridge.find_lceda_cli", return_value=Path("C:/mock/lceda-pro.exe"))
     @patch("pinbridge_eda.eda_bridge.run_cli_command")
     def test_list_sessions_and_get_env(self, mock_run, _mock_find) -> None:

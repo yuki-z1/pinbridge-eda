@@ -16,6 +16,7 @@ from pinbridge_eda.eda_bridge import (
     close_session,
     ensure_schematic_open,
     fetch_netlist_and_drc,
+    find_matching_session,
     highlight_targets,
     list_sessions,
     open_project,
@@ -53,10 +54,9 @@ def _resolve_active_session(explicit_session: str | None) -> str:
     if explicit_session:
         return explicit_session
     sessions = list_sessions()
-    for s in sessions:
-        sid = s.get("sessionId")
-        if sid and s.get("status") != "closed":
-            return str(sid)
+    session = find_matching_session(sessions, project_path=None)
+    if session:
+        return str(session["sessionId"])
     raise LcedaBridgeError("未发现可用的 lceda-pro 活跃会话，请先打开工程或传入 --session / --project")
 
 
@@ -70,7 +70,7 @@ def _cmd_probe(args: argparse.Namespace) -> int:
         if report.get("version_header"):
             print(f"编辑器版本: {report['version_header']}")
         doctor_val = (report.get("doctor") or {}).get("value") or {}
-        if doctor_val:
+        if isinstance(doctor_val, dict) and doctor_val:
             print(f"桥接连通: {doctor_val.get('connected')} (endpoint={doctor_val.get('endpoint')})")
         cc = report.get("c_compiler") or {}
         if cc.get("available"):
@@ -480,6 +480,7 @@ def _cmd_diff(args: argparse.Namespace) -> int:
             args.out,
             v1_header_path=args.v1_header,
             report_only=report_only,
+            board=getattr(args, "board", None),
         )
     else:
         result = diff_projects(
@@ -487,6 +488,7 @@ def _cmd_diff(args: argparse.Namespace) -> int:
             args.v2_dir,
             v1_header_path=args.v1_header,
             report_only=report_only,
+            board=getattr(args, "board", None),
         )
 
     if args.highlight:
@@ -494,10 +496,13 @@ def _cmd_diff(args: argparse.Namespace) -> int:
         comps = ht.get("components") or []
         nets = ht.get("nets") or []
         if comps or nets:
-            sid = _resolve_active_session(args.session)
-            ensure_schematic_open(sid)
-            hl_res = highlight_targets(sid, components=comps or None, nets=nets or None, zoom=True)
-            result["live_highlight"] = {"session_id": sid, **hl_res}
+            try:
+                sid = _resolve_active_session(args.session)
+                ensure_schematic_open(sid)
+                hl_res = highlight_targets(sid, components=comps or None, nets=nets or None, zoom=True)
+                result["live_highlight"] = {"session_id": sid, **hl_res}
+            except Exception as exc:  # Optional editor integration must not discard the offline result.
+                result["live_highlight"] = {"ok": False, "skipped": True, "error": str(exc)}
         else:
             result["live_highlight"] = {"skipped": True, "reason": "无受影响器件或网络"}
 
@@ -737,6 +742,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_diff.add_argument("v1_dir", help="V1 工程目录、.eprj3 索引或 .epro2 文件")
     p_diff.add_argument("v2_dir", help="V2 工程目录、.eprj3 索引或 .epro2 文件")
     p_diff.add_argument("--v1-header", help="可选的 V1 已有 board_pins.h 文件路径")
+    p_diff.add_argument("--board", help="两版共同选择的板名或 UUID")
     p_diff.add_argument("--out", help="可选的报告与补丁输出目录")
     p_diff.add_argument("--report-only", action="store_true", help="仅输出中文改版报告与结构化差异 JSON，不生成 board_pins.patch 代码补丁")
     p_diff.add_argument("--highlight", action="store_true", help="自动在活跃编辑器中交叉高亮受影响器件与网络")
