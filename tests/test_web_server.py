@@ -22,6 +22,37 @@ if str(SRC) not in sys.path:
 from pinbridge_eda.web.server import create_server
 
 
+class AnalysisServiceTest(unittest.TestCase):
+    def test_live_drc_and_readonly_history(self):
+        from pinbridge_eda.web import service
+
+        analysis = {"project_root": "board", "project_health": {"has_schematics": True}}
+        with (
+            patch.object(service, "validate_project_path", return_value=Path("board")),
+            patch.object(service, "analyze_project", return_value=analysis),
+            patch.object(service, "list_sessions", return_value=[]),
+            patch.object(service, "find_matching_session", return_value={"sessionId": "1"}),
+            patch.object(service, "ensure_schematic_open", return_value={"opened": True}),
+            patch.object(service, "fetch_netlist_and_drc") as fetch,
+            patch.object(service, "record_recent_project", side_effect=PermissionError),
+            patch.object(service, "load_recent_projects", side_effect=OSError),
+            patch.object(service, "_web_layout_result", return_value={}),
+            patch.object(service, "_resolve_client_sync_capability", return_value={}),
+        ):
+            for errors, count in [(["drc: timeout"], None), (["DRC failed"], None),
+                                  (["netlist: timeout"], 0), ([], 0)]:
+                fetch.return_value = {"errors": errors}
+                result = service.run_analyze("board", live=True)
+                self.assertTrue(result["ok"])
+                self.assertIs(result["analysis"], analysis)
+                self.assertEqual(result["recent_projects"], [])
+                self.assertIn("recent_projects_warning", result)
+                live = result["live"]
+                self.assertEqual(live["errors"], errors)
+                self.assertIs(live["drc_available"], count is not None)
+                self.assertEqual(live["drc_violation_count"], count)
+
+
 class WebServerTest(unittest.TestCase):
     def test_live_analysis_requires_project_session_and_open_page(self):
         from pinbridge_eda.web import service

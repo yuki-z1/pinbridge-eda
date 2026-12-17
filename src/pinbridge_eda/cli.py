@@ -826,9 +826,12 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(f"错误 [{exc.code}]: {exc}", file=sys.stderr)
         return 2
-    except (LcedaBridgeError, LlmClientError, ValueError, FileNotFoundError) as exc:
+    except (LcedaBridgeError, LlmClientError, ValueError, OSError) as exc:
         if getattr(args, "json", False):
-            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2))
+            payload = {"ok": False, "error": str(exc)}
+            if isinstance(exc, OSError):
+                payload["code"] = getattr(exc, "code", "IO_ERROR")
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
         else:
             print(f"错误: {exc}", file=sys.stderr)
         return 2

@@ -112,6 +112,88 @@ def _make_sample_board(root: Path, with_case_fault: bool = False) -> Path:
 
 
 class TestFirmwareGenAndVerifier(unittest.TestCase):
+    def test_stage_retries_creation_and_late_source_write(self):
+        from contextlib import ExitStack
+        from pinbridge_eda import firmware_gen as gen
+
+        factory = tempfile.TemporaryDirectory
+        for fail_create in (True, False):
+            with factory() as root, ExitStack() as stack:
+                out = Path(root)
+                def create(**kwargs):
+                    if fail_create and "dir" in kwargs:
+                        raise PermissionError("mkdir")
+                    return factory(**kwargs)
+
+                with patch.object(tempfile, "TemporaryDirectory", side_effect=create) as calls:
+                    stage = gen._FirmwareStage(stack, out, "header")
+                    stage.write()
+                    original = Path.write_text
+                    def write(path, *args, **kwargs):
+                        if path.parent.parent == out:
+                            raise PermissionError("write")
+                        return original(path, *args, **kwargs)
+
+                    with patch.object(Path, "write_text", write):
+                        h, c = stage.write("source")
+                    self.assertEqual((h.read_text(), c.read_text()), ("header", "source"))
+                    self.assertEqual(calls.call_count, 2)
+                    self.assertNotIn("dir", calls.call_args.kwargs)
+            self.assertFalse(h.exists())
+
+    def test_unavailable_stage_and_output(self):
+        from contextlib import ExitStack
+        from pinbridge_eda import firmware_gen as gen
+
+        with ExitStack() as stack, patch.object(tempfile, "TemporaryDirectory", side_effect=PermissionError):
+            with self.assertRaises(gen.FirmwareStorageError) as caught:
+                gen._FirmwareStage(stack, Path("out"), "header").write()
+            self.assertEqual(caught.exception.code, "STAGE_CREATE_FAILED")
+        with patch.object(gen, "analyze_project", return_value={}), patch.object(Path, "mkdir", side_effect=PermissionError):
+            with self.assertRaises(gen.FirmwareStorageError) as caught:
+                generate_firmware_bundle("fake", "out")
+            self.assertEqual(caught.exception.code, "OUTPUT_DIR_UNWRITABLE")
+
+    def test_stage_cleanup_does_not_mask_write_error(self):
+        from contextlib import ExitStack
+        from pinbridge_eda import firmware_gen as gen
+
+        with (
+            patch.object(tempfile, "TemporaryDirectory") as factory,
+            patch.object(Path, "write_text", side_effect=PermissionError("denied")),
+            self.assertRaises(gen.FirmwareStorageError) as caught,
+            ExitStack() as stack,
+        ):
+            factory.return_value.name = "stage"
+            factory.return_value.cleanup.side_effect = OSError("cleanup")
+            gen._FirmwareStage(stack, Path("out"), "header").write()
+        self.assertEqual(caught.exception.code, "STAGE_WRITE_FAILED")
+        self.assertIsInstance(caught.exception.__cause__, PermissionError)
+        self.assertEqual(factory.return_value.cleanup.call_count, 2)
+
+    def test_source_write_failure_rolls_back_header(self):
+        from pinbridge_eda import firmware_gen as gen
+
+        for existing in (False, True):
+            with tempfile.TemporaryDirectory() as root:
+                h, c = Path(root) / "board_pins.h", Path(root) / "bringup_test.c"
+                if existing:
+                    h.write_bytes(b"old\r\n\xff")
+                c.write_bytes(b"old source")
+                original = gen._atomic_write_text
+                def write(path, text):
+                    if path == c:
+                        self.assertEqual(h.read_bytes(), b"new")
+                        raise PermissionError("busy")
+                    original(path, text)
+
+                with patch.object(gen, "_atomic_write_text", side_effect=write):
+                    with self.assertRaises(gen.FirmwareStorageError) as caught:
+                        gen._commit_files_transactional(h, "new", c, "new source")
+                self.assertEqual(caught.exception.code, "OUTPUT_WRITE_FAILED")
+                self.assertEqual(c.read_bytes(), b"old source")
+                self.assertEqual(h.read_bytes() if h.exists() else None, b"old\r\n\xff" if existing else None)
+
     def test_trace_redacts_paths_and_nested_credentials(self):
         from pinbridge_eda.llm_client import _sanitize_secret, sanitize_secrets_in_obj
 

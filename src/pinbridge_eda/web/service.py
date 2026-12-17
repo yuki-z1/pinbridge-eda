@@ -177,6 +177,14 @@ def _friendly_display_name(project_root: str, fallback: str) -> str:
     return fallback
 
 
+def _read_recent_projects() -> list[dict[str, Any]]:
+    try:
+        items = load_recent_projects()
+    except OSError:
+        return []
+    return _normalize_recent_projects(items)
+
+
 def _normalize_recent_projects(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     normalized: list[dict[str, Any]] = []
     for item in items:
@@ -287,7 +295,7 @@ def get_status() -> dict[str, Any]:
         "lceda_available": bool(eda_status.get("cli_found")),
         "llm_configured": bool(active_model and active_model.get("id")),
         "examples": list_public_examples(),
-        "recent_projects": _normalize_recent_projects(load_recent_projects()),
+        "recent_projects": _read_recent_projects(),
         "active_model": active_model,
         "configured": models_pub["configured"],
         "active_vision": models_pub["active_vision"],
@@ -757,11 +765,18 @@ def run_analyze(
         live_data = {"session_id": sid, "schematic_page": page_info}
         if page_info.get("alreadyOpen") or page_info.get("opened"):
             fetched = fetch_netlist_and_drc(sid)
+            errors = fetched.get("errors") or []
+            if isinstance(errors, str):
+                errors = [errors]
+            fetched_errors = [item for item in errors if isinstance(item, str)]
+            drc_available = not any("drc" in item.lower() for item in fetched_errors)
             drc_items = fetched.get("drcViolations") if isinstance(fetched.get("drcViolations"), list) else []
             live_data.update({
                 "component_count": len(fetched.get("components") or []),
                 "has_netlist": bool(fetched.get("netlist")),
-                "drc_violation_count": len(drc_items),
+                "errors": fetched_errors,
+                "drc_available": drc_available,
+                "drc_violation_count": len(drc_items) if drc_available else None,
             })
         else:
             live_data["errors"] = ["未打开原理图图页，无法读取实时网表与 DRC，请打开图页后重试"]
@@ -778,17 +793,20 @@ def run_analyze(
 
     health = analysis.get("project_health") or {}
     layout_check = _empty_layout()
+    recent_warning = {}
     if not health.get("is_orphan_index") and health.get("has_schematics"):
         layout_check = _web_layout_result(validated, bool(analysis.get("has_pcb")))
-        record_recent_project(
-            {
-                "name": display_name,
-                "path": analysis["project_root"],
-                "mcu": (analysis.get("mcu") or {}).get("name") or "",
-                "components": analysis.get("component_count", 0),
-                "nets": analysis.get("net_count", 0),
-            }
-        )
+        recent = {
+            "name": display_name,
+            "path": analysis["project_root"],
+            "mcu": (analysis.get("mcu") or {}).get("name") or "",
+            "components": analysis.get("component_count", 0),
+            "nets": analysis.get("net_count", 0),
+        }
+        try:
+            record_recent_project(recent)
+        except OSError:
+            recent_warning["recent_projects_warning"] = "无法写入最近工程记录（目录只读或权限受限）"
 
     live_hint = None
     if not live and len(analysis.get("parse_warnings") or []) >= 3:
@@ -803,7 +821,8 @@ def run_analyze(
         "live": live_data,
         "live_fallback_hint": live_hint,
         "layout_check": layout_check,
-        "recent_projects": _normalize_recent_projects(load_recent_projects()),
+        "recent_projects": _read_recent_projects(),
+        **recent_warning,
     }
 
 

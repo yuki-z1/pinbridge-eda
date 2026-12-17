@@ -9,6 +9,7 @@ import re
 import sys
 import tempfile
 import time
+from contextlib import ExitStack, suppress
 from pathlib import Path
 from typing import Any, Callable
 
@@ -27,14 +28,65 @@ from pinbridge_eda.verifier import check_c_syntax, resolve_verification_level, v
 _NON_IDENT_RE = re.compile(r"[^A-Za-z0-9_]+")
 
 
-def _atomic_write_text(path: Path, text: str) -> None:
+class FirmwareStorageError(OSError):
+    def __init__(self, code: str, stage: str, target: str, cause: OSError):
+        self.code = code
+        self.stage = stage
+        self.target = target
+        reason = cause.strerror or str(cause)
+        if "/" in reason or "\\" in reason:
+            reason = os.strerror(cause.errno) if cause.errno is not None else "I/O failure"
+        super().__init__(f"{code} [{stage}] {target}: {type(cause).__name__} {reason}")
+
+
+def _cleanup_stage(tmp: tempfile.TemporaryDirectory) -> None:
+    with suppress(OSError):
+        tmp.cleanup()
+
+
+class _FirmwareStage:
+    """Move both staged files on write failure without replaying model calls."""
+
+    def __init__(self, stack: ExitStack, out_path: Path, header: str):
+        self.stack = stack
+        self.out_path = out_path
+        self.header = header
+        self.directory: Path | None = None
+        self.fallback = False
+
+    def write(self, source: str | None = None) -> tuple[Path, Path]:
+        while True:
+            creating = self.directory is None
+            target = "temporary directory"
+            try:
+                if creating:
+                    kwargs = {} if self.fallback else {"dir": self.out_path}
+                    tmp = tempfile.TemporaryDirectory(prefix=".pinbridge_stage_", **kwargs)
+                    self.stack.callback(_cleanup_stage, tmp)
+                    self.directory = Path(tmp.name)
+                    creating = False
+                    target = "board_pins.h"
+                    (self.directory / target).write_text(self.header, encoding="utf-8")
+                target = "bringup_test.c"
+                if source is not None:
+                    (self.directory / target).write_text(source, encoding="utf-8")
+                return self.directory / "board_pins.h", self.directory / target
+            except OSError as exc:
+                if self.fallback:
+                    code = "STAGE_CREATE_FAILED" if creating else "STAGE_WRITE_FAILED"
+                    raise FirmwareStorageError(code, "stage", target, exc) from exc
+                self.fallback = True
+                self.directory = None
+
+
+def _atomic_write_text(path: Path, text: str | bytes) -> None:
     """同目录临时文件原子写入文本，并在 Windows 瞬时句柄占用时短暂退避重试。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp: str | None = None
     try:
         with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
+            mode="wb" if isinstance(text, bytes) else "w",
+            encoding=None if isinstance(text, bytes) else "utf-8",
             dir=path.parent,
             delete=False,
         ) as stream:
@@ -51,7 +103,39 @@ def _atomic_write_text(path: Path, text: str) -> None:
                 time.sleep(0.02 * (attempt + 1))
     finally:
         if tmp is not None:
-            Path(tmp).unlink(missing_ok=True)
+            with suppress(OSError):
+                Path(tmp).unlink(missing_ok=True)
+
+
+def _write_output(path: Path, text: str) -> None:
+    try:
+        _atomic_write_text(path, text)
+    except OSError as exc:
+        raise FirmwareStorageError("OUTPUT_WRITE_FAILED", "write", path.name, exc) from exc
+
+
+def _commit_files_transactional(header: Path, header_text: str, source: Path, source_text: str) -> None:
+    previous = {}
+    for path in (header, source):
+        try:
+            previous[path] = path.read_bytes()
+        except FileNotFoundError:
+            previous[path] = None
+        except OSError as exc:
+            raise FirmwareStorageError("OUTPUT_READ_FAILED", "snapshot", path.name, exc) from exc
+
+    _write_output(header, header_text)
+    try:
+        _write_output(source, source_text)
+    except FirmwareStorageError as failure:
+        try:
+            if previous[header] is None:
+                header.unlink(missing_ok=True)
+            else:
+                _atomic_write_text(header, previous[header])
+        except OSError as exc:
+            raise FirmwareStorageError("OUTPUT_ROLLBACK_FAILED", "rollback", header.name, exc) from failure
+        raise
 
 
 def _sanitize_c_ident(name: str) -> str:
@@ -901,8 +985,7 @@ def render_markdown_report(
 
 def _generate_bringup_with_llm(
     analysis: dict[str, Any],
-    header_file: Path,
-    source_file: Path,
+    stage: _FirmwareStage,
     header_text: str,
     llm_client_fn: Callable[[list[dict[str, str]]], dict[str, Any]],
     max_retries: int = 1,
@@ -918,7 +1001,7 @@ def _generate_bringup_with_llm(
             resp = llm_client_fn(messages)
         except Exception as exc:  # noqa: BLE001
             rounds.append({"attempt": attempt_idx, "ok": False, "error": str(exc), "fallback": True})
-            source_file.write_text(fallback_text, encoding="utf-8")
+            stage.write(fallback_text)
             return fallback_text, rounds, True
 
         raw_content = str(resp.get("content") or "")
@@ -941,11 +1024,11 @@ def _generate_bringup_with_llm(
                     {"role": "user", "content": "未检测到有效 C 代码块，请输出完整的 ```c 代码块（包含 #include \"board_pins.h\" 与 int main(void)）。"},
                 ]
                 continue
-            source_file.write_text(fallback_text, encoding="utf-8")
+            stage.write(fallback_text)
             return fallback_text, rounds, True
 
         last_code = code
-        source_file.write_text(code, encoding="utf-8")
+        header_file, source_file = stage.write(code)
         syn_res = check_c_syntax(header_file, source_file)
         rounds.append(
             {
@@ -974,7 +1057,7 @@ def _generate_bringup_with_llm(
     # 若重试后仍存在错误，保留模型最后一次输出供排查（若为空则退回模板）
     if last_code.strip():
         return last_code, rounds, False
-    source_file.write_text(fallback_text, encoding="utf-8")
+    stage.write(fallback_text)
     return fallback_text, rounds, True
 
 
@@ -995,7 +1078,10 @@ def generate_firmware_bundle(
     """端到端分析 .eprj3 工程，执行分级安全门禁并写出 board_pins.h、bringup_test.c 与 report.md。"""
     analysis = analyze_project(project_path, mcu_designator=mcu_designator, board=board)
     out_path = Path(out_dir)
-    out_path.mkdir(parents=True, exist_ok=True)
+    try:
+        out_path.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise FirmwareStorageError("OUTPUT_DIR_UNWRITABLE", "mkdir", "output directory", exc) from exc
 
     drc_zh = translate_drc_violations(drc_items=drc_items, diagnostics=analysis.get("diagnostics"))
     layout_fields = {}
@@ -1019,7 +1105,7 @@ def generate_firmware_bundle(
             blocking_reasons=blocking,
             block_category=block_category,
         )
-        _atomic_write_text(report_file, report_text)
+        _write_output(report_file, report_text)
         return {
             "ok": False,
             "blocked": True,
@@ -1097,11 +1183,9 @@ def generate_firmware_bundle(
         header_text = render_board_pins_h(analysis)
 
     committed_code_files: dict[str, str] = {}
-    with tempfile.TemporaryDirectory(dir=out_path, prefix=".pinbridge_stage_") as stage_tmp:
-        stage_dir = Path(stage_tmp)
-        stage_header = stage_dir / "board_pins.h"
-        stage_source = stage_dir / "bringup_test.c"
-        stage_header.write_text(header_text, encoding="utf-8")
+    with ExitStack() as stack:
+        stage = _FirmwareStage(stack, out_path, header_text)
+        stage.write()
         verify_res = verify_generated_header(header_text, analysis.get("mcu"))
 
         if llm_client_fn is not None and "pins" in target_set and not verify_res.get("ok"):
@@ -1120,8 +1204,7 @@ def generate_firmware_bundle(
         elif llm_client_fn is not None and "bringup" in target_set:
             source_text, source_rounds, source_fb = _generate_bringup_with_llm(
                 analysis,
-                stage_header,
-                stage_source,
+                stage,
                 header_text,
                 llm_client_fn,
                 max_retries=max_llm_retries,
@@ -1133,7 +1216,7 @@ def generate_firmware_bundle(
                     is_markdown=False,
                 )
                 generated_files.append("bringup")
-            stage_source.write_text(source_text, encoding="utf-8")
+            stage_header, stage_source = stage.write(source_text)
             syntax_res = check_c_syntax(stage_header, stage_source)
             if trace_payload is not None:
                 trace_payload["source_rounds"] = source_rounds
@@ -1142,13 +1225,12 @@ def generate_firmware_bundle(
                 llm_summary["source_fallback"] = source_fb
         else:
             source_text = render_bringup_test_c(analysis)
-            stage_source.write_text(source_text, encoding="utf-8")
+            stage_header, stage_source = stage.write(source_text)
             syntax_res = check_c_syntax(stage_header, stage_source)
 
         verification_level = resolve_verification_level(verify_res, syntax_res)
         if verify_res.get("ok") and syntax_res.get("ok"):
-            _atomic_write_text(header_file, header_text)
-            _atomic_write_text(source_file, source_text)
+            _commit_files_transactional(header_file, header_text, source_file, source_text)
             committed_code_files["header"] = str(header_file)
             committed_code_files["source"] = str(source_file)
 
@@ -1223,10 +1305,10 @@ def generate_firmware_bundle(
             if name.upper().endswith(("_API_KEY", "_ACCESS_TOKEN", "_SECRET")) and value
         ]
         sanitized_trace = sanitize_secrets_in_obj(trace_payload, runtime_secrets)
-        _atomic_write_text(trace_file, json.dumps(sanitized_trace, ensure_ascii=False, indent=2))
+        _write_output(trace_file, json.dumps(sanitized_trace, ensure_ascii=False, indent=2))
         extra_files["llm_trace"] = str(trace_file)
 
-    _atomic_write_text(report_file, report_text)
+    _write_output(report_file, report_text)
 
     llm_ok = True if llm_summary is None else llm_summary["ok"]
     bundle: dict[str, Any] = {

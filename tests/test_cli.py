@@ -26,6 +26,19 @@ def _run_cli(argv: list[str]) -> tuple[int, str, str]:
 
 
 class TestUnifiedCli(unittest.TestCase):
+    def test_generate_json_storage_errors(self):
+        from pinbridge_eda.firmware_gen import FirmwareStorageError
+
+        failure = FirmwareStorageError("OUTPUT_WRITE_FAILED", "write", "report.md",
+                                       PermissionError(13, "denied", "private/report.md"))
+        for error, expected in ((failure, failure.code), (OSError("busy"), "IO_ERROR"),
+                                (FileNotFoundError("missing"), "IO_ERROR")):
+            with patch("pinbridge_eda.cli.generate_firmware_bundle", side_effect=error):
+                code, out, err = _run_cli(["generate", "fake", "--out", "out", "--json"])
+            self.assertEqual((code, err), (2, ""))
+            self.assertEqual(json.loads(out), {"ok": False, "code": expected, "error": str(error)})
+            self.assertNotIn("private", out)
+
     def test_session_prefers_project_then_falls_back(self):
         from pinbridge_eda import cli
 
