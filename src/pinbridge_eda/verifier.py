@@ -103,6 +103,43 @@ def _normalize_macro_pin_literal(raw: str, is_digit_pin: bool) -> tuple[str, str
     return literal, value
 
 
+def _static_condition(expr: str) -> bool | None:
+    expr = expr.strip()
+    while expr.startswith("(") and expr.endswith(")"):
+        expr = expr[1:-1].strip()
+    if expr in ("false", "true"):
+        return expr == "true"
+    if re.fullmatch(r"(?:0[xX][\da-fA-F]+|\d+)[uUlL]*", expr):
+        return bool(re.search(r"[1-9a-fA-F]", expr))
+    return None
+
+
+def _inactive_lines(code_lines: list[str]) -> set[int]:
+    """仅排除静态不可达分支，外部宏条件未知时保留可能活动的各分支。"""
+    inactive: set[int] = set()
+    # 每层保存父分支是否活动、当前条件链是否已有确定命中的分支。
+    stack: list[tuple[bool, bool]] = []
+    active = True
+    for number, line in enumerate(code_lines, 1):
+        directive = re.match(r"^\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)", line)
+        if directive:
+            op, expr = directive.groups()
+            if op in ("if", "ifdef", "ifndef"):
+                condition = _static_condition(expr) if op == "if" else None
+                stack.append((active, condition is True))
+                active = active and condition is not False
+            elif stack and op == "endif":
+                active, _ = stack.pop()
+            elif stack:
+                parent, taken = stack[-1]
+                condition = True if op == "else" else _static_condition(expr)
+                active = parent and not taken and condition is not False
+                stack[-1] = (parent, taken or condition is True)
+        if not active:
+            inactive.add(number)
+    return inactive
+
+
 def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None) -> dict[str, Any]:
     """反向核验生成的 board_pins.h：校验守护宏、重复宏名以及每条引脚/网络映射与网表真值的一致性。"""
     errors: list[str] = []
@@ -118,6 +155,10 @@ def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None)
 
     raw_lines = header_text.splitlines()
     code_lines, line_starts_in_block = _strip_c_comments_preserve_lines(header_text)
+    inactive = _inactive_lines(code_lines)
+    for number in inactive:
+        code_lines[number - 1] = ""
+        raw_lines[number - 1] = ""
     cleaned_header = "\n".join(code_lines)
 
     # 1. 头文件守卫检查（基于去注释文本）
@@ -215,6 +256,11 @@ def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None)
                 if num_name in num_macros:
                     values.append((num_name, *num_macros[num_name]))
 
+            if not values:
+                errors.append(
+                    f"UNBOUND_PINBRIDGE_MACRO: 第 {line_no} 行标注必须绑定 *_NUM 或 *_PACKAGE_PIN 物理脚号宏（当前宏 {macro_name}）"
+                )
+                continue
             for name, number, raw in values:
                 literal, value = _normalize_macro_pin_literal(raw, claimed_pin.isdigit())
                 if value != claimed_pin:

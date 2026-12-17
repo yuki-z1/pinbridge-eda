@@ -562,6 +562,35 @@ def run_benchmark_suite(
     traces_dir = out_dir / "traces"
     model_results: list[dict[str, Any]] = []
 
+    prev_models: list[dict[str, Any]] = []
+    project_fingerprint = _compute_project_fingerprint(analysis, target_project, raw_esch_chars)
+    summary_path = out_dir / "benchmark_summary.json"
+    if merge and summary_path.is_file():
+        try:
+            prev_summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"既有 benchmark_summary.json 已损坏，拒绝在 --merge 模式下覆盖原件: {exc.msg}") from exc
+        if not isinstance(prev_summary, dict):
+            raise ValueError("既有 benchmark_summary.json 顶层结构异常，拒绝 --merge 覆盖")
+        prev_fp = str(prev_summary.get("project_fingerprint") or "").strip()
+        if prev_fp:
+            if prev_fp != project_fingerprint:
+                raise ValueError("拒绝合并：既有 benchmark_summary.json 属于不同评测工程，严禁跨工程混并")
+        else:
+            prev_proj = str(prev_summary.get("target_project") or "").strip()
+            prev_chars = prev_summary.get("target_raw_esch_chars")
+            if prev_chars is not None and not str(prev_chars).strip().isdecimal():
+                raise ValueError("既有 benchmark_summary.json 的 target_raw_esch_chars 无效，拒绝合并")
+            if (prev_proj and prev_proj != target_project) or (
+                prev_chars is not None and int(prev_chars) != int(raw_esch_chars)
+            ):
+                raise ValueError("拒绝合并：既有 benchmark_summary.json 与当前评测工程不匹配，严禁跨工程混并")
+        prev_models = prev_summary.get("models", [])
+        if not isinstance(prev_models, list) or any(
+            not isinstance(row, dict) or not row.get("id") for row in prev_models
+        ):
+            raise ValueError("既有 benchmark_summary.json 的 models 结构异常，拒绝合并")
+
     for entry in selected:
         if dry_run:
             env_name = _resolve_entry_env_key(entry, api_key_env_override)
@@ -605,29 +634,8 @@ def run_benchmark_suite(
             )
             model_results.append(res)
 
-    project_fingerprint = _compute_project_fingerprint(analysis, target_project, raw_esch_chars)
-    summary_path = out_dir / "benchmark_summary.json"
-    if merge and summary_path.is_file():
-        try:
-            prev_summary = json.loads(summary_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"既有 benchmark_summary.json 已损坏，拒绝在 --merge 模式下覆盖原件: {exc.msg}") from exc
-        if not isinstance(prev_summary, dict):
-            raise ValueError("既有 benchmark_summary.json 顶层结构异常，拒绝 --merge 覆盖")
-        prev_fp = str(prev_summary.get("project_fingerprint") or "").strip()
-        if prev_fp:
-            if prev_fp != project_fingerprint:
-                raise ValueError("拒绝合并：既有 benchmark_summary.json 属于不同评测工程，严禁跨工程混并")
-        else:
-            prev_proj = str(prev_summary.get("target_project") or "").strip()
-            prev_chars = prev_summary.get("target_raw_esch_chars")
-            if (prev_proj and prev_proj != target_project) or (
-                prev_chars is not None and int(prev_chars) != int(raw_esch_chars)
-            ):
-                raise ValueError("拒绝合并：既有 benchmark_summary.json 与当前评测工程不匹配，严禁跨工程混并")
-        prev_models = prev_summary.get("models") or []
-        if isinstance(prev_models, list):
-            model_results = _merge_model_rows(prev_models, model_results)
+    if prev_models:
+        model_results = _merge_model_rows(prev_models, model_results)
 
     aggregates = _compute_aggregates(model_results)
 

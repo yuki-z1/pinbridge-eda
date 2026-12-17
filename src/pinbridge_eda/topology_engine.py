@@ -2847,6 +2847,7 @@ def _check_pcb_net_consistency(
     mismatches: list[dict[str, Any]] = []
     auto_net_pcb_groups: dict[str, set[str]] = defaultdict(set)
     short_net_pcb_groups: dict[str, set[str]] = defaultdict(set)
+    pcb_net_sch_groups: dict[str, set[str]] = defaultdict(set)
 
     for des in sorted(sch_des & pcb_des_with_pads):
         sp = sch_pins_by_des[des]
@@ -2869,6 +2870,10 @@ def _check_pcb_net_consistency(
 
             checked_pins += 1
             pnets = {n for n in pp[pnum] if n}
+            if snet:
+                identity = f"AUTO:{snet}" if is_auto else f"NAMED:{snet}"
+                for pcb_net in pnets:
+                    pcb_net_sch_groups[pcb_net].add(identity)
             if not snet:
                 if pnets:
                     mismatches.append(
@@ -2935,6 +2940,18 @@ def _check_pcb_net_consistency(
                     "schematic_net": short_net,
                     "pcb_net": ",".join(sorted(pcb_net_set)),
                     "reason": "同一原理图短接等效网络在 PCB 上映射到多个不同网络名",
+                }
+            )
+
+    for pcb_net, identities in sorted(pcb_net_sch_groups.items()):
+        if len(identities) > 1:
+            mismatches.append(
+                {
+                    "designator": "*",
+                    "pin_num": "*",
+                    "schematic_net": ",".join(sorted(identities)),
+                    "pcb_net": pcb_net,
+                    "reason": "同一 PCB 网络在原理图对应多个独立网络（疑似错误合并）",
                 }
             )
 

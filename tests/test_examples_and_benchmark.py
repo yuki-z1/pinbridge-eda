@@ -28,6 +28,37 @@ _ABS_WIN_PATH_RE = re.compile(r"[A-Za-z]:[\\/]")
 
 
 class TestExamplesAndBenchmark(unittest.TestCase):
+    def test_merge_rejects_before_evaluation_and_preserves_trace(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(run_benchmark, "run_offline_examples_baseline", return_value={}),
+            patch.object(run_benchmark, "analyze_project", return_value={"project_name": "new"}),
+            patch.object(run_benchmark, "_measure_raw_esch_chars", return_value=10),
+            patch.object(run_benchmark, "_evaluate_single_model") as evaluate,
+        ):
+            root = Path(tmp)
+            config = root / "config.json"
+            config.write_text('{"models":[{"id":"demo","model":"demo"}]}', encoding="utf-8")
+            trace = root / "traces" / "demo_trace.json"
+            trace.parent.mkdir()
+            original = b'{"old":true}\r\n'
+            trace.write_bytes(original)
+            summary = root / "benchmark_summary.json"
+            for previous in (
+                {"project_fingerprint": "different"},
+                {"target_project": "old", "target_raw_esch_chars": 10},
+                {"target_project": "new", "target_raw_esch_chars": 11},
+                {"target_raw_esch_chars": []},
+                {"models": {}},
+            ):
+                summary.write_text(json.dumps(previous), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    run_benchmark.run_benchmark_suite(
+                        config_path=config, examples_root=root, out_dir=root, merge=True, dry_run=False
+                    )
+                evaluate.assert_not_called()
+                self.assertEqual(trace.read_bytes(), original)
+
     def test_public_examples_normal_faulty_and_revision(self) -> None:
         examples_root = _REPO_ROOT / "examples"
         ex01 = examples_root / "01_normal_stm32_board"

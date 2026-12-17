@@ -95,6 +95,22 @@ def _write_clean_project(root: Path, broken_lines: list[str] | None = None, incl
 
 
 class TestEprj3Parser(unittest.TestCase):
+    def test_epru_truncated_row_reaches_parse_warnings(self):
+        from pinbridge_eda.topology_engine import analyze_project
+
+        page = (
+            '{"type":"DOCHEAD","ticket":1}||{"docType":"SCH_PAGE","uuid":"p"}|\n'
+            '{"type":"META","ticket":2,"id":"META"}||{"title":"P1","schematic":"s"}|\n'
+            '{"type":"COMPONENT","ticket":3,"id":"r"}||{"x":0,"y":0}|\n'
+            '{"type":"ATTR","ticket":4,"id":"a"}||{"parentId":"r","key":"Designator","value":"R1"}|\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "demo.epru"
+            path.write_text(page, encoding="utf-8")
+            self.assertFalse(analyze_project(path)["parse_warnings"])
+            path.write_text(page + '{"type":"WIRE"', encoding="utf-8")
+            self.assertTrue(analyze_project(path)["parse_warnings"])
+
     def test_nc_attribute_false_values(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "page.esch2"

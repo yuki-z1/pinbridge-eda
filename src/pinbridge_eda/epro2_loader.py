@@ -234,9 +234,9 @@ def unpack_epru_text_to_eprj3_dir(
 
     for raw in epru_text.splitlines():
         stripped = raw.strip()
-        if not stripped or "||" not in stripped:
+        if not stripped:
             continue
-        parsed_row = _parse_epru_line(stripped)
+        parsed_row = _parse_epru_line(stripped) if "||" in stripped else None
         if parsed_row is None:
             if cur is not None:
                 cur["lines"].append(stripped)

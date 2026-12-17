@@ -148,6 +148,30 @@ def _build_synthetic_board(root: Path, include_faults: bool = False) -> Path:
 
 
 class TestTopologyEngine(unittest.TestCase):
+    def test_pcb_merge_uses_distinct_schematic_groups(self):
+        from pinbridge_eda.topology_engine import _check_pcb_net_consistency
+
+        pcb = {
+            "components": [{"id": "u", "designator": "U1"}],
+            "records": {
+                p: {"type": "PAD_NET", "id": ["PAD_NET", "u", p], "data": {"padNet": "ONE"}}
+                for p in ("1", "2")
+            },
+        }
+        nets = {"N0": {"auto": True}, "N1": {"auto": True}, "A": {"aliases": ["A", "ONE"]}}
+        for first, second in (("N0", "N1"), ("N0", "A"), ("A", "A")):
+            pins = [{"pin_num": "1", "net": first}, {"pin_num": "2", "net": second}]
+            topology = {"nets": nets, "components": {"u": {"designator": "U1", "pins": pins}}}
+            result = _check_pcb_net_consistency({"pcbs": [pcb]}, topology)
+            if first == second:
+                self.assertTrue(result["ok"], result)
+            else:
+                self.assertFalse(result["ok"])
+                mismatch, = result["mismatches"]
+                self.assertEqual(mismatch["pcb_net"], "ONE")
+                self.assertIn("疑似错误合并", mismatch["reason"])
+                self.assertIn("AUTO:N0", mismatch["schematic_net"])
+
     def test_pin_transform_rotation_and_mirror(self) -> None:
         self.assertEqual(transform_pin_tip(20, 0, 100, 100, 90, False), (100.0, 120.0))
         self.assertEqual(transform_pin_tip(20, 0, 100, 100, 0, True), (80.0, 100.0))

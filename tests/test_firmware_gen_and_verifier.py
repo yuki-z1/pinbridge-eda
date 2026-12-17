@@ -112,6 +112,42 @@ def _make_sample_board(root: Path, with_case_fault: bool = False) -> Path:
 
 
 class TestFirmwareGenAndVerifier(unittest.TestCase):
+    def test_gpio_bit_cannot_anchor_package_pin(self):
+        header = """#ifndef H
+#define H
+#define LED_GPIO_BIT 0 /* @pinbridge pin=10 net=LED */
+#endif"""
+        result = verify_generated_header(header, {"pins": [{"pin_num": "10", "net": "LED"}]})
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["signal_coverage"], 0)
+        self.assertIn("UNBOUND_PINBRIDGE_MACRO", str(result["errors"]))
+
+    def test_only_active_pin_definitions_count(self):
+        pins = {"pins": [{"pin_num": "10", "net": "LED"}]}
+        anchor = "#define LED_NUM 10 /* @pinbridge pin=10 net=LED */"
+        header = f"""#ifndef H
+#define H
+#if 0
+{anchor}
+#ifdef PINBRIDGE_DEBUG
+#else
+#define LED_PACKAGE_PIN 99
+#endif
+#elif (false)
+{anchor}
+#else
+ACTIVE
+#endif
+#endif"""
+        missing = verify_generated_header(header.replace("ACTIVE", ""), pins)
+        self.assertFalse(missing["ok"])
+        self.assertEqual(missing["checked_pins"], 0)
+        self.assertEqual(missing["signal_coverage"], 0)
+        for branch in (anchor, "#if 0\n#elif 1\n" + anchor + "\n#else\n#define LED_NUM 99\n#endif"):
+            result = verify_generated_header(header.replace("ACTIVE", branch), pins)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["checked_pins"], 1)
+
     def test_stage_retries_creation_and_late_source_write(self):
         from contextlib import ExitStack
         from pinbridge_eda import firmware_gen as gen
