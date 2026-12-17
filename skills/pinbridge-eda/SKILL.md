@@ -3,10 +3,14 @@ name: pinbridge-eda
 description: >-
   面向嘉立创EDA专业版（.eprj3 工程目录、网页导出的 .epro2/.epru 压缩包与 lceda-pro CLI）的嵌入式引脚提取、
   板级自检代码生成、硬件改版 Diff 同步与画布实时高亮技能。当用户需要将嘉立创原理图转为嵌入式引脚定义、检查
-  引脚冲突/悬空网络、对比两版工程改版差异或在编辑器中高亮定位器件时启用。
+  引脚冲突/悬空网络、对比两版工程改版差异、检查 PCB 重叠与丝印、渲染整板或局部 SVG，或在编辑器中高亮定位器件时启用。
 ---
 
 # PinBridge-EDA Agent Skill（严厉执行规范）
+
+> **路径 A · 标准按量 API 横向评测** 仅允许使用具备相应授权的按量 API。严禁使用 Token Plan / Coding Plan、个人订阅凭据或订阅专属端点执行 `bench` 或 `run_benchmark.py` 自动化跑分。
+>
+> **路径 B · 编程宿主交互式验证** 在授权宿主内交互完成工程任务，单独记录宿主、样例、校验结果与限制，不并入路径 A 的厂商数、Pass@1、Token 成本或排行榜。
 
 > **Agent 读写范围白名单 / 严禁翻读黑名单（最先看这里）**
 > - **只需看（白名单）**：仓库根目录 `AGENTS.md`（入口速查）与本文件 `skills/pinbridge-eda/SKILL.md`（唯一核心说明书）；只读 CLI 输出结果与用户指定的目标 `.eprj3` 工程目录、`.epro2`/`.epru` 文件（或 `examples/` 下指定样例）。
@@ -23,8 +27,8 @@ description: >-
 >   PYTHONPATH="<pinbridge仓库路径>/src" python3 -m pinbridge_eda analyze "<用户板子路径>" --compact --json
 >   ```
 > - **可恢复退出码提示（勿误判失败）**：
->   - `probe --json` 返回退出码 `1` 但包含 `"offline_ready": true` 时，仅代表本机未装可选的嘉立创桌面客户端，**离线核心链路完全可用，应继续执行离线分析/校验**；
->   - `analyze` 对多工程父目录返回退出码 `2`（`"code": "MULTI_PROJECT_PARENT_DIR"`）属**正常多工程发现分流**，已携带 `discovered_projects` 与 `suggested_diff_pairs`，可直接按规则展开分析或提示选择；
+>   - `probe --json` 退出码 `1` 且 `offline_ready: true` 表示可选客户端缺失或在线探测超时/未通过。结合 `cli_path`、`doctor`、`sch_netlist_api` 判断，离线核心链路仍可用。
+>   - `analyze` 退出码 `2` 仅当 `code == "MULTI_PROJECT_PARENT_DIR"` 时进入多工程发现分流，读取 `discovered_projects` 与可选的 `suggested_diff_pairs`。
 >   - 在 Windows PowerShell 下执行 Python 命令时，若因 stderr 警告导致终端出现 `[exit code: 1]`，请以 stdout 实际输出的 JSON 内容（如 `"ok": true`）或末行 `OK` 为准。
 
 ---
@@ -61,7 +65,7 @@ description: >-
 
 ### 铁律 1 · 严禁拿固定模板偷懒交差 & 隔离 HAL 桩状态
 - **MUST NOT** 只运行不带 `--provider` 的 `pinbridge generate` 后，直接把生成的原始模板 `board_pins.h` / `bringup_test.c` 当成最终成品交付给用户。
-- **MUST** 先执行 `analyze <project_dir> --compact --json`（写代码用，~7 KB）；若需深度审查全板供电轨、稳压器、保险丝、接插件与关键器件，首选 **`analyze <project_dir> --review --json`**（中档供电审查模式 ~10–25 KB，额外保留 `power_summary` 与 `key_components` 而剔除庞大坐标与导线），仅在确需全部图元坐标时才调用不带参数的完整 `analyze <project_dir> --json`，拿全真实硬件真相（引脚物理号、有效电平、外部上下拉、I2C 上拉电源轨电压、外设型号、通信总线及独立 `power_on_review` 通电边界）。
+- **MUST** 先执行 `analyze "<project_dir>" --compact --json`（写代码用，~7 KB）；若需深度审查全板供电轨、稳压器、保险丝、接插件与关键器件，首选 **`analyze "<project_dir>" --review --json`**（中档供电审查模式 ~10–25 KB，额外保留 `power_summary` 与 `key_components` 而剔除庞大坐标与导线），仅在确需全部图元坐标时才调用不带参数的完整 `analyze "<project_dir>" --json`，拿全真实硬件真相（引脚物理号、有效电平、外部上下拉、I2C 上拉电源轨电压、外设型号、通信总线及独立 `power_on_review` 通电边界）。
 - **MUST** 由你（AI 宿主）基于上述真实信息**亲手编写或实质性升级** `board_pins.h` 与 `bringup_test.c`：
   - `board_pins.h`：**严格分离封装物理脚号（`*_NUM` / `*_PACKAGE_PIN`）与 MCU GPIO 端口/位掩码（`*_GPIO_PORT` / `*_GPIO_BIT` / `*_GPIO_MASK`）**，严禁把 LQFP 封装物理脚号直接传给 HAL GPIO 位掩码参数；包含网络名、外设有效电平/上下拉/开漏配置注释，以及具体外设参数/寄存器/I2C 地址等板级常量；
   - `bringup_test.c`：包含分阶段通电自检逻辑（如按键防粘连、安全驱动 LED/点阵、传感器 ID 读取、Flash JEDEC ID 核验等）与可移植 HAL 宏隔离；**对 LED 目视和按键读取等无法闭环自证的阶段使用 `PINBRIDGE_STATUS_MANUAL_CHECK` 语义，严禁伪报自动 `PASS`**；
@@ -73,7 +77,7 @@ description: >-
   ```powershell
   $env:PYTHONPATH = "src"; python -m pinbridge_eda verify "<project_dir>" --header "<out_dir>/board_pins.h" --source "<out_dir>/bringup_test.c" --json
   ```
-- **MUST NOT** 在未运行 `verify` 或 `ok` 不为 `true` 时向用户交付代码；只有看到 `"ok": true`、`"signal_coverage": 1.0` 且 `errors` 为空数组，才允许交付草稿。交付时必须依据 `verification_level`（`"compiled"` | `"static_only"` | `"failed"`）如实告知编译校验级别：`"compiled"` 代表宿主 C 编译器通过（仍需目标 SDK 编译），`"static_only"` 代表仅静态括号/语法通过（未执行 C 编译器）。
+- **MUST** 交付草稿前，`verify --json` 必须同时满足 `ok == true`、`verification.signal_coverage == 1.0`、`verification.errors == []`、`syntax_check.errors == []`，且 `verification_level` 为 `"compiled"` 或 `"static_only"`。如实报告级别，前者表示本机 C 编译器校验通过，后者仅静态检查，不计入真实编译通过统计。`"failed"` 禁止交付。
 - 若 `verify` 报错，**MUST** 依据返回的 `errors` 逐条自行修复并重跑 `verify`（最多自修复 2 轮；2 轮仍失败须如实汇报报错）。
 
 ### 铁律 3 · 严禁擅自发散与翻读黑名单目录
@@ -85,7 +89,7 @@ description: >-
 
 ### 铁律 4 · 缺完整工程主动索要 & 致命错误阻断
 - **完整工程路径要求**：离线解析支持传入完整的 `.eprj3` 工程文件夹（同时包含 `.eprj3` 索引文件以及配套的 `sch/*/*.esch2` 原理图/器件文件），**也支持直接传入嘉立创专业版网页导出的 `.epro2`（含 `.epru`）工程文件**；若仅提供了单个孤立的 `.eprj3` 索引文件，则会明确拦截。
-- **遇到残缺/加密/损坏工程立即停手**：当用户只提供了单个孤立 `.eprj3` 文件，`analyze` 返回 `is_orphan_index=true`、`has_schematics=false`、`status="incomplete"`、`total_components=0`，或遇到密码加密/损坏的 `.epro2`（错误码 `EPRO2_ENCRYPTED` / `EPRO2_CORRUPTED`）时，**MUST NOT** 猜测引脚或强行写代码；**MUST** 停下来用通俗大白话告诉用户缺少配套原理图数据或需导出无密码版本后再继续。
+- **遇到残缺/加密/损坏工程立即停手**：当用户只提供了单个孤立 `.eprj3` 文件，`analyze` 返回 `is_orphan_index=true`、`has_schematics=false`、`status="incomplete"`、`component_count=0`，或遇到密码加密/损坏的 `.epro2`（错误码 `EPRO2_ENCRYPTED` / `EPRO2_CORRUPTED`）时，**MUST NOT** 猜测引脚或强行写代码；**MUST** 停下来用通俗大白话告诉用户缺少配套原理图数据或需导出无密码版本后再继续。
 - **遇到多工程父目录处理规则（统一口径）**：当 `analyze` 返回错误码 `MULTI_PROJECT_PARENT_DIR` 时：
   - 若用户已在提示中**明确要求批量检查/处理全部工程**，则直接按 `discovered_projects` 逐个执行分析（若同时返回 `suggested_diff_pairs` 可顺便或直接调用 `diff` 做改版对比）；
   - 若用户只丢了一个包含多个工程的父目录且**未指明处理范围**，则直接列出 `discovered_projects`（及可选 `suggested_diff_pairs`）请用户选定目标子工程。
@@ -161,22 +165,26 @@ description: >-
 ## 标准 4 步作业闭环
 
 1. **第 1 步 · 按需取数与工程怀疑**：
-   写代码执行 `analyze "<project_dir>" --compact --json`；审查电源与关键器件执行 `analyze "<project_dir>" --review --json`（仅在需要全量坐标图元时跑完整 `analyze "<project_dir>" --json`）。检查 `project_health`、`parse_warnings`、`diagnostics.issues`（含 `PIN_COUNT_MISMATCH`、`PCB_NET_MISMATCH`）及独立 **`power_on_review`**（永远把“草稿可生成”与“硬件可安全通电”严格解耦）；若缺工程文件、遇到多工程父目录（退出码 2 属正常发现分流）或发现 `error` 级故障，按「铁律 4」处理并立即停止写代码。若仅含 `warning` 或 `0 error`，继续交付工程草稿并记录所有隐患。
+   写代码执行 `analyze "<project_dir>" --compact --json`；审查电源与关键器件执行 `analyze "<project_dir>" --review --json`（仅在需要全量坐标图元时跑完整 `analyze "<project_dir>" --json`）。检查 `project_health`、`parse_warnings`、`diagnostics.issues`（含 `PIN_COUNT_MISMATCH`、`PCB_NET_MISMATCH`）及独立 **`power_on_review`**（永远把“草稿可生成”与“硬件可安全通电”严格解耦）；若缺工程文件、遇到多工程父目录（退出码 2 且 `code == "MULTI_PROJECT_PARENT_DIR"`）或发现 `error` 级故障，按「铁律 4」处理并立即停止写代码。若仅含 `warning` 或 `0 error`，继续交付工程草稿并记录所有隐患。
 2. **第 2 步 · 读懂外设极性并核查手册**：
    直接读取输出中的 `mcu.pins[]`：结合 `role`、`peers`、`polarity_summary` 与 `drive_hints`，确定所有 LED 有效电平、按键上下拉需求、I2C 上拉电源轨、USB/SWD/晶振/复位等 `software_gpio: false` 专用脚及器件供电轨；条件允许时联网核查原厂数据手册，离线时显式声明「未联网核验原厂数据手册，待人工确认」。
 3. **第 3 步 · 编写/升级固件草稿**：
    按「铁律 1」与「5 条校验红线」编写或升级 `<out_dir>/board_pins.h` 与 `<out_dir>/bringup_test.c`（HAL 桩默认不伪报通过）。
 4. **第 4 步 · 强制双安检后交付草稿与审查清单**：
-   运行 `verify "<project_dir>" --header "<out_dir>/board_pins.h" --source "<out_dir>/bringup_test.c" --json`，确认 `"ok": true` 后再向用户交付工程草稿、能力边界声明（不构成上电签核）、人工必查清单与数据手册核验状态。
+   运行 `verify "<project_dir>" --header "<out_dir>/board_pins.h" --source "<out_dir>/bringup_test.c" --json`，确认满足铁律 2 全部条件 后再向用户交付工程草稿、能力边界声明（不构成上电签核）、人工必查清单与数据手册核验状态。
 
 ---
 
 ## 统一 CLI 命令速查（`pinbridge` 或 `python -m pinbridge_eda`）
 
+`analyze --compact --json` 按实际字段 `component_count`、`net_count`、`schematic_count`、`pcb_count`、`mcu`、`diagnostics` 与 `power_on_review` 读取。需要排查重叠、丝印压焊盘或查看局部图时使用 `pcb-view`。
+
+离线 CLI 正常生成 `board_pins.h`、`bringup_test.c`、`report.md`。模型增强生成另含实际调用轨迹 `llm_trace.json`。Web 工作台导出按所选功能含 `verify_trace.log`。故障阻断仅出 `report.md`。PCB 图面检查输出整板及按问题裁剪的局部 SVG 与 JSON。Diff 输出 `diff_report.md` 与可选 `board_pins.patch`。
+
 | 场景 | 标准命令 | 说明 |
 | :--- | :--- | :--- |
-| PCB 图面初筛 | `pcb-view "<dir>" --out-dir <dir> --json` | 输出总览与局部 SVG，可用 --board 选板 |
-| 供电与图面审查 | `analyze "<dir>" --review --pcb-view-dir <dir> --json` | 返回 layout_check 坐标告警与视图路径 |
+| PCB 图面初筛 | `pcb-view "<dir>" --out-dir outputs/pcb_demo --json` | 输出总览与局部 SVG，可用 --board 选板 |
+| 供电与图面审查 | `analyze "<dir>" --review --pcb-view-dir outputs/pcb_review --json` | 返回 layout_check 坐标告警与视图路径 |
 | 精简查板（AI 写代码首选） | `analyze "<dir_or_epro2>" --compact --json` | 支持 `.eprj3` 目录与 `.epro2` 文件；~7–12 KB，省略全量清单与 `layout_preview` |
 | 供电审查（中档防爆上下文） | `analyze "<dir>" --review --json` | ~10–25 KB，保留 `--compact` 全部内容及 `power_summary` / `key_components`，剔除 `wires` 与坐标 |
 | 完整查板（全量坐标/图元） | `analyze "<dir>" --json` | 输出全量 `components`、`key_components`、`power_summary`、`wires`、`bounds` |
@@ -211,4 +219,4 @@ description: >-
 ## 「本机缺件先询后装」交互协议
 
 - 探测到本机缺少可选组件（如 C 编译器 `sdcc`/`gcc`/`clang` 或嘉立创客户端 `lceda-pro` CLI）时，**MUST NOT** 擅自下载/安装，也 **MUST NOT** 中断离线核心主流程。
-- **MUST** 先用简洁人话告知用户「缺什么、装了多什么能力、不装也能跑完离线体检与代码生成」（如：缺 C 编译器时仍可跑静态语法核对，Windows 如需真机编译可运行 `setup_tools\一键安装_C编译器_SDCC.bat`），由用户自行决定安装或跳过。
+- **MUST** 先用简洁人话告知用户「缺什么、装了多什么能力、不装也能跑完离线体检与代码生成」（如：缺 C 编译器时仍可跑静态语法核对，Windows 如需本机 C 编译器校验可运行 `setup_tools\一键安装_C编译器_SDCC.bat`），由用户自行决定安装或跳过。

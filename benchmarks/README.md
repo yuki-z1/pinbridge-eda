@@ -1,19 +1,45 @@
 # 多厂商全球大模型分层横向评测指南
 
-`PinBridge-EDA` 评估的核心标准是：**不止依赖最昂贵的顶级模型，而是让高性价比/轻量国产模型在「本地网表拓扑剪枝 + 确定性裁判门禁自修复 + C 编译器核验」闭环下同样稳定产出 100% 准确可用的嵌入式代码。**
+> **路径 A · 标准按量 API 横向评测** 仅允许使用具备相应授权的按量 API。严禁使用 Token Plan / Coding Plan、个人订阅凭据或订阅专属端点执行 `bench` 或 `run_benchmark.py` 自动化跑分。
+>
+> **路径 B · 编程宿主交互式验证** 在授权宿主内交互完成工程任务，单独记录宿主、样例、校验结果与限制，不并入路径 A 的厂商数、Pass@1、Token 成本或排行榜。
+
+在指定测试工程中，已测模型生成的引脚头文件达到 100% 信号脚覆盖，自检代码通过所列宿主 C 编译器检查；仍需目标 SDK 编译、驱动集成及真实硬件验证。
+
+仓库提供 4 套公开样例，其中 01–03 进入 Benchmark 离线基线，04 独立演示 PCB 2D 渲染与排版初筛。样例 01 历史按量评测从原始 `.esch2` 到紧凑模型 Prompt 为 `77,437 → 2,784 chars`，缩减 `96.4%`。CLI `--compact --json` 含元信息，须另按相同单位比较字符数或字节数。
+
+**保护历史存证**　`benchmarks/results/` 是已发布的历史存证目录。请在仓库根目录执行下列命令，每次新实验使用独立输出目录。`--merge` 必须使用相同目标工程、相同独立输出目录，按模型 ID 合并。
+
+## 隐私与模型数据出站
+
+离线确定性解析默认在本地完成，仅读取指定工程，不扫描用户个人工程目录。主动开启模型功能后，任务所需的工程网表摘要、器件名、网络名、代码和诊断信息会发送至所选模型服务商。禁止向未授权模型提交商业或保密工程。导出的轨迹、报告与截图可能含工程设计信息，公开分享前须人工复核。
+
+离线或无法核查原厂 PDF 时继续主流程，报告须显式声明「未联网核验原厂数据手册，待人工确认」。
+
+## 命令速查
+
+12 家厂商、17 个预设条目，部分厂商提供双档对照。`analyze --live` 需显式触发并连接活跃编辑器会话。若需在线检查，先执行该命令，`generate` 无 `--live` 参数。DeepSeek 按量调用前在本地环境设置 `DEEPSEEK_API_KEY`，不要将密钥写入仓库。
+
+```powershell
+$env:PYTHONPATH = "src"
+python -m pinbridge_eda analyze examples/01_normal_stm32_board --review --json
+python -m pinbridge_eda analyze examples/04_pcb_layout_demo --pcb-view-dir outputs/pcb_review --json
+python -m pinbridge_eda pcb-view examples/04_pcb_layout_demo --out-dir outputs/pcb_demo --json
+python -m pinbridge_eda bench --list-providers
+```
 
 ---
 
 ## 1. 离线基线与压缩率检查（无需任何 API Key）
 
 ```powershell
-python benchmarks/run_benchmark.py --dry-run
+python benchmarks/run_benchmark.py --dry-run --out-dir outputs/bench_dry_run
 ```
 
 该命令将自动执行：
-1. 检验 `examples/` 全部 3 套公开样例（正常生成与 `sdcc`/`gcc` 编译、异常阻断、V1→V2 噪音过滤 Diff）；
+1. 检验 `examples/` 01–03 三套公开样例（正常生成与 `sdcc`/`gcc` 编译、异常阻断、V1→V2 噪音过滤 Diff）；
 2. 统计 `.esch2` 原始文本到紧凑拓扑 Prompt 的压缩率；
-3. 检查 [models_matrix.example.json](models_matrix.example.json) 中各环境变量的就绪状态，并生成 `benchmarks/results/benchmark_report.md`。
+3. 检查 [models_matrix.example.json](models_matrix.example.json) 中各环境变量的就绪状态，并生成 `outputs/bench_dry_run/benchmark_report.md`。
 
 ---
 
@@ -25,24 +51,24 @@ python benchmarks/run_benchmark.py --dry-run
 # 示例 1：先直连跑国内按量模型（use_proxy=false 的条目强制直连，不吃代理）
 $env:DASHSCOPE_API_KEY = "<your-key>"
 $env:DEEPSEEK_API_KEY = "<your-key>"
-python benchmarks/run_benchmark.py --providers aliyun_qwen_flagship,aliyun_qwen_economy,deepseek_economy
+python benchmarks/run_benchmark.py --providers aliyun_qwen_flagship,aliyun_qwen_economy,deepseek_economy --out-dir outputs/bench_live
 
-# 示例 2：再用 --merge --proxy 增量合并 Google 官方 Gemini 批（避免覆盖前批成绩）
+# 示例 2 在同一目录合并 Google 批次
 $env:GEMINI_API_KEY = "<your-key>"
-python benchmarks/run_benchmark.py --providers google_gemini_flagship,google_gemini_economy --proxy http://127.0.0.1:7897 --merge
+python benchmarks/run_benchmark.py --providers google_gemini_flagship,google_gemini_economy --merge --out-dir outputs/bench_live
 ```
 
 若要使用独立的聚合配置或指定外部工程目录（如本地四层板），可通过 `--config` 与 `--project` 参数指定：
 
 ```powershell
-python benchmarks/run_benchmark.py --config <your_matrix.json> --project <project_dir> --proxy http://127.0.0.1:7897
+python benchmarks/run_benchmark.py --config benchmarks/models_matrix.example.json --project examples/01_normal_stm32_board --out-dir outputs/bench_custom
 ```
 
 ---
 
 ## 3. 输出与可追溯轨迹
 
-跑分完成后将在 `benchmarks/results/` 下生成（均已做本机盘符/临时目录路径脱敏）：
+在 `--out-dir` 指定的目录检查以下文件。
 - `benchmark_report.md`：包含「研发厂商 / 接入渠道 / 旗舰 vs 平价模型」首轮通过率（Pass@1）、门禁自修复后总通过率、信号覆盖率、C 编译器实测结果、耗时、Token 消耗及按 `vendor` 去重统计的 `passed_vendor_count`；
 - `benchmark_summary.json`：完整结构化汇总数据（含 `target_project`、`passed_vendors`、`passed_vendor_count` 与相对 `trace_file` 路径）；
 - `traces/<id>_trace.json`：脱敏后的全过程决策与自修复审计轨迹（保留紧凑输入、大模型首轮输出、确定性门禁拦截错误原因、重试修复结果与脱敏后编译器校验状态）。
@@ -51,7 +77,9 @@ python benchmarks/run_benchmark.py --config <your_matrix.json> --project <projec
 
 ## 4. 真实四层板 `rev3-4layer` 多模型实测战报（脱敏汇总）
 
-- **测试工程**：嘉立创官方开源四层板 `rev3-4layer`（`prompt-badge-4layer` / `CH32V203C8T6`, LQFP-48，294 器件 / 74 网络 / 20 信号脚，独立本地参照未入仓）
+当前 CLI 默认预设与 `models_matrix.example.json` 已升级为 `deepseek-v4.1-flash-1214`。历史评测表保留当时实际使用的模型 ID（`deepseek-v4-pro`、`deepseek-v4.1-flash`、`deepseek-v4.1-flash-1017`），历史存证不随预设更新。
+
+- **测试工程**：嘉立创公开参考四层板 `rev3-4layer`（`prompt-badge-4layer` / `CH32V203C8T6`, LQFP-48，294 器件 / 74 网络 / 20 信号脚，独立本地参照未入仓）
 - **复核环境**：`python -m pinbridge_eda verify` + 本机 `SDCC 4.5.0`（`verification_level: "compiled"`）
 
 | 模型 ID | 档位 | 引脚覆盖率 (`board_pins.h`) | 自检代码编译 (`bringup_test.c`) | 7 件套产物与 ZIP 体积 | 专用脚保护与 HAL 桩审计 | 关键亮点与客观短板 |
@@ -66,7 +94,7 @@ python benchmarks/run_benchmark.py --config <your_matrix.json> --project <projec
 
 ---
 
-## 5. `examples/01_normal_stm32_board` 路径 A 6 家研发厂商真机跑分存证
+## 5. `examples/01_normal_stm32_board` 路径 A 6 家研发厂商按量跑分存证
 
-- 已完成 6 家研发厂商（阿里云通义千问、月之暗面 Kimi、智谱 AI GLM、MiniMax、DeepSeek、Google Gemini）共 9 个已实测模型（6 旗舰 + 3 平价/轻量）的统一真机跑分，全员首轮 `Pass@1` `100%` 且 `sdcc` 编译 `100%` 通过。
+- 已完成 6 家研发厂商（阿里云通义千问、月之暗面 Kimi、智谱 AI GLM、MiniMax、DeepSeek、Google Gemini）共 9 个已实测模型（6 旗舰 + 3 平价/轻量）的统一按量跑分，全员首轮 `Pass@1` `100%` 且 `sdcc` 编译 `100%` 通过。
 - 完整对比表、结构化汇总与脱敏轨迹见：[results/benchmark_report.md](results/benchmark_report.md)、[results/benchmark_summary.json](results/benchmark_summary.json) 与 `results/traces/*_trace.json`。

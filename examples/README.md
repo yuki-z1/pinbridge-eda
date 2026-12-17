@@ -6,7 +6,11 @@
 
 ## 样例清单与一键复现命令
 
-> 在仓库根目录运行以下命令（安装后可用 `pinbridge` 替代 `python -m pinbridge_eda`）：
+在仓库根目录执行。PowerShell 使用各段首行初始化，Bash 先执行下列命令，再运行各段的 Python 命令（按需将 `python` 换成 `python3`）。
+
+```bash
+export PYTHONPATH="$PWD/src"
+```
 
 ### 1. `01_normal_stm32_board`（正常参考样例：STM32F103 全物理脚号多外设板）
 - **校准边界与工程内容**：按 ST / Sensirion / Winbond 官方数据手册逐脚校准物理脚号，共 21 颗器件 / 18 条网络（全含封装与立创 C 码）：
@@ -22,7 +26,7 @@
   python -m pinbridge_eda verify examples/01_normal_stm32_board --header outputs/ex01_normal/board_pins.h --source outputs/ex01_normal/bringup_test.c
   ```
 - **预期结果**：
-  - `parse_warnings == 0`、`diagnostics.issue_count == 0`（`0 error`、`0 warning`）；
+  - `parse_warnings == []`、`diagnostics.issue_count == 0`（`0 error`、`0 warning`）；
   - 生成 `board_pins.h`（覆盖全部 14 路非电源信号引脚，`100%` 网表一致性校验通过）、ANSI C 自检代码 `bringup_test.c`（可通过本机 `sdcc` / `gcc` 编译）及含 **能力边界声明** 与 **嘉立创 BOM / SMT 贴片友好度摘要** 的 `report.md`。
 
 ### 2. `02_faulty_diagnostics_board`（故障阻断演示样例：假连接、冲突位号与损坏日志行）
@@ -39,10 +43,13 @@
   python -m pinbridge_eda generate examples/02_faulty_diagnostics_board --out outputs/ex02_faulty
   ```
 - **预期结果**：
-  - 解析器不崩溃并精确报告损坏行号；
+  - 5 类植入场景产生 10 条诊断与 1 条解析告警，解析器报告损坏行号。
   - `generate` 触发安全门禁主动阻断（返回退出码 `1`），拒绝生成误导性 `board_pins.h`，仅输出包含中文修复建议的 `report.md`。
 
 ### 3. `03_revision_v1_v2`（改版对比演示样例：噪音过滤与语义 Diff 补丁）
+
+本样例专用于改版 Diff，不作为零告警参考板。
+
 - **校准边界与工程内容**：采用对齐真实物理脚号子集的简化演示符号（`PA0=10`、`PA1=11`、`PB6=42`），专门用于测试改版噪音屏蔽与语义 Diff 精确度：
   - `v1/`：`LED_STATUS` 连接 `U1.10 (PA0)`，`LED1` 封装 `0603`；
   - `v2/`：整体原理图元件与导线坐标平移 `(+240, +240)`、所有记录 `ticket` 整体偏移 `+5000`（纯布局/版本噪音），同时真实将 `LED_STATUS` 改接到 `U1.11 (PA1)`、`LED1` 封装改为 `0805`、并新增上拉电阻 `R_PU` 与 `I2C1_SCL`（`PB6`, Pin 42）。
@@ -59,6 +66,8 @@
 
 ### 4. `04_pcb_layout_demo`（PCB 排版初筛与 SVG 局部放大）
 
+> **仅用于软件演示，禁止据此打样或上电。** U1 使用合成测试映射。按 [ST 数据手册 DS12991 图 3](https://www.st.com/resource/en/datasheet/stm32g030j6.pdf#page=29)，STM32G030J6M6 的 SO8N 封装未引出 PA0、PA1，NRST 位于 4 脚。网表一致仅说明两个演示文件相互匹配。
+
 本样例按 MIT 许可发布。原理图、封装及板图均为手工合成，未引用第三方板图。可先对比网表，再查看板图上的两处预设问题。
 
 ```powershell
@@ -72,12 +81,10 @@ python -m pinbridge_eda pcb-view examples/04_pcb_layout_demo --out-dir outputs/0
 
 也可运行 `python -m pinbridge_eda web` 启动本地工作台，选择 `examples/04_pcb_layout_demo` 工程目录。
 
-> **仅用于软件演示，禁止据此打样或上电。** U1 使用合成测试映射。按 [ST 数据手册 DS12991 图 3](https://www.st.com/resource/en/datasheet/stm32g030j6.pdf#page=29)，STM32G030J6M6 的 SO8N 封装未引出 PA0、PA1，NRST 位于 4 脚。网表一致仅说明两个演示文件相互匹配。
-
 ---
 
-## 大板压测推荐（官方 MIT 开源复杂多页工程）
+## 仓外大板压测
 
-除上述 4 套内置轻量样例外，推荐开发者在本地使用以下官方开源工程进行复杂多页原理图压测：
-- **四层板样例**：`rev3-4layer`（`CH32V203C8T6`，294 器件、74 网络，已在仓库验收中实测 0 告警、0 误报且 `sdcc` 编译通过）。
-- **六层板大工程样例**：立创开源硬件平台 `pix-esp32-p4`（[`li-chuang-kai-fa-ban/project_tboybngb`](https://oshwhub.com/li-chuang-kai-fa-ban/project_tboybngb) & [`BitBrow/pix-esp32-p4`](https://github.com/BitBrow/pix-esp32-p4)，均为 **MIT License**，7 页原理图 / 134 器件 / 80 网络 / 490 焊盘），现已支持在本地直接对网页另存的 `.epro2` 文件（或导出的 `.eprj3` 文件夹）执行 `pinbridge analyze`、`generate` 与 `verify` 实测（0 误差 / 0 误报 / `signal_coverage=100%`）。
+以下工程仅作仓外本地对照，未随仓库分发。详见[第三方声明](../THIRD_PARTY_NOTICES.md)。
+- **四层板样例**：`rev3-4layer`（`CH32V203C8T6`，294 器件、74 网络，已在仓库验收中实测 0 告警、0 误报且 `sdcc` 编译通过）。公开仓库页面未检索到显式 License 文件。
+- **六层板大工程样例**：立创开源硬件平台 `pix-esp32-p4`（[`li-chuang-kai-fa-ban/project_tboybngb`](https://oshwhub.com/li-chuang-kai-fa-ban/project_tboybngb) & [`BitBrow/pix-esp32-p4`](https://github.com/BitBrow/pix-esp32-p4)，硬件授权以原平台页面为准，配套固件仓采用 MIT License，7 页原理图 / 134 器件 / 80 网络 / 490 焊盘），现已支持在本地直接对网页另存的 `.epro2` 文件（或导出的 `.eprj3` 文件夹）执行 `pinbridge analyze`、`generate` 与 `verify` 实测（0 误差 / 0 误报 / `signal_coverage=100%`）。

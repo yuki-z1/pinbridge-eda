@@ -1,14 +1,20 @@
 # PinBridge-EDA · Agent / Harness 极简速查表（AGENTS.md）
 
+> **路径 A · 标准按量 API 横向评测** 仅允许使用具备相应授权的按量 API。严禁使用 Token Plan / Coding Plan、个人订阅凭据或订阅专属端点执行 `bench` 或 `run_benchmark.py` 自动化跑分。
+>
+> **路径 B · 编程宿主交互式验证** 在授权宿主内交互完成工程任务，单独记录宿主、样例、校验结果与限制，不并入路径 A 的厂商数、Pass@1、Token 成本或排行榜。
+
 > 兼容 Skill / CLI 的本地 Agent（`dsh`、WorkBuddy、Antigravity、Codex、Claude Code 等）请**先只读本文件与 [SKILL.md](skills/pinbridge-eda/SKILL.md)**，严格通过黑盒 CLI 工作，**禁止先读或递归扫描无关源码**。
 
 ## 1. 零依赖部署 & 跨目录黑盒调用
-- **免 `pip install`（支持 ZIP 解压兜底）**：若本机未克隆，执行 `git clone --depth 1 https://github.com/yuki-z1/pinbridge-eda.git`；网络受限时也允许通过仓库 ZIP 解压后直接以 `PYTHONPATH=<解压目录>/src` 加载运行（全程零第三方依赖，严禁 `pip install`）。
+- **环境要求** Python 3.10+。
+- **免 `pip install`（支持 ZIP 解压兜底）**：若本机未克隆，执行 `git clone --depth 1 https://github.com/yuki-z1/pinbridge-eda.git`；网络受限时也允许通过仓库 ZIP 解压后直接以 `PYTHONPATH="<解压目录>/src"` 加载运行（全程零第三方依赖，严禁 `pip install`）。
 - **只看白名单**：`AGENTS.md`、`skills/pinbridge-eda/SKILL.md`、CLI 输出与用户指定 `.eprj3` 目录或 `.epro2`/`.epru` 文件。
 - **严禁打开阅读/搜索/修改（黑名单）**：`src/`、`tests/`、`benchmarks/`、`docs/`、`setup_tools/`（黑名单仅限制人工/Agent 翻读、搜索或修改内部源码正文，不影响通过 `PYTHONPATH` 正常调用 CLI）；严禁写入用户原始工程目录（产物统一写至用户指定输出目录或 `outputs/`）。
-- **Windows PowerShell**：`$env:PYTHONPATH = "<仓库路径>\src"; python -m pinbridge_eda <子命令> ...`
-- **Linux / macOS**：`PYTHONPATH="<仓库路径>/src" python3 -m pinbridge_eda <子命令> ...`
-- **可恢复退出码提示**：`probe` 退出码 `1`（缺可选客户端但 `offline_ready: true`，可离线继续）与父目录 `analyze` 退出码 `2`（`MULTI_PROJECT_PARENT_DIR`，已返回 `discovered_projects` 与 `suggested_diff_pairs`）均为可恢复分支，严禁误判为致命失败；PowerShell 下若因 stderr 警告出现 `[exit code: 1]`，以 stdout 实际 JSON 或末行 `OK` 为准。
+- **Windows PowerShell**：`$env:PYTHONPATH = "<仓库路径>\src"; python -m pinbridge_eda "<子命令>" ...`
+- **Linux / macOS**：`PYTHONPATH="<仓库路径>/src" python3 -m pinbridge_eda "<子命令>" ...`
+- `probe --json` 退出码 `1` 且 `offline_ready: true` 表示可选客户端缺失或在线探测超时/未通过。结合 `cli_path`、`doctor`、`sch_netlist_api` 判断，离线核心链路仍可用。
+- `analyze` 退出码 `2` 仅当 `code == "MULTI_PROJECT_PARENT_DIR"` 时进入多工程发现分流，读取 `discovered_projects` 与可选的 `suggested_diff_pairs`。
 
 ## 2. 永久工程铁律（严谨、怀疑、精确）
 1. **严禁用软件 Mock 思维糊弄硬件**：涉及真实芯片型号、封装脚号、电气电平或最小系统时，必须核对真实数据手册，严禁编造简化假脚号；报告中的器件数量、引脚号与结论必须与工具实测严格一致。
@@ -17,21 +23,26 @@
 4. **严禁伪造成功状态**：编译通过 ≠ 硬件实测通过；未对接真实外设驱动的 HAL 桩函数必须返回明确未实现码（`PINBRIDGE_ERR_NOT_IMPLEMENTED`），严禁默认返回“通过”或伪造有效回包。
 
 ## 3. 一次探测与多工程父目录规则
-- **起步探测**：运行 `probe --json` 一次获取 `offline_ready`、客户端 `lceda-pro` 与本机 `c_compiler` 状态；若仅因缺可选 `lceda-pro` 返回退出码 `1` 且 `offline_ready: true`，属可恢复分支，直接继续离线主流程。
+- 起步只运行一次 `probe --json`，按第 1 节判断在线状态，同时检查 `c_compiler`。
 - **缺件先询后装**：缺少 `sdcc`/`gcc`/`clang` 或 `lceda-pro` 时**严禁擅自安装或中断离线主流程**；先跑完离线体检/静态校验，再用简洁人话告知缺件与可选安装方式（如 `setup_tools\一键安装_C编译器_SDCC.bat`）。
-- **`MULTI_PROJECT_PARENT_DIR` 统一规则**：传入父目录返回退出码 `2` 属正常多工程发现分流——若用户已明确要求批量检查全部工程，直接按 `discovered_projects` 逐个分析；若未指明范围，则列出 `discovered_projects` 请用户选定。若返回 `suggested_diff_pairs`，可直接提示或调用 `diff`（纯看差异可用 `--report-only`）。
+- **`MULTI_PROJECT_PARENT_DIR` 统一规则**：仅按第 1 节的退出码与错误码组合分流——若用户已明确要求批量检查全部工程，直接按 `discovered_projects` 逐个分析；若未指明范围，则列出 `discovered_projects` 请用户选定。若返回 `suggested_diff_pairs`，可直接提示或调用 `diff`（纯看差异可用 `--report-only`）。
 
 ## 4. 四步闭环与「草稿交付 vs 上电放行」边界
+
+按需检查 PCB 重叠、丝印或局部图时运行 `python -m pinbridge_eda pcb-view "<工程路径>" --out-dir outputs/pcb_demo --json`。`pcb-view` 离线渲染 PCB 2D SVG 实图，按坐标初筛同面重叠与丝印压焊盘。Web 工作台可查看整板与局部异常裁剪图。模型支持看图但本轮未执行 AI 实图复核时显示 `info` 横幅，不支持或能力未知时显示 `warn`。生成 SVG 不代表 AI 已视觉复核，几何初筛后仍需原生 DRC 与人工图面复核。
+
+离线 CLI 正常生成 `board_pins.h`、`bringup_test.c`、`report.md`。模型增强生成另含实际调用轨迹 `llm_trace.json`。Web 工作台导出按所选功能含 `verify_trace.log`。故障阻断仅出 `report.md`。PCB 图面检查输出整板及按问题裁剪的局部 SVG 与 JSON。Diff 输出 `diff_report.md` 与可选 `board_pins.patch`。
+
 1. **三档按需取数**：写代码用 `analyze "<工程路径>" --compact --json`（~7 KB）；查电源链/稳压器/保险丝/关键器件首选 `analyze "<工程路径>" --review --json`（~10–25 KB，含 `power_summary`、`key_components`、`power_on_review`，剔除庞大坐标与导线）；仅需全量图元坐标时用完整 `analyze "<工程路径>" --json`。
 2. **异常分级处置与草稿/通电解耦边界**：
    - `is_orphan_index=true` / `status="incomplete"`（或加密/损坏 `.epro2` 返回 `EPRO2_ENCRYPTED` / `EPRO2_CORRUPTED`）：停手并请用户补全含 `sch/` 的完整工程文件夹或导出无密码 `.epro2`。
    - 存在 `parse_warnings` 或 `severity=="error"`（如 `NET_CASE_MISMATCH`、`DUPLICATE_DESIGNATOR`）：禁止写代码，只输出人话定位与修复建议。
    - 工具返回 **`0 error`**（即使含 `I2C_MISSING_PULLUP`/`PIN_COUNT_MISMATCH`/`PCB_NET_MISMATCH` 等 `warning` 或无原生 DRC）：**仍默认交付 `board_pins.h` 与 `bringup_test.c` 草稿并跑 `verify`**；同时必须读取 `power_on_review`（`status="manual_review_required"`），醒目标明“草稿可生成 ≠ 硬件可安全通电”，严禁将工具 0 报错或 `verify ok: true` 误判为打样/通电放行。含 `.epcb2` 时关注 `pcb_consistency`；`diff` 关注 `FOOTPRINT_LCSC_MISMATCH`。
-   - `mcu=null`（纯无源/电源板）：保留网表与 BOM 体检并跳过固件生成，提示冷门主控可用 `--mcu <位号>`。
+   - `mcu=null`（纯无源/电源板）：保留网表与 BOM 体检并跳过固件生成，提示冷门主控可用 `--mcu "<位号>"`。
 3. **编写固件（禁偷懒与禁伪报通过）**：依据真实极性与总线写入 `board_pins.h`（带 `/* @pinbridge pin=<num> net=<net> */`，100% 覆盖非 `POWER` 信号脚，不给 `POWER` 脚写 `@pinbridge`；**严格分离封装物理脚号 `*_NUM` / `*_PACKAGE_PIN` 与 MCU GPIO 位掩码 `*_GPIO_PORT` / `*_GPIO_BIT` / `*_GPIO_MASK`**）与严格 ANSI C / `sdcc` 兼容的 `bringup_test.c`：
    - **`software_gpio: false` 专用硬件脚**（`NRST`/`RESET`、`BOOT0`、电源/地、晶振、SWD 调试口及 **USB 差分脚 `USB_DM`/`USB_DP`/`PA11`/`PA12`**，以 `analyze` 返回的 `software_gpio` 为准）**仅在 `board_pins.h` 声明锚点，严禁在 `bringup_test.c` 生成 GPIO 掩码宏或调用任何 GPIO 操作**。
    - LED/按键自检采用 `MANUAL_CHECK` 语义（绝不伪报自动 `PASS`）；默认未对接驱动的 HAL 桩必须返回 `PINBRIDGE_ERR_NOT_IMPLEMENTED`（仅显式开启 `PINBRIDGE_SIMULATION_ONLY` 才可模拟并标注 `SIMULATION`）。
-4. **强制双安检**：运行 `verify "<工程路径>" --header ... --source ... --json`（同时核对 `*_NUM` / `*_PACKAGE_PIN` 及 `10u` 无符号后缀），必须 `"ok": true` 且 `"signal_coverage": 1.0` 才可交付草稿，并在汇报中如实说明 `verification_level`（`"compiled"` 宿主 C 编译器通过仍需目标 SDK 编译 | `"static_only"` 仅静态语法通过 | `"failed"`）。
+4. **强制双安检**：运行 `verify "<工程路径>" --header ... --source ... --json`（同时核对 `*_NUM` / `*_PACKAGE_PIN` 及 `10u` 无符号后缀）。交付草稿前，`verify --json` 必须同时满足 `ok == true`、`verification.signal_coverage == 1.0`、`verification.errors == []`、`syntax_check.errors == []`，且 `verification_level` 为 `"compiled"` 或 `"static_only"`。如实报告级别，前者表示本机 C 编译器校验通过，后者仅静态检查，不计入真实编译通过统计。`"failed"` 禁止交付。
 
 ## 5. 按需高级功能（非默认）
 - 常规任务**严禁主动调用** `generate --provider` 或生成「上电前安全核查 / 外设驱动模板 / BOM 优化与替代建议」；仅用户点名需要时按需生成，且开头固定附注：`> 结果仅供参考，通电与打样前请人工复核。`
@@ -81,6 +92,6 @@
 
 ### 6.3 不可随意破坏的契约与校验红线
 - 严禁未经契约同步擅自重命名或删除以下接口：
-  - `cli.py` 已注册子命令、位置/可选参数及可恢复退出码语义（`probe` 缺失可选客户端但 `offline_ready: true` 时返回 `1`；父目录触发 `MULTI_PROJECT_PARENT_DIR` 返回 `2`）；
+  - `cli.py` 已注册子命令、位置/可选参数及可恢复退出码语义（遵循第 1 节判断条件）；
   - `analyze --compact` / `--review` / `--json`、`pcb-view --json`、`verify --json`、`generate --json`、`diff --json` 的顶层输出键与 `UI_CONTRACT.md` 锁定的 `/api/*` 字段及前端 `id` / `data-role`。
 - 任何涉及 CLI、报告字段或网页接口的改动，合并前必须跑通 `test_cli.py`、`test_pcb_layout.py`、`test_web_server.py` 及全量 `unittest` 回归。
