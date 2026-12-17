@@ -133,7 +133,7 @@ class TestFirmwareGenAndVerifier(unittest.TestCase):
 #else
 #define LED_PACKAGE_PIN 99
 #endif
-#elif (false)
+#elif (0)
 {anchor}
 #else
 ACTIVE
@@ -147,6 +147,17 @@ ACTIVE
             result = verify_generated_header(header.replace("ACTIVE", branch), pins)
             self.assertTrue(result["ok"], result)
             self.assertEqual(result["checked_pins"], 1)
+
+    def test_boolean_identifiers_keep_both_pin_branches(self):
+        pins = {"pins": [{"pin_num": "10", "net": "LED"}]}
+        anchor = "#define LED_NUM 10 /* @pinbridge pin=10 net=LED */"
+        wrong = "#define LED_NUM 11"
+        for condition, first, second in (("true", anchor, wrong), ("false", wrong, anchor)):
+            with self.subTest(condition=condition):
+                header = f"#ifndef H\n#define H\n#if {condition}\n{first}\n#else\n{second}\n#endif\n#endif"
+                result = verify_generated_header(header, pins)
+                self.assertFalse(result["ok"], result)
+                self.assertTrue(any("LED_NUM" in error for error in result["errors"]), result)
 
     def test_stage_retries_creation_and_late_source_write(self):
         from contextlib import ExitStack

@@ -107,8 +107,6 @@ def _static_condition(expr: str) -> bool | None:
     expr = expr.strip()
     while expr.startswith("(") and expr.endswith(")"):
         expr = expr[1:-1].strip()
-    if expr in ("false", "true"):
-        return expr == "true"
     if re.fullmatch(r"(?:0[xX][\da-fA-F]+|\d+)[uUlL]*", expr):
         return bool(re.search(r"[1-9a-fA-F]", expr))
     return None
