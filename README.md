@@ -11,9 +11,27 @@
 >
 > **路径 B · 编程宿主交互式验证** 在授权宿主内交互完成工程任务，单独记录宿主、样例、校验结果与限制，不并入路径 A 的厂商数、Pass@1、Token 成本或排行榜。
 
-## 免 Key / 免硬件 3 分钟体验路径
+## 3 分钟体验 · 3 种打开方式
 
-在仓库根目录运行。只需 Python 3.10+，核心运行时零第三方依赖，无需 `pip install`、API Key、嘉立创客户端或实物开发板。
+离线体验只需 Python 3.10+，免 Key、免硬件，无需安装第三方依赖或嘉立创客户端。
+
+### 方式一 · 直接和 AI 对话用（主力推荐）
+
+让能在本机执行命令的 AI 助手打开仓库，挂上 [AGENTS.md](AGENTS.md) 和 [SKILL.md](skills/pinbridge-eda/SKILL.md)。你说“查这块板子”或“出引脚代码”，助手在后台代跑命令。复制下面这句就能试，也可选用[更多口令](#直接这样告诉你的-ai-助手)。
+
+```text
+先只读 AGENTS.md 和 skills/pinbridge-eda/SKILL.md。帮我查 examples/01_normal_stm32_board，门禁通过后出引脚代码草稿并校验。结果放在 outputs/ai_demo，用大白话说明还有哪些风险。
+```
+
+### 方式二 · 网页工作台点鼠标用（零代码新手）
+
+[下载 ZIP](https://github.com/yuki-z1/pinbridge-eda/archive/refs/heads/main.zip) 并解压。Windows 双击 `start_workbench.bat`，macOS / Linux 在解压目录运行 `PYTHONPATH=src python3 -m pinbridge_eda web`。
+
+打开工作台后直接点选内置样例。先选 **01** 体验电路体检与固件生成，再选 **04** 查看 2D PCB 实图并点红橙框定位重叠与丝印压盘。**02** 演示故障阻断，**03** 在改版对比中查看 V1 与 V2 的差异。
+
+### 方式三 · 命令行极速验货（给评委与开发者）
+
+在仓库根目录任选一组命令。01 生成并校验固件草稿，04 输出带异常标记的板图。
 
 **PowerShell**
 
@@ -35,16 +53,9 @@ python3 -m pinbridge_eda verify examples/01_normal_stm32_board --header outputs/
 python3 -m pinbridge_eda pcb-view examples/04_pcb_layout_demo --out-dir outputs/pcb_demo --json
 ```
 
-样例 01 预期覆盖 14/14 个信号脚。无 C 编译器时降级为 `static_only`。打开 `outputs/pcb_demo/pcb_overview.svg` 查看两个标记及对应的局部图。**`04_pcb_layout_demo` 是纯手写合成 MIT 演示板，禁止据此打样或上电。**
+样例 01 预期覆盖 14/14 个信号脚。无 C 编译器时降级为 `static_only`。打开 `outputs/pcb_demo/pcb_overview.svg` 查看两个标记及对应的局部图。
 
-仓库提供 4 套公开样例，其中 01–03 进入 Benchmark 离线基线，04 独立演示 PCB 2D 渲染与排版初筛。
-
-## 快速选择使用方式
-
-| 使用方式 | 适合谁 | 从哪里开始 |
-| :--- | :--- | :--- |
-| **本地网页工作台（双击 `start_workbench.bat`）** | 偏好图形界面、通过厂商明确授权的端点直连大模型的开发者 | 参考下方「方式一」下载解压并双击启动，在「模型设置」配好模型即用 |
-| **Agent Skill（`SKILL.md` 接入现有 AI 客户端）** | 已在使用 `dsh` / WorkBuddy / Antigravity / OpenAI Codex / Claude Code 的用户 | 见下方口令与「方式二」，让 AI 先只读 `AGENTS.md` 与 `skills/pinbridge-eda/SKILL.md` |
+仓库提供 4 套公开样例：01–03 为原理图与 Benchmark 离线基线（不含 `.epcb2`）；`04_pcb_layout_demo` 为纯手写 MIT 轻量合成样本，专用于验证 PinBridge 离线 2D SVG 渲染与排版体检规则（不可直接打样或上电，非嘉立创客户端原生导出；真实客户端打开与复杂多层板验证请见下文 `rev3-4layer` / `pix-esp32-p4`）。
 
 ---
 
@@ -91,15 +102,7 @@ PinBridge-EDA 为大模型配备了一组**专供 AI 调用的确定性小工具
 
 ---
 
-## 方式一：本地网页工作台使用（零命令行、直连模型 API）
-
-1. **第 1 步（下载）**：[点击直接下载 PinBridge-EDA 压缩包](https://github.com/yuki-z1/pinbridge-eda/archive/refs/heads/main.zip)，也可以点击本页右上角绿色 **`<> Code`** 按钮 → **`Download ZIP`** 下载。
-2. **第 2 步（解压）** 解压到可写的项目目录，确认本机已安装 Python 3.10+。
-3. **第 3 步（双击启动与配置模型）**：双击 **`start_workbench.bat`** 自动打开本地网页工作台（macOS / Linux 运行 `PYTHONPATH=src python3 -m pinbridge_eda web`），在「模型设置」填写或选择你的模型（限厂商明确授权的方式）即可开展 AI 体检、全套代码与报告生成及 3 项高级并发审查；如需解锁本机 C 编译器校验，可按页面提示双击 `setup_tools\一键安装_C编译器_SDCC.bat`。
-
----
-
-## 方式二：我有本地 AI 助理（Agent Skill 一句话调用）
+## AI 助手接入规则与进阶用法
 
 > **AI Agent / Harness 核心 4 条硬规则（必看，不折叠）**：
 > 1. **免 `pip install` 零依赖部署**：未克隆先 `git clone --depth 1 https://github.com/yuki-z1/pinbridge-eda.git`（仅需 Python 3.10+ 标准库，**严禁 `pip install`**）。
@@ -143,6 +146,10 @@ PinBridge-EDA 为大模型配备了一组**专供 AI 调用的确定性小工具
 </details>
 
 ---
+
+## 网页工作台的可选配置
+
+如需模型增强，在「模型设置」选择厂商明确授权的模型与端点。需要本机 C 编译校验时，Windows 可按页面提示双击 `setup_tools\一键安装_C编译器_SDCC.bat`。
 
 ## 适用范围与能力边界
 
@@ -254,8 +261,9 @@ PinBridge-EDA 在 **AI Agent 赛道**采用「**确定性引擎作底座与裁�
 | 工程 / 板卡名称 | 芯片架构与主控 | 板卡来源与协议 | 规模与实测指标 | 复现命令 / 存证 |
 | :--- | :--- | :--- | :--- | :--- |
 | **`01_normal_stm32_board`** | ARM Cortex-M3 (`STM32F103C8T6`) | 本仓库内置公开样例 (`MIT`) | 21 器件 / 18 网络（按 ST/Sensirion/Winbond 手册逐脚校准 48/8/8 脚）；`14/14` 信号脚 `100%` 覆盖；`0 error / 0 warning`、`sdcc` 编译 `PASS` | `python -m pinbridge_eda generate examples/01_normal_stm32_board --out outputs/ex01` |
-| **`02_faulty_diagnostics_board`** | ARM Cortex-M3 (`STM32F103C8T6`) | 本仓库内置公开样例 (`MIT`) | 5 器件 / 7 网络；植入 5 类假连接/重名/损坏行缺陷 + 简化符号触发 `PIN_COUNT_MISMATCH`；安全门禁精准阻断（exit 1）并输出人话 `report.md` | `python -m pinbridge_eda generate examples/02_faulty_diagnostics_board --out outputs/ex02` |
+| **`02_faulty_diagnostics_board`** | ARM Cortex-M3 (`STM32F103C8T6`) | 本仓库内置公开样例 (`MIT`) | 5 器件（R1 重号） / 7 网络；植入 5 类假连接/重名/损坏行缺陷 + 简化符号触发 `PIN_COUNT_MISMATCH`；安全门禁精准阻断（exit 1）并输出人话 `report.md` | `python -m pinbridge_eda generate examples/02_faulty_diagnostics_board --out outputs/ex02` |
 | **`03_revision_v1_v2`** | ARM Cortex-M3 (`STM32F103C8T6`) | 本仓库内置公开样例 (`MIT`) | V1: 3 器件 / 5 网络 → V2: 4 器件 / 6 网络；过滤 `(+240,+240)` 平移与 `+5000` ticket 噪音；精准检出 `PA0(Pin 10)→PA1(Pin 11)` 换脚与 2 处 BOM 变更 | `python -m pinbridge_eda diff examples/03_revision_v1_v2/v1 examples/03_revision_v1_v2/v2 --out outputs/ex03` |
+| **`04_pcb_layout_demo`** | STM32G030J6M6 | 纯手写 MIT 轻量合成样本（非客户端原生导出） | 10 器件 / 9 网络；离线 2D SVG 渲染与排版体检演示（疑似重叠与丝印压盘各 1 处，禁止打样或上电） | `python -m pinbridge_eda pcb-view examples/04_pcb_layout_demo --out-dir outputs/pcb_demo --json` |
 | **`rev3-4layer`**（四层参考板） | **RISC-V** (`CH32V203C8T6`, LQFP-48) | 嘉立创官方参考仓库 [`using-easyeda-cli-to-design-pcb-with-ai`](https://github.com/easyeda/using-easyeda-cli-to-design-pcb-with-ai)（公开页面未检索到显式 License，未拷入主仓） | **294 器件**（基础库 30 / 扩展库 264）/ **74 网络** / `57` 内嵌库零告警；**20/20** 引脚 `100%` 覆盖、`sdcc` 0 报错；`JLCEDA Pro 4.1.123` 在联网表 `407,558` chars、`336` 在线图元与 `doCrossProbeSelect` 高亮全通 | 脱敏实测存证见 [cli_verification.json](docs/cli_verification.json) |
 | **`pix-esp32-p4`**（6 层开源板 · 原包 `.epro2` 直读实测） | **RISC-V** (`ESP32-P4NRW32X`, 7 页原理图 / QFN-104) | 立创开源硬件平台 [`li-chuang-kai-fa-ban/project_tboybngb`](https://oshwhub.com/li-chuang-kai-fa-ban/project_tboybngb) & 配套固件仓 [`BitBrow/pix-esp32-p4`](https://github.com/BitBrow/pix-esp32-p4)（硬件授权以原平台为准，配套固件仓 MIT，独立本地参照，未拷入主仓） | **7 页原理图 / 134 器件 / 80 网络 / 490 焊盘 0 误差 / 0 误报**；`.esch2` `3,874,785` → `--compact` `11,925` chars（**压缩率 99.69%**）；直读 `.epro2` 与展开 `.eprj3` 指标 100% 一致；`generate` & `verify` 均退出码 0（`signal_coverage=100%` + `SDCC` 0 报错） | `python -m pinbridge_eda analyze ProPrj_pix-esp32-p4.epro2 --compact --json` & `generate ... --out outputs/p4` |
 
@@ -345,7 +353,7 @@ SYNTAX_FALLBACK: {"ok": true, "compiler": null, "compiler_checked": false, "comp
 
 ## 目录结构
 
-截至 `443327e`，9 个测试模块共 `174/174` 项自动化单元测试通过（其中 PCB 布局 18 项、拓扑引擎 36 项，第 4 批新增 6 项回归）。
+截至当前 `HEAD`，9 个测试模块共 `186/186` 项自动化单元测试通过（其中 PCB 布局 18 项、拓扑引擎 37 项）。
 
 ```text
 pinbridge-eda/
@@ -365,7 +373,7 @@ pinbridge-eda/
 │   ├── acceptance_matrix.md       # 目标验收表（G1-G5）
 │   ├── architecture.md            # 系统分层架构说明
 │   └── video_plan.md              # 演示视频分镜与实拍脚本
-├── examples/
+├── examples/                    # 01–03 原理图与对比基准；04 合成 2D PCB 演示
 │   ├── README.md                  # 4 套公开测试样例一键复现指南
 │   ├── 01_normal_stm32_board/     # 样例一：正常 STM32F103 多外设板
 │   ├── 02_faulty_diagnostics_board/ # 样例二：含假连接/冲突/损坏行的故障板
@@ -399,7 +407,7 @@ pinbridge-eda/
 
 ---
 
-## 常用命令行速查（免 `pip install` 写法）
+## 方式三 · 命令行速查（免 `pip install`）
 
 `probe --json` 退出码 `1` 且 `offline_ready: true` 表示可选客户端缺失或在线探测超时/未通过。结合 `cli_path`、`doctor`、`sch_netlist_api` 判断，离线核心链路仍可用。`analyze` 退出码 `2` 仅当 `code == "MULTI_PROJECT_PARENT_DIR"` 时进入多工程发现分流，读取 `discovered_projects` 与可选的 `suggested_diff_pairs`。
 
@@ -407,7 +415,7 @@ pinbridge-eda/
 
 `analyze --live` 需显式触发并连接活跃编辑器会话。若需在线检查，先执行该命令，`generate` 无 `--live` 参数。DeepSeek 按量调用前在本地环境设置 `DEEPSEEK_API_KEY`，不要将密钥写入仓库。
 
-> 前置条件：Python >= 3.10（零第三方依赖）。如安装了开发模式 `pip install -e .`，可用 `pinbridge` 替代 `python -m pinbridge_eda`。
+> 前置条件：Python >= 3.10（零第三方依赖）。开箱运行公开样例请在克隆后的仓库根目录配合 `PYTHONPATH=src` 直跑，或执行 `pip install -e .`（标准 wheel 仅含运行包体、不含仓库根 `examples/`）；完成 `pip install -e .` 后可用 `pinbridge` 替代 `python -m pinbridge_eda`。
 
 ```powershell
 $env:PYTHONPATH = "src"

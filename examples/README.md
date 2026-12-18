@@ -66,7 +66,7 @@ export PYTHONPATH="$PWD/src"
 
 ### 4. `04_pcb_layout_demo`（PCB 排版初筛与 SVG 局部放大）
 
-> **仅用于软件演示，禁止据此打样或上电。** U1 使用合成测试映射。按 [ST 数据手册 DS12991 图 3](https://www.st.com/resource/en/datasheet/stm32g030j6.pdf#page=29)，STM32G030J6M6 的 SO8N 封装未引出 PA0、PA1，NRST 位于 4 脚。网表一致仅说明两个演示文件相互匹配。
+> **边界声明（仅用于软件演示，禁止据此打样或上电）**：该样例为纯手写 MIT 轻量合成样本，专用于验证 PinBridge 离线 2D SVG 渲染与排版体检规则（**非嘉立创客户端原生导出**，不可直接投产或实板验证；真实客户端打开与复杂多层板验证请见下方仓外 `rev3-4layer` / `pix-esp32-p4`）。U1 使用合成测试映射；按 [ST 数据手册 DS12991 图 3](https://www.st.com/resource/en/datasheet/stm32g030j6.pdf#page=29)，STM32G030J6M6 的 SO8N 封装未引出 PA0、PA1，NRST 位于 4 脚，网表一致仅说明两个演示文件相互匹配。
 
 本样例按 MIT 许可发布。原理图、封装及板图均为手工合成，未引用第三方板图。可先对比网表，再查看板图上的两处预设问题。
 

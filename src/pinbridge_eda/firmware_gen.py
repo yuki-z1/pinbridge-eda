@@ -787,13 +787,14 @@ def _format_part_class_summary_zh(part_summary: dict[str, Any]) -> str:
     return "、".join(parts) if parts else "暂无统计"
 
 
-def _layout_report(analysis, layout_check=None, vision_info=None):
+def _layout_report(analysis, layout_check=None, vision_info=None, section_no=None):
     check = layout_check if layout_check is not None else analysis.get("layout_check")
     if check is None and (not analysis.get("has_pcb") or analysis.get("pcb_skipped")):
         return ""
     from .llm_client import MULTIMODAL_NOT_EXECUTED_NOTICE_ZH, NON_MULTIMODAL_NOTICE_ZH
 
-    lines = ["", "## PCB 图面排版体检与视觉复核状态", ""]
+    heading = f"## {section_no}. PCB 图面排版体检与视觉复核状态" if section_no is not None else "## PCB 图面排版体检与视觉复核状态"
+    lines = ["", heading, ""]
     if check and check.get("pcb_skipped"):
         return "\n".join(lines + ["无有效板图，已跳过坐标初筛与视觉复核。", ""])
     if check:
@@ -980,7 +981,7 @@ def render_markdown_report(
         lines.append("- ✅ 所有器件均已绑定 PCB 封装与立创 C 码，可直接进入打样/SMT 核价。")
     lines.append("")
 
-    return "\n".join(lines) + _layout_report(analysis, layout_check, vision_info)
+    return "\n".join(lines) + _layout_report(analysis, layout_check, vision_info, section_no=section_no + 1)
 
 
 def _generate_bringup_with_llm(
