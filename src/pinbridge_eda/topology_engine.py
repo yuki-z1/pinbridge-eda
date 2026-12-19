@@ -1037,7 +1037,8 @@ _CLOCK_HW_TOKENS = (
     "LSE_IN",
     "LSE_OUT",
 )
-_RESET_BOOT0_TOKENS = ("NRST", "RESET", "NRESET", "RST", "MCLR", "BOOT0")
+_CHIP_RESET_TOKENS = ("NRST", "XRSN", "CHIP_PU")
+_RESET_BOOT0_TOKENS = _CHIP_RESET_TOKENS + ("RESET", "NRESET", "RST", "MCLR", "BOOT0")
 _USB_HW_TOKENS = (
     "USB_DM",
     "USB_DP",
@@ -1143,7 +1144,7 @@ def _is_software_gpio(
     peers: list[dict[str, Any]] | None = None,
 ) -> bool:
     """结合复用能力与实际连接外设/网络判断引脚是否允许软件 GPIO 操作。"""
-    if role == "POWER":
+    if role in {"POWER", "RF", "ANALOG"}:
         return False
 
     peers_list = peers or []
@@ -1161,7 +1162,7 @@ def _is_software_gpio(
         if role in {"RESET_BOOT", "CLOCK", "SWD"}:
             return False
 
-    if _has_hw_token(net_str, ("NRST", "BOOT0")):
+    if _has_hw_token(pin_str, _CHIP_RESET_TOKENS) or _has_hw_token(net_str, _CHIP_RESET_TOKENS + ("BOOT0",)):
         return False
 
     # 2. 具备 GPIO 复用能力的晶振脚/下载口：结合实际网络名或对端器件判断是否按专用硬件连接
@@ -1216,12 +1217,22 @@ def _classify_signal_role(
 ) -> str:
     """根据引脚名、网络名与对端器件类型推断信号功能角色。"""
     net_name = _strip_auto_net_scope_prefix(net_name)
+    # 芯片复位和使能优先于按键等对端线索；开关电源和参考脚须排除 GPIO 复用名。
+    if _has_hw_token(pin_name, _CHIP_RESET_TOKENS) or _has_hw_token(net_name, _CHIP_RESET_TOKENS):
+        return "RESET_BOOT"
+    if _has_hw_token(pin_name, ("ANT", "RF_ANT")):
+        return "RF"
+    has_alias = _has_gpio_alias(pin_name)
+    if not has_alias:
+        if _has_hw_token(pin_name, ("VSW", "VFBSW")):
+            return "POWER"
+        if _has_hw_token(pin_name, ("VREF_ADC", "VREFHI", "VREFLO")):
+            return "ANALOG"
     if not net_name:
         return "UNCONNECTED"
     combined = f"{pin_name} {net_name}".upper()
     peers_upper = " ".join(peer_designators).upper()
     peers_list = peers or []
-    has_alias = _has_gpio_alias(pin_name)
 
     if any(_is_ground_net(name) or _is_power_rail_net(name) or _CORE_GND_PIN_RE.fullmatch(name)
            for name in (pin_name or "", net_name)):
@@ -2757,6 +2768,9 @@ def run_schematic_diagnostics(
     }
 
 
+PCB_MISMATCH_DISPLAY_LIMIT = 10
+
+
 def _check_pcb_net_consistency(
     parsed_project: dict[str, Any],
     topology: dict[str, Any],
@@ -2955,6 +2969,8 @@ def _check_pcb_net_consistency(
                 }
             )
 
+    shown_mismatches = mismatches[:PCB_MISMATCH_DISPLAY_LIMIT]
+    truncated = len(mismatches) > len(shown_mismatches)
     ok = not only_in_sch and not only_in_pcb and not mismatches
     if ok:
         extra = f"，另含无电气焊盘图形件 {', '.join(pcb_non_electrical[:6])}" if pcb_non_electrical else ""
@@ -2963,9 +2979,10 @@ def _check_pcb_net_consistency(
             "仍需原生 ERC/DRC 核验走线与铜皮）"
         )
     else:
+        note = f"（已截断，展示前 {len(shown_mismatches)} 处）" if truncated else ""
         summary_zh = (
             f"原理图与 PCB 焊盘存在差异（仅原理图 {len(only_in_sch)} 件、仅 PCB {len(only_in_pcb)} 件、"
-            f"引脚网络不匹配 {len(mismatches)} 处）"
+            f"引脚网络不匹配 {len(mismatches)} 处{note}）"
         )
 
     return {
@@ -2977,9 +2994,12 @@ def _check_pcb_net_consistency(
         "checked_pins": checked_pins,
         "matched_pins": matched_pins,
         "mismatch_count": len(mismatches),
+        "mismatches_total": len(mismatches),
+        "mismatches_shown": len(shown_mismatches),
+        "mismatches_truncated": truncated,
         "only_in_schematic": only_in_sch[:20],
         "only_in_pcb": only_in_pcb[:20],
-        "mismatches": mismatches[:20],
+        "mismatches": shown_mismatches,
         "summary_zh": summary_zh,
     }
 

@@ -148,6 +148,75 @@ def _build_synthetic_board(root: Path, include_faults: bool = False) -> Path:
 
 
 class TestTopologyEngine(unittest.TestCase):
+    def test_dedicated_chip_pins_are_not_software_gpio(self):
+        from pinbridge_eda.firmware_gen import _is_pin_software_gpio
+        from pinbridge_eda.topology_engine import _classify_signal_role, _is_software_gpio
+
+        cases = {
+            "RESET_BOOT": ("XRSn", "XRSN", "CHIP_PU", "nRST", "NRST", "MCU_XRSn", "PA0/nRST", "GPIO1/CHIP_PU"),
+            "RF": ("ANT", "RF_ANT"),
+            "POWER": ("VSW", "VFBSW"),
+            "ANALOG": ("VREF_ADC", "VREFHI", "VREFLO"),
+        }
+        for expected, names in cases.items():
+            self.assertFalse(_is_pin_software_gpio({"role": expected}))
+            for name in names:
+                with self.subTest(pin=name):
+                    role = _classify_signal_role(name, "N$1", ["SW1"])
+                    self.assertEqual(role, expected)
+                    self.assertIs(_is_software_gpio(name, "N$1", role), False)
+
+    def test_dedicated_pin_tokens_preserve_general_purpose_signals(self):
+        from pinbridge_eda.topology_engine import _classify_signal_role, _is_software_gpio
+
+        for name, net, expected in (
+            ("ANTENNA_LED", "N$1", "LED"),
+            ("CONSTANT_IO", "N$1", "GPIO"),
+            ("PLANT", "N$1", "GPIO"),
+            ("SW_BTN", "N$1", "BUTTON"),
+            ("SW1", "N$1", "GPIO"),
+            ("GPIO20", "USB_VBUS_PRESENT_N", "GPIO"),
+            ("PA0/VREF_ADC", "ADC_IN", "GPIO"),
+            ("GPIO3/VREFHI", "VREFLO", "GPIO"),
+            ("PA1/VSW", "SW_BTN", "BUTTON"),
+            ("VFBSW/GPIO4", "N$1", "GPIO"),
+        ):
+            with self.subTest(pin=name, net=net):
+                role = _classify_signal_role(name, net, [])
+                self.assertEqual(role, expected)
+                self.assertIs(_is_software_gpio(name, net, role), True)
+
+    def test_pcb_mismatch_display_limit_and_warning(self):
+        from pinbridge_eda.topology_engine import _check_pcb_net_consistency, run_schematic_diagnostics
+
+        for count in (14, 10, 1):
+            with self.subTest(count=count):
+                numbers = [str(i) for i in range(1, count + 1)]
+                pins = [{"pin_num": p, "net": f"SCH_{p}"} for p in numbers]
+                topology = {"components": {"u": {"designator": "U1", "pins": pins}}}
+                pcb = {
+                    "components": [{"id": "u", "designator": "U1"}],
+                    "records": {
+                        p: {"type": "PAD_NET", "id": ["PAD_NET", "u", p], "data": {"padNet": f"PCB_{p}"}}
+                        for p in numbers
+                    },
+                }
+                parsed = {"pcbs": [pcb]}
+                result = _check_pcb_net_consistency(parsed, topology)
+                self.assertEqual(result["mismatch_count"], count)
+                self.assertEqual(result["mismatches_total"], count)
+                self.assertEqual(result["mismatches_shown"], min(count, 10))
+                self.assertIs(result["mismatches_truncated"], count > 10)
+                self.assertEqual([m["pin_num"] for m in result["mismatches"]], numbers[:10])
+                diagnostics = run_schematic_diagnostics(parsed, topology, pcb_consistency=result)
+                warning, = [i for i in diagnostics["issues"] if i["code"] == "PCB_NET_MISMATCH"]
+                self.assertEqual(warning["message"], result["summary_zh"])
+                self.assertIn(f"引脚网络不匹配 {count} 处", result["summary_zh"])
+                if count > 10:
+                    self.assertIn("已截断，展示前 10 处", result["summary_zh"])
+                else:
+                    self.assertNotIn("截断", result["summary_zh"])
+
     def test_pcb_merge_uses_distinct_schematic_groups(self):
         from pinbridge_eda.topology_engine import _check_pcb_net_consistency
 

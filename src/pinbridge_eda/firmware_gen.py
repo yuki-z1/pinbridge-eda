@@ -376,7 +376,7 @@ def _is_pin_software_gpio(pin: dict[str, Any]) -> bool:
     """判断引脚是否可作为软件 GPIO 操作，兼容未显式携带 software_gpio 字段的精简对象。"""
     if "software_gpio" in pin:
         return bool(pin["software_gpio"])
-    return pin.get("role") not in {"POWER", "RESET_BOOT", "CLOCK", "SWD", "USB"}
+    return pin.get("role") not in {"POWER", "RESET_BOOT", "CLOCK", "SWD", "USB", "RF", "ANALOG"}
 
 
 def _parse_gpio_port_bit(pin_name: str) -> tuple[str, int] | None:
