@@ -749,14 +749,15 @@ ACTIVE
             src_text = Path(res["files"]["source"]).read_text(encoding="utf-8")
             self.assertNotIn("(passed >= 0)", src_text)
             self.assertNotIn("(bringup_test_gpio_and_keys() >= 0)", src_text)
-            self.assertIn("total_stages > 0 && passed == total_stages", src_text)
+            self.assertIn("if (total_stages <= 0) { return PINBRIDGE_TEST_NOT_RUN; }", src_text)
+            self.assertIn("return (passed == total_stages) ? PINBRIDGE_TEST_PASS : PINBRIDGE_TEST_FAIL;", src_text)
             self.assertIn("checked > 0", src_text)
 
             empty_c = render_bringup_test_c(
                 {"mcu": {"designator": "U1", "name": "EMPTY_MCU", "pins": []}}
             )
             self.assertIn("int total_stages = 0;", empty_c)
-            self.assertIn("return (total_stages > 0 && passed == total_stages) ? 0 : 1;", empty_c)
+            self.assertIn("if (total_stages <= 0) { return PINBRIDGE_TEST_NOT_RUN; }", empty_c)
 
     def test_report_sequential_sections_chinese_part_class_and_passive_graceful_skip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -907,7 +908,8 @@ ACTIVE
             src_text = Path(res["files"]["source"]).read_text(encoding="utf-8")
             for forbidden in ("PIN_NRST_NUM", "PIN_BOOT0_NUM", "PIN_OSC_IN_NUM", "PIN_SWDIO_NUM"):
                 self.assertNotIn(forbidden, src_text)
-            self.assertIn("PIN_LED_STAT_NUM", src_text)
+            self.assertIn("LED_STAT: LED polarity unknown", src_text)
+            self.assertNotIn("pinbridge_gpio_write(PIN_LED_STAT_NUM", src_text)
 
             # 新增 warning 诊断可翻译为中文且不阻断生成
             codes = {it["code"] for it in res["analysis"]["diagnostics"]["issues"]}
@@ -1329,6 +1331,216 @@ ACTIVE
             # 正式目录原有合法头文件与源文件必须完好保留
             self.assertEqual((out_dir / "board_pins.h").read_text(encoding="utf-8"), orig_hdr)
             self.assertEqual((out_dir / "bringup_test.c").read_text(encoding="utf-8"), orig_src)
+
+    def test_bringup_five_state_exit_codes_and_c89_compile(self) -> None:
+        """P0-1：5 态退出码宏、结构化日志与 SDCC/宿主编译器 C89 编译通过。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            proj = _make_sample_board(tmp_path / "proj", with_case_fault=False)
+            out_dir = tmp_path / "out"
+            res = generate_firmware_bundle(proj, out_dir)
+            self.assertTrue(res["ok"], res)
+            src_path = out_dir / "bringup_test.c"
+            hdr_path = out_dir / "board_pins.h"
+            src = src_path.read_text(encoding="utf-8")
+
+            for macro in (
+                "#define PINBRIDGE_TEST_PASS 0",
+                "#define PINBRIDGE_TEST_FAIL 1",
+                "#define PINBRIDGE_TEST_MANUAL 2",
+                "#define PINBRIDGE_TEST_NOT_RUN 3",
+                "#define PINBRIDGE_TEST_UNSUPPORTED 4",
+                "#define PINBRIDGE_STATUS_MANUAL_CHECK PINBRIDGE_TEST_MANUAL",
+            ):
+                self.assertIn(macro, src)
+            self.assertIn("Bring-up summary:", src)
+            self.assertIn("if (total_stages <= 0) { return PINBRIDGE_TEST_NOT_RUN; }", src)
+            self.assertIn("if (failed > 0) { return PINBRIDGE_TEST_FAIL; }", src)
+            self.assertIn("if (unsupported > 0) { return PINBRIDGE_TEST_UNSUPPORTED; }", src)
+            self.assertIn("if (manual_checks > 0) { return PINBRIDGE_TEST_MANUAL; }", src)
+            self.assertNotIn("manual_checks += 1; passed += 1;", src)
+
+            syn_default = check_c_syntax(hdr_path, src_path)
+            self.assertTrue(syn_default["ok"], syn_default)
+
+            # 若本机存在 gcc/clang，额外实编译运行验证 5 态优先级退出码
+            import shutil, subprocess
+            cc = shutil.which("gcc") or shutil.which("clang")
+            if cc:
+                exe = tmp_path / "bringup_sim.exe"
+                p = subprocess.run([cc, "-DPINBRIDGE_SIMULATION_ONLY", str(src_path), "-o", str(exe)], capture_output=True, text=True)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                r_manual = subprocess.run([str(exe)], capture_output=True)
+                self.assertEqual(r_manual.returncode, 2)
+
+                # 无 HAL 默认桩应返回 UNSUPPORTED (4)
+                exe_unsup = tmp_path / "bringup_unsup.exe"
+                p2 = subprocess.run([cc, str(src_path), "-o", str(exe_unsup)], capture_output=True, text=True)
+                self.assertEqual(p2.returncode, 0, p2.stderr)
+                r_unsup = subprocess.run([str(exe_unsup)], capture_output=True)
+                self.assertEqual(r_unsup.returncode, 4)
+
+    def test_led_unknown_polarity_skips_active_drive(self) -> None:
+        """P0-2：结构化极性映射与未知/空值/含糊描述禁止默认高电平输出。"""
+        from pinbridge_eda.firmware_gen import render_bringup_test_c
+
+        analysis = {
+            "project_name": "PolarityGuard",
+            "mcu": {
+                "designator": "U1",
+                "name": "STM32F103C8T6",
+                "footprint": "LQFP-48",
+                "pins": [
+                    {"pin_num": "10", "pin_name": "PA0", "net": "LED_HIGH", "role": "LED", "software_gpio": True, "active_polarity": "ACTIVE_HIGH", "polarity_summary": ""},
+                    {"pin_num": "11", "pin_name": "PA1", "net": "LED_LOW", "role": "LED", "software_gpio": True, "active_polarity": "ACTIVE_LOW", "polarity_summary": ""},
+                    {"pin_num": "12", "pin_name": "PA2", "net": "LED_UNK", "role": "LED", "software_gpio": True, "active_polarity": "UNKNOWN", "polarity_summary": "低电平有效"},
+                    {"pin_num": "13", "pin_name": "PA3", "net": "LED_EMPTY", "role": "LED", "software_gpio": True, "polarity_summary": ""},
+                    {"pin_num": "14", "pin_name": "PA4", "net": "LED_AMBIG", "role": "LED", "software_gpio": True, "polarity_summary": "高有效或低有效待确认"},
+                ],
+            },
+            "components": [],
+        }
+        src = render_bringup_test_c(analysis)
+        self.assertIn("pinbridge_gpio_write(PIN_LED_HIGH_NUM, 1)", src)
+        self.assertIn("pinbridge_gpio_write(PIN_LED_LOW_NUM, 0)", src)
+        for skipped in ("PIN_LED_UNK_NUM", "PIN_LED_EMPTY_NUM", "PIN_LED_AMBIG_NUM"):
+            self.assertNotIn(f"pinbridge_gpio_init({skipped}", src)
+            self.assertNotIn(f"pinbridge_gpio_write({skipped}", src)
+        for net in ("LED_UNK", "LED_EMPTY", "LED_AMBIG"):
+            self.assertIn(f"{net}: LED polarity unknown. Confirm schematic before enabling output.", src)
+
+    def test_gpio_init_failure_short_circuits_read_write(self) -> None:
+        """P0-3：GPIO init 失败或未实现时短路跳过后续 read/write。"""
+        from pinbridge_eda.firmware_gen import render_bringup_test_c
+
+        analysis = {
+            "project_name": "InitShortCircuit",
+            "mcu": {
+                "designator": "U1",
+                "name": "STM32F103C8T6",
+                "footprint": "LQFP-48",
+                "pins": [
+                    {"pin_num": "10", "pin_name": "PA0", "net": "LED_RUN", "role": "LED", "software_gpio": True, "active_polarity": "ACTIVE_HIGH", "polarity_summary": "高电平有效"},
+                    {"pin_num": "11", "pin_name": "PA1", "net": "KEY_USR", "role": "BUTTON", "software_gpio": True, "active_polarity": "ACTIVE_LOW", "polarity_summary": "低电平有效"},
+                ],
+            },
+            "components": [],
+        }
+        src = render_bringup_test_c(analysis)
+        self.assertIn("rc = pinbridge_gpio_init(PIN_KEY_USR_NUM, 0);", src)
+        self.assertIn("if (rc == PINBRIDGE_ERR_NOT_IMPLEMENTED) {\n        unsupported += 1;\n    } else if (rc != PINBRIDGE_OK) {\n        failed += 1;\n    } else {\n        rc = pinbridge_gpio_read(PIN_KEY_USR_NUM);", src)
+        self.assertIn("rc = pinbridge_gpio_init(PIN_LED_RUN_NUM, 1);", src)
+        self.assertIn("if (rc == PINBRIDGE_ERR_NOT_IMPLEMENTED) {\n        unsupported += 1;\n    } else if (rc != PINBRIDGE_OK) {\n        failed += 1;\n    } else {\n        rc = pinbridge_gpio_write(PIN_LED_RUN_NUM, 1);", src)
+
+    def test_failed_generation_warns_about_preserved_previous_files(self) -> None:
+        """P0-4：复用输出目录生成失败时保留旧产物并在 guidance_zh 与报告中显著提示防误用。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            proj = _make_sample_board(tmp_path / "proj", with_case_fault=False)
+            out_dir = tmp_path / "out"
+            first_res = generate_firmware_bundle(proj, out_dir)
+            self.assertTrue(first_res["ok"], first_res)
+            orig_hdr = (out_dir / "board_pins.h").read_bytes()
+            orig_src = (out_dir / "bringup_test.c").read_bytes()
+
+            def _bad_pins_client(_messages):
+                return {"content": "```c\n#ifndef BAD_H\n#define BAD_H\n/* broken */\n#endif\n```", "model": "bad-m"}
+
+            fail_res = generate_firmware_bundle(
+                proj,
+                out_dir,
+                llm_client_fn=_bad_pins_client,
+                max_llm_retries=0,
+                llm_model_name="bad-m",
+                llm_full_suite=True,
+            )
+            self.assertFalse(fail_res["ok"])
+            self.assertEqual(fail_res["preserved_previous_files"], ["board_pins.h", "bringup_test.c"])
+            self.assertIn("上一次成功生成", fail_res["guidance_zh"])
+            report_text = (out_dir / "report.md").read_text(encoding="utf-8")
+            self.assertIn("历史产物防误用提醒", report_text)
+            self.assertEqual((out_dir / "board_pins.h").read_bytes(), orig_hdr)
+            self.assertEqual((out_dir / "bringup_test.c").read_bytes(), orig_src)
+
+    def test_verifier_gpio_derived_macros_cross_check(self) -> None:
+        """P0-5：交叉校验 *_GPIO_PORT / *_GPIO_BIT / *_GPIO_MASK、移位位宽与专用脚禁定义。"""
+        mcu_pinmap = {
+            "pins": [
+                {"pin_num": "10", "pin_name": "PA0", "net": "LED1", "role": "LED", "software_gpio": True},
+                {"pin_num": "7", "pin_name": "NRST", "net": "NRST", "role": "RESET_BOOT", "software_gpio": False},
+                {"pin_num": "37", "pin_name": "GPIO37", "net": "UART_TX", "role": "UART", "software_gpio": True},
+            ]
+        }
+        good_hdr = (
+            "#ifndef TEST_GPIO_H\n#define TEST_GPIO_H\n"
+            "#define PIN_LED1_NUM 10 /* @pinbridge pin=10 net=LED1 */\n"
+            '#define PIN_LED1_GPIO_PORT "GPIOA"\n'
+            "#define PIN_LED1_GPIO_BIT 0U\n"
+            "#define PIN_LED1_GPIO_MASK (1U << 0)\n"
+            "#define PIN_NRST_NUM 7 /* @pinbridge pin=7 net=NRST */\n"
+            "#define PIN_UART_TX_NUM 37 /* @pinbridge pin=37 net=UART_TX */\n"
+            '#define PIN_UART_TX_GPIO_PORT "GPIO"\n'
+            "#define PIN_UART_TX_GPIO_BIT 37U\n"
+            "#define PIN_UART_TX_GPIO_MASK (1ULL << 37)\n"
+            "#endif\n"
+        )
+        ok_res = verify_generated_header(good_hdr, mcu_pinmap)
+        self.assertTrue(ok_res["ok"], ok_res)
+        self.assertEqual(ok_res["gpio_mapping"], {"checked": 2, "errors": 0, "skipped_unmapped": 0})
+
+        bad_port = verify_generated_header(good_hdr.replace('"GPIOA"', '"GPIOB"'), mcu_pinmap)
+        self.assertFalse(bad_port["ok"])
+        self.assertTrue(any("GPIO_PORT_MISMATCH" in e and "GPIOA" in e and "GPIOB" in e for e in bad_port["errors"]), bad_port["errors"])
+
+        bad_bit = verify_generated_header(good_hdr.replace("GPIO_BIT 0U", "GPIO_BIT 5U"), mcu_pinmap)
+        self.assertFalse(bad_bit["ok"])
+        self.assertTrue(any("GPIO_BIT_MISMATCH" in e for e in bad_bit["errors"]), bad_bit["errors"])
+
+        bad_mask = verify_generated_header(good_hdr.replace("(1U << 0)", "(1U << 5)"), mcu_pinmap)
+        self.assertFalse(bad_mask["ok"])
+        self.assertTrue(any("GPIO_MASK_MISMATCH" in e for e in bad_mask["errors"]), bad_mask["errors"])
+
+        overflow_mask = verify_generated_header(good_hdr.replace("(1ULL << 37)", "(1U << 37)"), mcu_pinmap)
+        self.assertFalse(overflow_mask["ok"])
+        self.assertTrue(any("GPIO_MASK_WIDTH_OVERFLOW" in e for e in overflow_mask["errors"]), overflow_mask["errors"])
+
+        dedicated_hdr = good_hdr.replace("#endif\n", '#define PIN_NRST_GPIO_PORT "GPIOA"\n#endif\n')
+        bad_ded = verify_generated_header(dedicated_hdr, mcu_pinmap)
+        self.assertFalse(bad_ded["ok"])
+        self.assertTrue(any("FORBIDDEN_DEDICATED_GPIO_MACRO" in e for e in bad_ded["errors"]), bad_ded["errors"])
+
+    def test_verifier_zero_expected_signal_pins_not_100_percent(self) -> None:
+        """P0-6：无可核验信号脚（0/0）时不得返回 1.0 或显示 100.0%。"""
+        from pinbridge_eda.firmware_gen import render_markdown_report
+
+        mcu_pinmap = {"pins": [{"pin_num": "1", "pin_name": "VDD", "net": "VCC_3V3", "role": "POWER"}]}
+        hdr = "#ifndef NO_SIG_H\n#define NO_SIG_H\n#endif\n"
+        res = verify_generated_header(hdr, mcu_pinmap)
+        self.assertTrue(res["ok"], res)
+        self.assertIsNone(res["signal_coverage"])
+        self.assertFalse(res["coverage_applicable"])
+        self.assertIn("无可核验信号脚", res["coverage_display"])
+
+        report = render_markdown_report(
+            {
+                "project_name": "PowerOnly",
+                "mcu": {
+                    "designator": "U1",
+                    "name": "PWR_ONLY_MCU",
+                    "footprint": "QFN",
+                    "lcsc_id": "",
+                    "connected_pins": 1,
+                    "total_pins": 1,
+                    **mcu_pinmap,
+                },
+                "diagnostics": {},
+                "component_count": 1,
+            },
+            [],
+            verify_res=res,
+        )
+        self.assertIn("无可核验信号脚", report)
+        self.assertNotIn("100.0%", report)
 
 
 if __name__ == "__main__":

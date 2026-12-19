@@ -2021,6 +2021,14 @@ def extract_mcu_pinmap(
             topology,
             components_by_des,
         )
+        has_low = "active_low" in drive_hints
+        has_high = "active_high" in drive_hints
+        if has_low and not has_high:
+            active_polarity = "ACTIVE_LOW"
+        elif has_high and not has_low:
+            active_polarity = "ACTIVE_HIGH"
+        else:
+            active_polarity = "UNKNOWN"
         pin_entry = {
             "pin_num": pin["pin_num"],
             "pin_name": pin["pin_name"],
@@ -2029,6 +2037,7 @@ def extract_mcu_pinmap(
             "software_gpio": software_gpio,
             "peers": peers,
             "polarity_summary": polarity_summary,
+            "active_polarity": active_polarity,
             "drive_hints": drive_hints,
         }
         if pin.get("no_connect"):

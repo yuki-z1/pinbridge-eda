@@ -407,7 +407,7 @@ SYNTAX_FALLBACK: {"ok": true, "compiler": null, "compiler_checked": false, "comp
 
 ## 目录结构
 
-11 个测试模块共 **`235/235`** 项通过，0 项 `expected failures`。其中 PCB 布局 26 项、拓扑引擎 43 项、网页工作台 34 项、CLI 18 项。
+11 个测试模块共 **`241/241`** 项通过，0 项 `expected failures`。其中 PCB 布局 26 项、拓扑引擎 43 项、生成与校验 43 项、网页工作台 34 项、CLI 18 项。
 
 ```text
 pinbridge-eda/

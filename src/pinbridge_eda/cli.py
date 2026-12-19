@@ -347,6 +347,13 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
     return 0
 
 
+def _format_coverage_text(ver: dict[str, Any]) -> str:
+    cov = ver.get("signal_coverage")
+    if cov is None or ver.get("coverage_applicable") is False:
+        return str(ver.get("coverage_display") or "无可核验信号脚 (0/0)")
+    return f"{cov * 100:.1f}% ({ver.get('checked_pins', 0)}/{ver.get('expected_signal_pins', 0)})"
+
+
 def _cmd_generate(args: argparse.Namespace) -> int:
     proj_path = _resolve_project_arg(args)
     llm_client_fn = None
@@ -403,8 +410,7 @@ def _cmd_generate(args: argparse.Namespace) -> int:
             ver = result.get("verification") or {}
             syn = result.get("syntax_check") or {}
             print(
-                f"固件生成完成: ok={result.get('ok')} | 信号引脚覆盖率={ver.get('signal_coverage', 0.0) * 100:.1f}% "
-                f"({ver.get('checked_pins', 0)}/{ver.get('expected_signal_pins', 0)})"
+                f"固件生成完成: ok={result.get('ok')} | 信号引脚覆盖率={_format_coverage_text(ver)}"
             )
             if result.get("pcb_skipped"):
                 print("PCB 状态: 当前工程未包含 .epcb2 板图，已正常产出固件代码（跳过 PCB 检查）。")
@@ -467,8 +473,7 @@ def _cmd_verify(args: argparse.Namespace) -> int:
             level_desc = "校验失败"
         print(
             f"引脚网表与编译校验: {'PASS' if overall_ok else 'FAIL'} [{verification_level}: {level_desc}] | "
-            f"引脚覆盖={verify_res.get('signal_coverage', 0.0) * 100:.1f}% "
-            f"({verify_res.get('checked_pins', 0)}/{verify_res.get('expected_signal_pins', 0)})"
+            f"引脚覆盖={_format_coverage_text(verify_res)}"
         )
         for err in (verify_res.get("errors") or []) + (syntax_res.get("errors") or []):
             print(f"  - {err}")
@@ -652,9 +657,14 @@ def _cmd_bench(args: argparse.Namespace) -> int:
         print(json.dumps(res, ensure_ascii=False, indent=2))
     else:
         ver = res.get("verification") or {}
+        cov_text = (
+            str(ver.get("coverage_display") or "无可核验信号脚 (0/0)")
+            if ver.get("signal_coverage") is None
+            else f"{ver['signal_coverage'] * 100:.1f}%"
+        )
         print(
             f"模型实测完成: ok={res.get('ok')} | attempts={res.get('attempts_used')} | "
-            f"coverage={ver.get('signal_coverage', 0.0) * 100:.1f}%"
+            f"coverage={cov_text}"
         )
     return 0 if res.get("ok") else 1
 

@@ -546,13 +546,16 @@ class TestTopologyEngine(unittest.TestCase):
             self.assertIn("高电平有效", pins["PA0"]["polarity_summary"])
             self.assertIn("R1(1k)", pins["PA0"]["polarity_summary"])
             self.assertIn("active_high", pins["PA0"]["drive_hints"])
+            self.assertEqual(pins["PA0"]["active_polarity"], "ACTIVE_HIGH")
 
             self.assertIn("低电平有效", pins["PA1"]["polarity_summary"])
             self.assertIn("3V3", pins["PA1"]["polarity_summary"])
             self.assertIn("active_low", pins["PA1"]["drive_hints"])
+            self.assertEqual(pins["PA1"]["active_polarity"], "ACTIVE_LOW")
 
             self.assertIn("无外部上拉", pins["PA2"]["polarity_summary"])
             self.assertIn("needs_internal_pullup", pins["PA2"]["drive_hints"])
+            self.assertEqual(pins["PA2"]["active_polarity"], "ACTIVE_LOW")
 
             self.assertIn("上拉至 3V3", pins["PA3"]["polarity_summary"])
             self.assertIn("external_pullup:3V3", pins["PA3"]["drive_hints"])
@@ -564,6 +567,7 @@ class TestTopologyEngine(unittest.TestCase):
 
             self.assertIn("未检测到外部上拉", pins["PB7"]["polarity_summary"])
             self.assertIn("missing_external_pullup", pins["PB7"]["drive_hints"])
+            self.assertEqual(pins["PB7"]["active_polarity"], "UNKNOWN")
 
             self.assertIn("上拉至 3V3", pins["NRST"]["polarity_summary"])
             self.assertIn("接地滤波", pins["NRST"]["polarity_summary"])

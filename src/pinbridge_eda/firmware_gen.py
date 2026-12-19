@@ -23,7 +23,12 @@ from pinbridge_eda.llm_client import (
     sanitize_secrets_in_obj,
 )
 from pinbridge_eda.topology_engine import analyze_project
-from pinbridge_eda.verifier import check_c_syntax, resolve_verification_level, verify_generated_header
+from pinbridge_eda.verifier import (
+    check_c_syntax,
+    parse_gpio_port_bit,
+    resolve_verification_level,
+    verify_generated_header,
+)
 
 _NON_IDENT_RE = re.compile(r"[^A-Za-z0-9_]+")
 
@@ -379,20 +384,33 @@ def _is_pin_software_gpio(pin: dict[str, Any]) -> bool:
     return pin.get("role") not in {"POWER", "RESET_BOOT", "CLOCK", "SWD", "USB", "RF", "ANALOG"}
 
 
-def _parse_gpio_port_bit(pin_name: str) -> tuple[str, int] | None:
-    """从芯片引脚名（如 PA0、PA0/WKUP/ADC0、PB2/BOOT1、GPIO7、GPIO37）提取 GPIO 端口与位号。"""
-    for seg in re.split(r"[/\\,\s]+", str(pin_name or "")):
-        token = seg.strip().upper()
-        match = re.fullmatch(r"P([A-K])(\d{1,2})", token)
-        if match:
-            bit = int(match.group(2))
-            if 0 <= bit <= 31:
-                return (f"GPIO{match.group(1)}", bit)
-        esp_match = re.fullmatch(r"GPIO(\d{1,2})", token)
-        if esp_match:
-            bit = int(esp_match.group(1))
-            if 0 <= bit <= 63:
-                return ("GPIO", bit)
+_parse_gpio_port_bit = parse_gpio_port_bit
+
+
+def _resolve_led_active_level(pin: dict[str, Any]) -> int | None:
+    """解析 LED 有效电平：优先使用结构化 active_polarity，未知或含糊一律返回 None（绝不默认高电平）。"""
+    structured = str(pin.get("active_polarity") or "").strip().upper()
+    if structured in {"ACTIVE_LOW", "ACTIVE_HIGH", "UNKNOWN"}:
+        return {"ACTIVE_LOW": 0, "ACTIVE_HIGH": 1, "UNKNOWN": None}[structured]
+
+    hints = pin.get("drive_hints")
+    if isinstance(hints, list):
+        has_low = "active_low" in hints
+        has_high = "active_high" in hints
+        if has_low and not has_high:
+            return 0
+        if has_high and not has_low:
+            return 1
+        if has_low and has_high:
+            return None
+
+    polarity = str(pin.get("polarity_summary") or "")
+    text_low = ("低电平有效" in polarity) or ("低有效" in polarity)
+    text_high = ("高电平有效" in polarity) or ("高有效" in polarity)
+    if text_low and not text_high:
+        return 0
+    if text_high and not text_low:
+        return 1
     return None
 
 
@@ -639,7 +657,12 @@ def render_bringup_test_c(analysis: dict[str, Any]) -> str:
         " * 3) 如仅需纯软件模拟演示，请显式传入编译宏 -DPINBRIDGE_SIMULATION_ONLY。",
         " */",
         "#define PINBRIDGE_OK 0",
-        "#define PINBRIDGE_STATUS_MANUAL_CHECK 1",
+        "#define PINBRIDGE_TEST_PASS 0",
+        "#define PINBRIDGE_TEST_FAIL 1",
+        "#define PINBRIDGE_TEST_MANUAL 2",
+        "#define PINBRIDGE_TEST_NOT_RUN 3",
+        "#define PINBRIDGE_TEST_UNSUPPORTED 4",
+        "#define PINBRIDGE_STATUS_MANUAL_CHECK PINBRIDGE_TEST_MANUAL",
         "#define PINBRIDGE_ERR_NOT_IMPLEMENTED (-100)",
         "",
         "#ifndef PINBRIDGE_HAL_PROVIDED",
@@ -677,45 +700,99 @@ def render_bringup_test_c(analysis: dict[str, Any]) -> str:
         lines.append("static int bringup_test_gpio_and_keys(void) {")
         lines.append("    int checked = 0;")
         lines.append("    int failed = 0;")
+        lines.append("    int unsupported = 0;")
+        lines.append("    int manual_pending = 0;")
+        lines.append("    int rc = PINBRIDGE_OK;")
         for p in gpio_targets:
             net = str(p["net"])
             pin_num = str(p["pin_num"])
             ident = ident_map[(pin_num, net)]
             if p["role"] == "BUTTON":
-                lines.append(f"    if (pinbridge_gpio_init({ident}_NUM, 0) != PINBRIDGE_OK) {{ failed += 1; }} /* {net} */")
-                lines.append(f"    if (pinbridge_gpio_read({ident}_NUM) < 0) {{ failed += 1; }}")
-                lines.append("    checked += 1;")
+                lines.append(f"    rc = pinbridge_gpio_init({ident}_NUM, 0); /* {net} */")
+                lines.append("    if (rc == PINBRIDGE_ERR_NOT_IMPLEMENTED) {")
+                lines.append("        unsupported += 1;")
+                lines.append("    } else if (rc != PINBRIDGE_OK) {")
+                lines.append("        failed += 1;")
+                lines.append("    } else {")
+                lines.append(f"        rc = pinbridge_gpio_read({ident}_NUM);")
+                lines.append("        if (rc == PINBRIDGE_ERR_NOT_IMPLEMENTED) {")
+                lines.append("            unsupported += 1;")
+                lines.append("        } else if (rc < 0) {")
+                lines.append("            failed += 1;")
+                lines.append("        } else {")
+                lines.append("            checked += 1;")
+                lines.append("        }")
+                lines.append("    }")
             else:
-                polarity = str(p.get("polarity_summary") or "")
-                active_level = 0 if "低电平有效" in polarity or "低有效" in polarity else 1
-                lines.append(f"    if (pinbridge_gpio_init({ident}_NUM, 1) != PINBRIDGE_OK) {{ failed += 1; }} /* {net} */")
-                lines.append(f"    if (pinbridge_gpio_write({ident}_NUM, {active_level}) != PINBRIDGE_OK) {{ failed += 1; }}")
-                lines.append("    checked += 1;")
+                active_level = _resolve_led_active_level(p)
+                if active_level is None:
+                    lines.append(f"    /* {net}: LED polarity unknown. Confirm schematic before enabling output. */")
+                    lines.append(f"    pinbridge_log({_c_string_literal('LED polarity unknown [MANUAL_CHECK]: ' + net)});")
+                    lines.append("    manual_pending += 1;")
+                else:
+                    lines.append(f"    rc = pinbridge_gpio_init({ident}_NUM, 1); /* {net} */")
+                    lines.append("    if (rc == PINBRIDGE_ERR_NOT_IMPLEMENTED) {")
+                    lines.append("        unsupported += 1;")
+                    lines.append("    } else if (rc != PINBRIDGE_OK) {")
+                    lines.append("        failed += 1;")
+                    lines.append("    } else {")
+                    lines.append(f"        rc = pinbridge_gpio_write({ident}_NUM, {active_level});")
+                    lines.append("        if (rc == PINBRIDGE_ERR_NOT_IMPLEMENTED) {")
+                    lines.append("            unsupported += 1;")
+                    lines.append("        } else if (rc != PINBRIDGE_OK) {")
+                    lines.append("            failed += 1;")
+                    lines.append("        } else {")
+                    lines.append("            checked += 1;")
+                    lines.append("        }")
+                    lines.append("    }")
         lines.append("    pinbridge_log(\"GPIO/KEY bring-up checked [MANUAL_CHECK: verify LED/KEY physically]\");")
-        lines.append("    return (checked > 0 && failed == 0) ? PINBRIDGE_STATUS_MANUAL_CHECK : 0;")
+        lines.append("    if (failed > 0) { return PINBRIDGE_TEST_FAIL; }")
+        lines.append("    if (unsupported > 0) { return PINBRIDGE_TEST_UNSUPPORTED; }")
+        lines.append("    if (checked > 0 || manual_pending > 0) { return PINBRIDGE_STATUS_MANUAL_CHECK; }")
+        lines.append("    return PINBRIDGE_TEST_NOT_RUN;")
         lines.append("}")
         lines.append("")
-        test_calls.append("    if (bringup_test_gpio_and_keys() == PINBRIDGE_STATUS_MANUAL_CHECK) { manual_checks += 1; }")
+        test_calls.extend([
+            "    stage_rc = bringup_test_gpio_and_keys();",
+            "    if (stage_rc == PINBRIDGE_TEST_PASS) { passed += 1; }",
+            "    else if (stage_rc == PINBRIDGE_STATUS_MANUAL_CHECK) { manual_checks += 1; }",
+            "    else if (stage_rc == PINBRIDGE_TEST_UNSUPPORTED) { unsupported += 1; }",
+            "    else if (stage_rc == PINBRIDGE_TEST_FAIL) { failed += 1; }",
+        ])
 
     if summary["i2c_bus_count"] > 0:
         lines.append("static int bringup_test_i2c_buses(void) {")
         lines.append("    int checked = 0;")
         lines.append("    int err = 0;")
+        lines.append("    int unsupported = 0;")
+        lines.append("    int rc = PINBRIDGE_OK;")
         for bus_info in summary["i2c_buses"]:
             probe_target = bus_info.get("scl") or bus_info.get("sda") or bus_info["bus"]
             lines.append(f"    /* {bus_info['label']} */")
-            lines.append(f"    if (pinbridge_i2c_probe({_c_string_literal(probe_target)}) != 0) {{ err += 1; }}")
-            lines.append("    checked += 1;")
+            lines.append(f"    rc = pinbridge_i2c_probe({_c_string_literal(probe_target)});")
+            lines.append("    if (rc == PINBRIDGE_ERR_NOT_IMPLEMENTED) { unsupported += 1; }")
+            lines.append("    else if (rc != PINBRIDGE_OK) { err += 1; }")
+            lines.append("    else { checked += 1; }")
         lines.append("    pinbridge_log(\"I2C bus bring-up checked\");")
-        lines.append("    return (checked > 0 && err == 0) ? 1 : 0;")
+        lines.append("    if (err > 0) { return PINBRIDGE_TEST_FAIL; }")
+        lines.append("    if (unsupported > 0) { return PINBRIDGE_TEST_UNSUPPORTED; }")
+        lines.append("    return (checked > 0) ? PINBRIDGE_TEST_PASS : PINBRIDGE_TEST_NOT_RUN;")
         lines.append("}")
         lines.append("")
-        test_calls.append("    passed += bringup_test_i2c_buses();")
+        test_calls.extend([
+            "    stage_rc = bringup_test_i2c_buses();",
+            "    if (stage_rc == PINBRIDGE_TEST_PASS) { passed += 1; }",
+            "    else if (stage_rc == PINBRIDGE_STATUS_MANUAL_CHECK) { manual_checks += 1; }",
+            "    else if (stage_rc == PINBRIDGE_TEST_UNSUPPORTED) { unsupported += 1; }",
+            "    else if (stage_rc == PINBRIDGE_TEST_FAIL) { failed += 1; }",
+        ])
 
     if summary["spi_bus_count"] > 0:
         lines.append("static int bringup_test_spi_devices(void) {")
         lines.append("    int checked = 0;")
         lines.append("    int err = 0;")
+        lines.append("    int unsupported = 0;")
+        lines.append("    int rc = PINBRIDGE_OK;")
         spi_pins = [
             p
             for p in signal_pins
@@ -734,22 +811,37 @@ def render_bringup_test_c(analysis: dict[str, Any]) -> str:
                 pin_num = str(p["pin_num"])
                 ident = ident_map[(pin_num, net)]
                 lines.append(f"    /* SPI CS: {net} */")
-                lines.append(f"    if (pinbridge_spi_probe({ident}_NUM) != 0) {{ err += 1; }}")
-                lines.append("    checked += 1;")
+                lines.append(f"    rc = pinbridge_spi_probe({ident}_NUM);")
+                lines.append("    if (rc == PINBRIDGE_ERR_NOT_IMPLEMENTED) { unsupported += 1; }")
+                lines.append("    else if (rc != PINBRIDGE_OK) { err += 1; }")
+                lines.append("    else { checked += 1; }")
         else:
             lines.append("    /* 未检测到数字片选脚，按总线默认通道触发自检 */")
-            lines.append("    if (pinbridge_spi_probe(-1) != 0) { err += 1; }")
-            lines.append("    checked += 1;")
+            lines.append("    rc = pinbridge_spi_probe(-1);")
+            lines.append("    if (rc == PINBRIDGE_ERR_NOT_IMPLEMENTED) { unsupported += 1; }")
+            lines.append("    else if (rc != PINBRIDGE_OK) { err += 1; }")
+            lines.append("    else { checked += 1; }")
         lines.append("    pinbridge_log(\"SPI device bring-up checked\");")
-        lines.append("    return (checked > 0 && err == 0) ? 1 : 0;")
+        lines.append("    if (err > 0) { return PINBRIDGE_TEST_FAIL; }")
+        lines.append("    if (unsupported > 0) { return PINBRIDGE_TEST_UNSUPPORTED; }")
+        lines.append("    return (checked > 0) ? PINBRIDGE_TEST_PASS : PINBRIDGE_TEST_NOT_RUN;")
         lines.append("}")
         lines.append("")
-        test_calls.append("    passed += bringup_test_spi_devices();")
+        test_calls.extend([
+            "    stage_rc = bringup_test_spi_devices();",
+            "    if (stage_rc == PINBRIDGE_TEST_PASS) { passed += 1; }",
+            "    else if (stage_rc == PINBRIDGE_STATUS_MANUAL_CHECK) { manual_checks += 1; }",
+            "    else if (stage_rc == PINBRIDGE_TEST_UNSUPPORTED) { unsupported += 1; }",
+            "    else if (stage_rc == PINBRIDGE_TEST_FAIL) { failed += 1; }",
+        ])
 
-    total_stages = len(test_calls)
+    total_stages = len(test_calls) // 5
     lines.append("int main(void) {")
     lines.append("    int passed = 0;")
+    lines.append("    int failed = 0;")
     lines.append("    int manual_checks = 0;")
+    lines.append("    int unsupported = 0;")
+    lines.append("    int stage_rc = PINBRIDGE_TEST_NOT_RUN;")
     lines.append(f"    int total_stages = {total_stages};")
     lines.append("#ifdef PINBRIDGE_SIMULATION_ONLY")
     lines.append(f"    pinbridge_log({_c_string_literal('[SIMULATION] PinBridge Bring-Up Demo: ' + mcu['name'])});")
@@ -757,11 +849,24 @@ def render_bringup_test_c(analysis: dict[str, Any]) -> str:
     lines.append(f"    pinbridge_log({_c_string_literal('PinBridge Bring-Up Start: ' + mcu['name'])});")
     lines.append("#endif")
     lines.extend(test_calls)
-    lines.append("    if (manual_checks > 0) {")
-    lines.append("        pinbridge_log(\"Manual visual/physical confirmation required for LED/KEY\");")
+    lines.append("    pinbridge_log(\"Bring-up summary: check exit code (0=PASS, 1=FAIL, 2=MANUAL, 3=NOT_RUN, 4=UNSUPPORTED)\");")
+    lines.append("    if (failed > 0) {")
+    lines.append("        pinbridge_log(\"Bring-up result: FAIL (at least one stage failed)\");")
+    lines.append("    } else if (unsupported > 0) {")
+    lines.append("        pinbridge_log(\"Bring-up result: UNSUPPORTED (HAL driver not implemented)\");")
+    lines.append("    } else if (manual_checks > 0) {")
+    lines.append("        pinbridge_log(\"Bring-up result: MANUAL (visual/physical confirmation required for LED/KEY)\");")
+    lines.append("    } else if (total_stages <= 0) {")
+    lines.append("        pinbridge_log(\"Bring-up result: NOT_RUN (no runnable test stage)\");")
+    lines.append("    } else if (passed == total_stages) {")
+    lines.append("        pinbridge_log(\"Bring-up result: PASS (all runnable stages passed)\");")
     lines.append("    }")
     lines.append("    pinbridge_delay_ms(10);")
-    lines.append("    return (total_stages > 0 && passed == total_stages) ? 0 : 1;")
+    lines.append("    if (total_stages <= 0) { return PINBRIDGE_TEST_NOT_RUN; }")
+    lines.append("    if (failed > 0) { return PINBRIDGE_TEST_FAIL; }")
+    lines.append("    if (unsupported > 0) { return PINBRIDGE_TEST_UNSUPPORTED; }")
+    lines.append("    if (manual_checks > 0) { return PINBRIDGE_TEST_MANUAL; }")
+    lines.append("    return (passed == total_stages) ? PINBRIDGE_TEST_PASS : PINBRIDGE_TEST_FAIL;")
     lines.append("}")
     lines.append("")
     return "\n".join(lines)
@@ -842,6 +947,7 @@ def render_markdown_report(
     llm_meta: dict[str, Any] | None = None,
     layout_check: dict[str, Any] | None = None,
     vision_info: dict[str, Any] | None = None,
+    preserved_previous_files: list[str] | None = None,
 ) -> str:
     """生成可读中文工程诊断与固件桥接报告（章节编号动态连续）。"""
     mcu = analysis.get("mcu")
@@ -936,9 +1042,25 @@ def render_markdown_report(
     if verify_res is not None or syntax_res is not None:
         lines.extend([f"## {section_no}. 引脚网表一致性与 C 语法检查", ""])
         if verify_res is not None:
+            cov_val = verify_res.get("signal_coverage")
+            if cov_val is None or verify_res.get("coverage_applicable") is False:
+                cov_desc = str(verify_res.get("coverage_display") or "无可核验信号脚 (0/0)")
+            else:
+                cov_desc = f"信号引脚覆盖率 {cov_val * 100:.1f}%"
             lines.append(
                 f"- **网表一致性校验**：`{'PASS' if verify_res['ok'] else 'FAIL'}` "
-                f"（核验 {verify_res['checked_pins']} 脚，信号引脚覆盖率 {verify_res['signal_coverage'] * 100:.1f}%）"
+                f"（核验 {verify_res['checked_pins']} 脚，{cov_desc}）"
+            )
+            gpio_map = verify_res.get("gpio_mapping")
+            if isinstance(gpio_map, dict) and (gpio_map.get("checked") or gpio_map.get("errors") or gpio_map.get("skipped_unmapped")):
+                lines.append(
+                    f"- **GPIO 派生宏核验**：已校验 `{gpio_map.get('checked', 0)}` 项 ｜ "
+                    f"冲突 `{gpio_map.get('errors', 0)}` 项 ｜ 未映射跳过 `{gpio_map.get('skipped_unmapped', 0)}` 项"
+                )
+        if preserved_previous_files:
+            lines.append(
+                f"- **⚠️ 历史产物防误用提醒**：本次生成/校验未通过，输出目录中保留的已有文件（`{', '.join(preserved_previous_files)}`）"
+                "属于上一次成功生成，请勿误当作本次结果编译或烧录。"
             )
         if syntax_res is not None:
             if not syntax_res.get("ok"):
@@ -1230,10 +1352,15 @@ def generate_firmware_bundle(
             syntax_res = check_c_syntax(stage_header, stage_source)
 
         verification_level = resolve_verification_level(verify_res, syntax_res)
+        preserved_previous_files: list[str] = []
         if verify_res.get("ok") and syntax_res.get("ok"):
             _commit_files_transactional(header_file, header_text, source_file, source_text)
             committed_code_files["header"] = str(header_file)
             committed_code_files["source"] = str(source_file)
+        else:
+            for prev_file in (header_file, source_file):
+                if prev_file.is_file():
+                    preserved_previous_files.append(prev_file.name)
 
     if llm_client_fn is not None and "report" in target_set:
         report_rounds: list[dict[str, Any]] = []
@@ -1271,6 +1398,7 @@ def generate_firmware_bundle(
                 verify_res=verify_res,
                 syntax_res=syntax_res,
                 llm_meta=llm_summary,
+                preserved_previous_files=preserved_previous_files,
             )
             report_rounds.append({"attempt": 1, "ok": False, "error": str(exc), "fallback": True})
 
@@ -1286,6 +1414,7 @@ def generate_firmware_bundle(
             verify_res=verify_res,
             syntax_res=syntax_res,
             llm_meta=llm_summary,
+            preserved_previous_files=preserved_previous_files,
         )
 
     if llm_summary is not None:
@@ -1309,16 +1438,31 @@ def generate_firmware_bundle(
         _write_output(trace_file, json.dumps(sanitized_trace, ensure_ascii=False, indent=2))
         extra_files["llm_trace"] = str(trace_file)
 
+    if preserved_previous_files and "历史产物防误用提醒" not in report_text:
+        report_text = (
+            report_text.rstrip()
+            + "\n\n> **⚠️ 历史产物防误用提醒**：本次生成/校验未通过，输出目录中保留的已有文件（`"
+            + ", ".join(preserved_previous_files)
+            + "`）属于上一次成功生成，请勿误当作本次结果编译或烧录。\n"
+        )
+
     _write_output(report_file, report_text)
 
     llm_ok = True if llm_summary is None else llm_summary["ok"]
+    guidance_zh = ""
+    if preserved_previous_files:
+        guidance_zh = (
+            f"本次生成/校验未通过，输出目录中保留的已有文件（{', '.join(preserved_previous_files)}）"
+            "属于上一次成功生成，请勿误当作本次结果编译或烧录。"
+        )
     bundle: dict[str, Any] = {
         "ok": bool(verify_res["ok"] and syntax_res["ok"] and llm_ok),
         "blocked": False,
         "firmware_skipped": False,
         "block_category": None,
         "blocking_reasons": [],
-        "guidance_zh": "",
+        "guidance_zh": guidance_zh,
+        "preserved_previous_files": preserved_previous_files,
         "pcb_skipped": bool(analysis.get("pcb_skipped")),
         "verification_level": verification_level,
         "power_on_review": analysis.get("power_on_review"),

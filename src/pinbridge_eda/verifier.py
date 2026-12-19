@@ -14,6 +14,79 @@ _GUARD_DEFINE_RE = re.compile(r"^\s*#define\s+([A-Za-z_][A-Za-z0-9_]*)\b", re.MU
 _ENDIF_RE = re.compile(r"^\s*#endif\b", re.MULTILINE)
 _DEFINE_LINE_RE = re.compile(r"^\s*#define\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+(.*))?$")
 _TAG_RE = re.compile(r"/\*\s*@pinbridge\s+pin=([^\s]+)\s+net=(.+?)\s*\*/")
+_GPIO_MASK_SHIFT_RE = re.compile(r"^1\s*([uUlL]{0,3})\s*<<\s*(-?\d+)[uUlL]*$")
+_GPIO_INT_RE = re.compile(r"^(0[xX][0-9a-fA-F]+|\d+)[uUlL]*$")
+
+
+def parse_gpio_port_bit(pin_name: str) -> tuple[str, int] | None:
+    """从芯片引脚名（如 PA0、PA0/WKUP/ADC0、PB2/BOOT1、GPIO7、GPIO37）提取 GPIO 端口与位号。"""
+    for seg in re.split(r"[/\\,\s]+", str(pin_name or "")):
+        token = seg.strip().upper()
+        match = re.fullmatch(r"P([A-K])(\d{1,2})", token)
+        if match:
+            bit = int(match.group(2))
+            if 0 <= bit <= 31:
+                return (f"GPIO{match.group(1)}", bit)
+        esp_match = re.fullmatch(r"GPIO(\d{1,2})", token)
+        if esp_match:
+            bit = int(esp_match.group(1))
+            if 0 <= bit <= 63:
+                return ("GPIO", bit)
+    return None
+
+
+def _unwrap_c_parens(raw: str) -> str:
+    expr = str(raw or "").strip()
+    while expr.startswith("(") and expr.endswith(")"):
+        depth = 0
+        wrapped = True
+        for idx, ch in enumerate(expr):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and idx < len(expr) - 1:
+                    wrapped = False
+                    break
+        if not wrapped or depth != 0:
+            break
+        expr = expr[1:-1].strip()
+    return expr
+
+
+def _parse_gpio_bit_literal(raw: str) -> int | None:
+    inner = _unwrap_c_parens(raw)
+    m = _GPIO_INT_RE.fullmatch(inner)
+    if not m:
+        return None
+    try:
+        return int(m.group(1), 0)
+    except ValueError:
+        return None
+
+
+def _parse_gpio_mask_expr(raw: str) -> tuple[bool, int | None, str | None]:
+    """解析 GPIO 掩码表达式，返回 (width_ok, mask_value, error_code)。"""
+    inner = _unwrap_c_parens(raw)
+    shift_m = _GPIO_MASK_SHIFT_RE.fullmatch(inner)
+    if shift_m:
+        suffix = shift_m.group(1).upper()
+        shift = int(shift_m.group(2))
+        if shift < 0 or shift >= 64:
+            return False, None, "GPIO_MASK_WIDTH_OVERFLOW"
+        if shift >= 32 and "LL" not in suffix:
+            return False, None, "GPIO_MASK_WIDTH_OVERFLOW"
+        return True, (1 << shift), None
+    int_m = _GPIO_INT_RE.fullmatch(inner)
+    if int_m:
+        try:
+            val = int(int_m.group(1), 0)
+        except ValueError:
+            return True, None, None
+        if val >= (1 << 64):
+            return False, None, "GPIO_MASK_WIDTH_OVERFLOW"
+        return True, val, None
+    return True, None, None
 
 
 def _logical_lines(text: str) -> Iterator[tuple[int, str]]:
@@ -136,6 +209,9 @@ def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None)
             "checked_pins": 0,
             "expected_signal_pins": 0,
             "signal_coverage": 0.0,
+            "coverage_applicable": False,
+            "coverage_display": "缺少主控引脚数据，无可核验信号脚",
+            "gpio_mapping": {"checked": 0, "errors": 0, "skipped_unmapped": 0},
             "errors": ["缺少主控 MCU 引脚拓扑数据，无法执行一致性校验"],
         }
 
@@ -172,6 +248,9 @@ def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None)
     matched_signal_pins: set[tuple[str, str]] = set()
     num_macros: dict[str, tuple[int, str]] = {}
     package_pins: dict[str, tuple[int, str]] = {}
+    gpio_port_macros: dict[str, tuple[int, str]] = {}
+    gpio_bit_macros: dict[str, tuple[int, str]] = {}
+    gpio_mask_macros: dict[str, tuple[int, str]] = {}
     for line_no, clean_line in enumerate(code_lines, 1):
         m = _DEFINE_LINE_RE.match(clean_line)
         if not m:
@@ -179,12 +258,20 @@ def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None)
         mname = m.group(1)
         if mname == guard_macro:
             continue
+        rhs = m.group(2) or ""
         if mname.endswith("_NUM"):
-            num_macros[mname] = (line_no, m.group(2) or "")
+            num_macros[mname] = (line_no, rhs)
         elif mname.endswith("_PACKAGE_PIN"):
-            package_pins[mname] = (line_no, m.group(2) or "")
+            package_pins[mname] = (line_no, rhs)
+        elif mname.endswith("_GPIO_PORT"):
+            gpio_port_macros[mname[:-10]] = (line_no, rhs)
+        elif mname.endswith("_GPIO_BIT"):
+            gpio_bit_macros[mname[:-9]] = (line_no, rhs)
+        elif mname.endswith("_GPIO_MASK"):
+            gpio_mask_macros[mname[:-10]] = (line_no, rhs)
 
     verified_package_macros: set[str] = set()
+    prefix_bindings: dict[str, dict[str, Any]] = {}
     checked_pins = 0
 
     for line_no, clean_line in enumerate(code_lines, start=1):
@@ -249,6 +336,15 @@ def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None)
                     break
             else:
                 matched_signal_pins.add(pair)
+                matched_truth = next((t for t in truth_list if t.get("net") == claimed_net), None)
+                if matched_truth is not None:
+                    bind_prefix = ""
+                    if macro_name.endswith("_NUM"):
+                        bind_prefix = macro_name[:-4]
+                    elif macro_name.endswith("_PACKAGE_PIN"):
+                        bind_prefix = macro_name[:-12]
+                    if bind_prefix:
+                        prefix_bindings[bind_prefix] = matched_truth
 
     for pkg_name, (pkg_line, pkg_raw) in package_pins.items():
         if pkg_name in verified_package_macros:
@@ -263,11 +359,95 @@ def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None)
                 f"UNVERIFIED_PACKAGE_PIN: 第 {pkg_line} 行独立封装宏 {pkg_name} 缺少对应的 @pinbridge 或 *_NUM 绑定"
             )
 
+    # 4. 交叉校验同前缀派生 GPIO 宏（PORT / BIT / MASK 与移位位宽安全、专用脚禁定义）
+    gpio_checked = 0
+    gpio_errors = 0
+    gpio_skipped_unmapped = 0
+    for bind_prefix, truth_pin in prefix_bindings.items():
+        port_info = gpio_port_macros.get(bind_prefix)
+        bit_info = gpio_bit_macros.get(bind_prefix)
+        mask_info = gpio_mask_macros.get(bind_prefix)
+        if not (port_info or bit_info or mask_info):
+            continue
+        pin_name = str(truth_pin.get("pin_name") or "")
+        if truth_pin.get("software_gpio") is False:
+            had_err = False
+            for suffix, info in (("_GPIO_PORT", port_info), ("_GPIO_BIT", bit_info), ("_GPIO_MASK", mask_info)):
+                if info:
+                    ln, _ = info
+                    errors.append(
+                        f"FORBIDDEN_DEDICATED_GPIO_MACRO: 第 {ln} 行专用硬件脚 {pin_name} 禁止定义 GPIO 宏 {bind_prefix}{suffix}"
+                    )
+                    had_err = True
+            if had_err:
+                gpio_errors += 1
+            continue
+
+        exp = parse_gpio_port_bit(pin_name)
+        if exp is not None:
+            exp_port, exp_bit = exp
+            gpio_checked += 1
+            pin_had_err = False
+            if port_info:
+                ln, raw_port = port_info
+                _, actual_port = _normalize_macro_pin_literal(raw_port, False)
+                if actual_port != exp_port:
+                    errors.append(
+                        f"GPIO_PORT_MISMATCH: 第 {ln} 行宏 {bind_prefix}_GPIO_PORT 预期 '{exp_port}'，实际 '{actual_port}'"
+                    )
+                    pin_had_err = True
+            if bit_info:
+                ln, raw_bit = bit_info
+                actual_bit = _parse_gpio_bit_literal(raw_bit)
+                if actual_bit != exp_bit:
+                    errors.append(
+                        f"GPIO_BIT_MISMATCH: 第 {ln} 行宏 {bind_prefix}_GPIO_BIT 预期 {exp_bit}，实际 '{raw_bit.strip()}'"
+                    )
+                    pin_had_err = True
+            if mask_info:
+                ln, raw_mask = mask_info
+                width_ok, mask_val, width_err = _parse_gpio_mask_expr(raw_mask)
+                if not width_ok:
+                    errors.append(
+                        f"{width_err}: 第 {ln} 行宏 {bind_prefix}_GPIO_MASK 移位位宽不安全（预期 1<<{exp_bit}，实际 '{raw_mask.strip()}'）"
+                    )
+                    pin_had_err = True
+                elif mask_val != (1 << exp_bit):
+                    errors.append(
+                        f"GPIO_MASK_MISMATCH: 第 {ln} 行宏 {bind_prefix}_GPIO_MASK 预期 1<<{exp_bit}，实际 '{raw_mask.strip()}'"
+                    )
+                    pin_had_err = True
+            if pin_had_err:
+                gpio_errors += 1
+        else:
+            gpio_skipped_unmapped += 1
+            if bit_info and mask_info:
+                bit_val = _parse_gpio_bit_literal(bit_info[1])
+                ln_m, raw_mask = mask_info
+                width_ok, mask_val, width_err = _parse_gpio_mask_expr(raw_mask)
+                if not width_ok:
+                    errors.append(
+                        f"{width_err}: 第 {ln_m} 行宏 {bind_prefix}_GPIO_MASK 移位位宽不安全（实际 '{raw_mask.strip()}'）"
+                    )
+                    gpio_errors += 1
+                elif bit_val is not None and 0 <= bit_val < 64 and mask_val != (1 << bit_val):
+                    errors.append(
+                        f"GPIO_MASK_MISMATCH: 第 {ln_m} 行宏 {bind_prefix}_GPIO_MASK 预期 1<<{bit_val}，实际 '{raw_mask.strip()}'"
+                    )
+                    gpio_errors += 1
+
     if expected_signal_pins and checked_pins == 0:
         errors.append("MISSING_PINBRIDGE_ANNOTATIONS: 未发现任何 @pinbridge 一致性校验标注")
 
     exp_count = len(expected_signal_pins)
-    coverage = round(len(matched_signal_pins) / exp_count, 4) if exp_count > 0 else 1.0
+    if exp_count > 0:
+        coverage: float | None = round(len(matched_signal_pins) / exp_count, 4)
+        coverage_applicable = True
+        coverage_display = f"{coverage * 100:.1f}% ({len(matched_signal_pins)}/{exp_count})"
+    else:
+        coverage = None
+        coverage_applicable = False
+        coverage_display = "无可核验信号脚 (0/0)"
     if matched_signal_pins != expected_signal_pins:
         missing = [f"{pin}/{net}" for pin, net in sorted(expected_signal_pins - matched_signal_pins)]
         errors.append(f"INCOMPLETE_SIGNAL_COVERAGE: 尚有 {len(missing)} 个已连信号引脚未覆盖: {', '.join(missing[:8])}")
@@ -277,6 +457,13 @@ def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None)
         "checked_pins": checked_pins,
         "expected_signal_pins": exp_count,
         "signal_coverage": coverage,
+        "coverage_applicable": coverage_applicable,
+        "coverage_display": coverage_display,
+        "gpio_mapping": {
+            "checked": gpio_checked,
+            "errors": gpio_errors,
+            "skipped_unmapped": gpio_skipped_unmapped,
+        },
         "errors": errors,
     }
 
