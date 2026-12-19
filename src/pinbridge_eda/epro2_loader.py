@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import json
 import re
+import struct
 import tempfile
 import zipfile
 import zlib
@@ -115,6 +116,46 @@ def _read_zip_member_bounded(zf: zipfile.ZipFile, info: zipfile.ZipInfo, max_byt
     return b"".join(chunks)
 
 
+def _validate_raw_zip_names(zf: zipfile.ZipFile, infos: list[zipfile.ZipInfo]) -> None:
+    """只读实际条目的文件名字段，避免 ZipInfo.filename 在 NUL 处截断。"""
+    fp = zf.fp
+    if fp is None:
+        raise Epro2FormatError(".epro2 归档已关闭。")
+
+    def check_name(length: int) -> None:
+        name = fp.read(length)
+        if len(name) != length:
+            raise Epro2FormatError(".epro2 归档文件名不完整。")
+        if b"\x00" in name:
+            raise Epro2FormatError(".epro2 归档文件名含空字节。", code="EPRO2_ZIP_SLIP")
+
+    # zipfile 已解析 Zip64 和前置数据偏移。按中央目录顺序读取，跳过扩展字段和注释。
+    position = fp.tell()
+    try:
+        fp.seek(zf.start_dir)
+        for _ in infos:
+            header = fp.read(zipfile.sizeCentralDir)
+            if len(header) != zipfile.sizeCentralDir or not header.startswith(zipfile.stringCentralDir):
+                raise Epro2FormatError(".epro2 中央目录条目损坏。")
+            name_len, extra_len, comment_len = struct.unpack_from("<HHH", header, 28)
+            check_name(name_len)
+            fp.seek(extra_len + comment_len, 1)
+
+        for info in infos:
+            if not 0 <= info.header_offset <= zf.start_dir - zipfile.sizeFileHeader:
+                raise Epro2FormatError(".epro2 本地文件头偏移越界。")
+            fp.seek(info.header_offset)
+            header = fp.read(zipfile.sizeFileHeader)
+            if len(header) != zipfile.sizeFileHeader or not header.startswith(zipfile.stringFileHeader):
+                raise Epro2FormatError(".epro2 本地文件头损坏。")
+            name_len, extra_len = struct.unpack_from("<HH", header, 26)
+            if fp.tell() + name_len + extra_len > zf.start_dir:
+                raise Epro2FormatError(".epro2 本地文件头长度越界。")
+            check_name(name_len)
+    finally:
+        fp.seek(position)
+
+
 def _validate_epro2_archive(zf: zipfile.ZipFile) -> tuple[zipfile.ZipInfo, zipfile.ZipInfo | None]:
     """整包扫描并校验 ZIP 安全边界，返回主 .epru 条目与可选 project2.json 条目。"""
     infos = zf.infolist()
@@ -124,6 +165,7 @@ def _validate_epro2_archive(zf: zipfile.ZipFile) -> tuple[zipfile.ZipInfo, zipfi
             code="EPRO2_TOO_LARGE",
         )
 
+    _validate_raw_zip_names(zf, infos)
     total_uncompressed = 0
     epru_candidates: list[tuple[int, str, zipfile.ZipInfo]] = []
     project2_info: zipfile.ZipInfo | None = None

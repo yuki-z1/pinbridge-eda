@@ -2464,6 +2464,19 @@ class TestTopologyEngine(unittest.TestCase):
         self.assertEqual(pin["role"], "GPIO")
         self.assertFalse(_is_ground_net("s1:GND:N$2"))
 
+    def test_rail_presence_status_is_gpio_but_supply_is_power(self):
+        from pinbridge_eda.topology_engine import extract_mcu_pinmap
+
+        for net, role in (("VBUS_PRESENT_N", "GPIO"), ("VBUS", "POWER"), ("VBUS_PRESENTLY", "POWER")):
+            with self.subTest(net=net):
+                sheet = self._wire_sheet()
+                sheet["wire_segments"][0]["net"] = net
+                topology = build_project_topology({"schematics": [sheet]})
+                pin, = extract_mcu_pinmap(topology, "U1")["pins"]
+                self.assertEqual(pin["net"], net)
+                self.assertEqual(pin["role"], role)
+                self.assertEqual(pin["software_gpio"], role == "GPIO")
+
     def test_unsplit_wire_t_junction(self):
         from pinbridge_eda.topology_engine import run_schematic_diagnostics
 

@@ -53,9 +53,8 @@ class ProjectFormatTests(TemporaryCase):
                 self.assertTrue(result["project_health"]["is_orphan_index"])
                 self.assertEqual(result["project_health"]["status"], "incomplete")
                 codes = {w["code"] for w in result["warnings"]}
-                self.assertEqual("INVALID_INDEX_JSON" in codes, raw != b"{}")
+                self.assertEqual("INVALID_INDEX_JSON" in codes, raw in (b"", b'{"profile":'))
 
-    @unittest.expectedFailure  # eprj3_parser only catches JSONDecodeError.
     def test_invalid_index_encoding_is_diagnostic(self):
         index = self.root / "project.eprj3"
         index.write_bytes(b'{"name":"\xff"}')
@@ -114,12 +113,29 @@ class ProjectFormatTests(TemporaryCase):
             loader._validate_zip_entry_name("data\x00.txt")
         self.assertEqual(caught.exception.code, "EPRO2_ZIP_SLIP")
 
-    @unittest.expectedFailure  # ZipInfo.filename truncates the original name at NUL.
     def test_nul_in_actual_zip_directory(self):
         head = row("DOCHEAD", "head", docType="SCH_PAGE", uuid="page").encode()
         archive = self.archive(head, extra="safe!hidden")
-        archive.write_bytes(archive.read_bytes().replace(b"safe!hidden", b"safe\x00hidden"))
-        self.assert_rejected(archive, "EPRO2_ZIP_SLIP")
+        data = archive.read_bytes()
+        local = data.index(b"safe!hidden")
+        central = data.rindex(b"safe!hidden")
+        self.assertNotEqual(local, central)
+        for offsets in ((local,), (central,), (local, central)):
+            with self.subTest(offsets=offsets):
+                modified = bytearray(data)
+                for offset in offsets:
+                    modified[offset + 4] = 0
+                archive.write_bytes(modified)
+                self.assert_rejected(archive, "EPRO2_ZIP_SLIP")
+
+        # A prefixed Zip64 archive can contain NULs and header signatures outside names.
+        with patch.object(zipfile, "ZIP64_LIMIT", 1), zipfile.ZipFile(archive, "w") as zf:
+            extra = zipfile.ZipInfo("extra")
+            extra.comment = b"PK\x01\x02\x00"
+            zf.writestr(extra, b"PK\x03\x04\x00")
+            zf.writestr("sample.epru", head)
+        archive.write_bytes(b"prefix\x00" + archive.read_bytes())
+        self.assertEqual(parse_eprj3_project(archive)["source_format"], "epro2")
 
     def test_zero_bomb_rejected_before_read(self):
         archive = self.archive(bytes(10 * 1024 * 1024))
@@ -179,17 +195,25 @@ class PreprocessorTests(TemporaryCase):
         self.assertEqual(result["errors"], [])
         self.assertEqual(result["checked_pins"], 1)
 
-    @unittest.expectedFailure  # Raw tag scan includes string literals.
     def test_quoted_annotation_is_not_an_anchor(self):
-        result = self.verify('#define TEXT "/* @pinbridge pin=42 net=FAKE */"\n' + self.good)
-        self.assertEqual(result["errors"], [])
-        self.assertEqual(result["checked_pins"], 1)
+        fake = "/* @pinbridge pin=42 net=FAKE */"
+        for literal in (f'"{fake}"', rf'"\"{fake}\\"', rf"'\'{fake}'", f"// {fake}"):
+            with self.subTest(literal=literal):
+                result = self.verify(f"#define TEXT {literal}\n" + self.good)
+                self.assertEqual(result["errors"], [])
+                self.assertEqual(result["checked_pins"], 1)
+        self.assertEqual(self.verify(f'#define TEXT "{fake}"')["checked_pins"], 0)
 
-    @unittest.expectedFailure  # Physical lines are not spliced before macro matching.
     def test_continued_pin_definition(self):
-        result = self.verify(self.good.replace(" 10u", " \\\n 10u"))
-        self.assertEqual(result["errors"], [])
-        self.assertEqual(result["signal_coverage"], 1.0)
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=newline):
+                body = newline.join(["#if \\", "0", self.bad, "#elif 1", "// old \\", self.bad,
+                                     self.good.replace(" 10u", " \\" + newline + " 10u"), "#endif"])
+                result = self.verify(body)
+                self.assertEqual(result["errors"], [])
+                self.assertEqual(result["signal_coverage"], 1.0)
+                duplicate = self.verify(body + newline + self.good)
+                self.assertIn("第 12 行重复定义宏", str(duplicate["errors"]))
 
     def static_errors(self, source):
         header = self.root / "test.h"
@@ -203,9 +227,10 @@ class PreprocessorTests(TemporaryCase):
             with self.subTest(source=source):
                 self.assertTrue(self.static_errors(source))
 
-    @unittest.expectedFailure  # Static delimiter check does not validate comment termination.
     def test_unterminated_comment(self):
-        self.assertTrue(self.static_errors("int n; /* missing end"))
+        self.assertIn("未闭合的块注释", str(self.static_errors("int n; /* missing end")))
+        self.assertTrue(self.static_errors("int n; /\\\n* missing end"))
+        self.assertEqual(self.static_errors(r'''char *s = "\"/*"; int c = '/*'; // /*'''), [])
 
 
 class BoardTests(TemporaryCase):

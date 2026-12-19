@@ -1265,19 +1265,19 @@ def _parse_eprj3_directory(
         )
     else:
         try:
-            raw_meta = json.loads(index_files[0].read_text(encoding="utf-8"))
+            raw_meta = json.loads(index_files[0].read_text(encoding="utf-8-sig"))
             if isinstance(raw_meta, dict):
                 project_meta = raw_meta
             else:
                 project_meta = {"raw_index": raw_meta}
-        except json.JSONDecodeError as exc:
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             warnings.append(
                 asdict(
                     ParseWarning(
                         file=str(index_files[0]),
                         line=1,
                         code="INVALID_INDEX_JSON",
-                        message=f".eprj3 索引 JSON 解析失败: {exc.msg}",
+                        message=f".eprj3 索引 JSON 解析失败: {exc.msg if isinstance(exc, json.JSONDecodeError) else exc}",
                     )
                 )
             )

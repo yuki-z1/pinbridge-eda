@@ -7,84 +7,72 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 _GUARD_IFNDEF_RE = re.compile(r"^\s*#ifndef\s+([A-Za-z_][A-Za-z0-9_]*)\s*$", re.MULTILINE)
 _GUARD_DEFINE_RE = re.compile(r"^\s*#define\s+([A-Za-z_][A-Za-z0-9_]*)\b", re.MULTILINE)
 _ENDIF_RE = re.compile(r"^\s*#endif\b", re.MULTILINE)
 _DEFINE_LINE_RE = re.compile(r"^\s*#define\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+(.*))?$")
 _TAG_RE = re.compile(r"/\*\s*@pinbridge\s+pin=([^\s]+)\s+net=(.+?)\s*\*/")
-_COMMENT_STR_RE = re.compile(
-    r"//[^\n]*|/\*[\s\S]*?\*/|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'"
-)
 
 
-def _strip_c_comments_preserve_lines(header_text: str) -> tuple[list[str], list[bool]]:
-    """逐行剥离 C 单行/块注释（保留换行与字符串字面量），并标记每行行首是否处于多行块注释中。"""
-    n = len(header_text)
-    out: list[str] = []
-    line_starts_in_block: list[bool] = [False]
-    i = 0
-    in_block = False
-    in_str: str | None = None
+def _logical_lines(text: str) -> Iterator[tuple[int, str]]:
+    """先拼接反斜杠续行，行号指向逻辑行的首个物理行。"""
+    parts: list[str] = []
+    start = 1
+    lines = text.replace("\r\n", "\n").split("\n")
+    for number, line in enumerate(lines, 1):
+        if number < len(lines) and line.endswith("\\"):
+            parts.append(line[:-1])
+            continue
+        parts.append(line)
+        yield start, "".join(parts)
+        parts.clear()
+        start = number + 1
 
-    while i < n:
-        ch = header_text[i]
-        nxt = header_text[i + 1] if i + 1 < n else ""
-        if in_block:
-            if ch == "*" and nxt == "/":
-                out.extend((" ", " "))
-                in_block = False
-                i += 2
-            elif ch == "\n":
-                out.append("\n")
-                line_starts_in_block.append(True)
-                i += 1
-            else:
+
+def _scan_c(text: str, *, hide_literals: bool = False) -> tuple[list[str], dict[int, list[re.Match[str]]], int | None]:
+    """剥离注释，记录同一逻辑行内的真实标注和未闭合块注释的起始行。"""
+    code_lines: list[str] = []
+    tags: dict[int, list[re.Match[str]]] = {}
+    block_start = None
+    for number, line in _logical_lines(text):
+        out: list[str] = []
+        i = 0
+        while i < len(line):
+            if block_start is not None or line.startswith("/*", i):
+                end = line.find("*/", i if block_start is not None else i + 2)
                 out.append(" ")
+                if end < 0:
+                    block_start = block_start or number
+                    break
+                if block_start is None:
+                    tag = _TAG_RE.fullmatch(line, i, end + 2)
+                    if tag:
+                        tags.setdefault(number, []).append(tag)
+                block_start = None
+                i = end + 2
+            elif line.startswith("//", i):
+                break
+            elif line[i] in ('"', "'"):
+                start = i
+                quote = line[i]
                 i += 1
-        elif in_str is not None:
-            out.append(ch)
-            if ch == "\n":
-                line_starts_in_block.append(False)
-                in_str = None
-            elif ch == "\\" and i + 1 < n:
-                out.append(nxt)
-                if nxt == "\n":
-                    line_starts_in_block.append(False)
-                i += 2
-                continue
-            elif ch == in_str:
-                in_str = None
-            i += 1
-        else:
-            if ch == "/" and nxt == "*":
-                out.extend((" ", " "))
-                in_block = True
-                i += 2
-            elif ch == "/" and nxt == "/":
-                while i < n and header_text[i] != "\n":
-                    out.append(" ")
+                while i < len(line):
+                    ch = line[i]
                     i += 1
-            elif ch in ('"', "'"):
-                in_str = ch
-                out.append(ch)
-                i += 1
-            elif ch == "\n":
-                out.append("\n")
-                line_starts_in_block.append(False)
-                i += 1
+                    if ch == "\\":
+                        i += 1
+                    elif ch == quote:
+                        break
+                out.append(" " if hide_literals else line[start:i])
             else:
-                out.append(ch)
+                out.append(line[i])
                 i += 1
-
-    code_lines = "".join(out).splitlines()
-    raw_lines = header_text.splitlines()
-    while len(code_lines) < len(raw_lines):
-        code_lines.append("")
-    while len(line_starts_in_block) < len(raw_lines):
-        line_starts_in_block.append(False)
-    return code_lines, line_starts_in_block
+        # 续行占位，保证条件栈、标注和后续诊断使用同一物理行号。
+        code_lines.extend([""] * (number - 1 - len(code_lines)))
+        code_lines.append("".join(out))
+    return code_lines, tags, block_start
 
 
 def _normalize_macro_pin_literal(raw: str, is_digit_pin: bool) -> tuple[str, str]:
@@ -151,12 +139,11 @@ def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None)
             "errors": ["缺少主控 MCU 引脚拓扑数据，无法执行一致性校验"],
         }
 
-    raw_lines = header_text.splitlines()
-    code_lines, line_starts_in_block = _strip_c_comments_preserve_lines(header_text)
+    code_lines, tags, _ = _scan_c(header_text)
     inactive = _inactive_lines(code_lines)
     for number in inactive:
         code_lines[number - 1] = ""
-        raw_lines[number - 1] = ""
+        tags.pop(number, None)
     cleaned_header = "\n".join(code_lines)
 
     # 1. 头文件守卫检查（基于去注释文本）
@@ -200,8 +187,7 @@ def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None)
     verified_package_macros: set[str] = set()
     checked_pins = 0
 
-    for line_no, raw_line in enumerate(raw_lines, start=1):
-        clean_line = code_lines[line_no - 1]
+    for line_no, clean_line in enumerate(code_lines, start=1):
         def_m = _DEFINE_LINE_RE.match(clean_line)
         macro_name = ""
         if def_m:
@@ -211,10 +197,7 @@ def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None)
                     errors.append(f"第 {line_no} 行重复定义宏 {macro_name}")
                 seen_macros.add(macro_name)
 
-        for tag_m in _TAG_RE.finditer(raw_line):
-            # 忽略被多行块注释整体包裹的注释块（同时保留单行独立 /* @pinbridge ... */ 孤立标注检测）
-            if line_starts_in_block[line_no - 1] and not clean_line.strip():
-                continue
+        for tag_m in tags.get(line_no, []):
             if not def_m or macro_name == guard_macro or not (def_m[2] or "").strip():
                 errors.append(f"ORPHAN_PINBRIDGE: 第 {line_no} 行标注缺少对应宏定义")
                 continue
@@ -300,10 +283,13 @@ def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None)
 
 def _check_balanced_delimiters(code_text: str) -> list[str]:
     """忽略注释和字符串后检查 () 与 {} 是否配对平衡。"""
-    cleaned = _COMMENT_STR_RE.sub(" ", code_text)
+    code_lines, _, block_start = _scan_c(code_text, hide_literals=True)
+    cleaned = "\n".join(code_lines)
     stack: list[str] = []
     pairs = {")": "(", "}": "{"}
     errors: list[str] = []
+    if block_start is not None:
+        errors.append(f"第 {block_start} 行存在未闭合的块注释 /*")
     for ch in cleaned:
         if ch in ("(", "{"):
             stack.append(ch)
