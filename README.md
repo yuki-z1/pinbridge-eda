@@ -67,7 +67,7 @@ python3 -m pinbridge_eda pcb-view examples/04_pcb_layout_demo --out-dir outputs/
 | **2. 上电前电气风险核查** | 结合电平域与供电器件拓扑，排查 5V I²C 接 3.3V 引脚耐压、上下拉/去耦缺失、LDO 与保险丝隔离及专用硬件脚保护清单（标注仅供参考，通电与打样前需人工复核） |
 | **3. 外设驱动参考草稿** | 依据传感器/外设真实型号、总线极性与 `board_pins.h` 宏输出寄存器级初始化草稿。提示词禁止对 `BOOT0`/`NRST`/`SWD`/USB 等专用硬件脚做 GPIO 操作，导出后须逐脚检查模板 |
 | **4. BOM 贴片省费与改版排查** | 统计嘉立创基础库/扩展库占比并给出阻容合并与替代建议；在 V1→V2 改版中精准抓出主控换脚、换封装忘改立创 C 码（`FOOTPRINT_LCSC_MISMATCH`）并产出 `board_pins.patch` |
-| **5. 模型预设** | 12 家厂商、17 个预设条目，部分厂商提供双档对照 |
+| **5. 模型预设** | 12 家提供方 ID，示例评测矩阵 17 项（部分厂商提供双档对照） |
 | **6. PCB 图面检查** | `pcb-view` 离线渲染 PCB 2D SVG 实图，按坐标初筛同面重叠与丝印压焊盘。Web 工作台可查看整板与局部异常裁剪图。模型支持看图但本轮未执行 AI 实图复核时显示 `info` 横幅，不支持或能力未知时显示 `warn`。生成 SVG 不代表 AI 已视觉复核，几何初筛后仍需原生 DRC 与人工图面复核。 |
 
 2D PCB 检查用 200 mil 空间网格筛选候选对，再用分离轴定理（SAT）精确判定 45° 等非正交旋转焊盘的碰撞。历史测试中，含 600 个器件的合成板单次检查耗时 `11.18 ms`。
@@ -164,7 +164,7 @@ PinBridge-EDA 为大模型配备了一组**专供 AI 调用的确定性小工具
 
 ### 嘉立创官方 CLI（`lceda-pro`）能力边界与 PinBridge 互补定位
 
-只读差异探针以 `lceda-pro 4.1.128` 的 16 条命令帮助快照为历史基准。`pinbridge-probe --snapshot-cli` 采集帮助快照，`pinbridge-probe --diff-snapshot OLD` 对比当前 CLI，追加 `--new-snapshot NEW` 可离线对比两份快照。探针不预设通信协议。
+只读差异探针以 `lceda-pro 4.1.128` 的 **16 条帮助记录（含 15 条命令/子命令与 `--mcp` 全局选项帮助，全局选项共 3 个：`--help`、`--search`、`--mcp`）** 为历史基准。`pinbridge-probe --snapshot-cli` 采集帮助快照，`pinbridge-probe --diff-snapshot OLD` 对比当前 CLI，追加 `--new-snapshot NEW` 可离线对比两份快照。探针不预设通信协议。
 
 [在线实测存证](docs/cli_verification.json) 记录 `lceda-pro 4.1.123` 在联网表 `407,558` chars、`336` 在线图元、`SCH_Drc.check` 返回 `2` 条违规与 `doCrossProbeSelect` 高亮通过。以下 `4.1.126` 能力边界调查另计。
 
@@ -174,7 +174,7 @@ PinBridge-EDA 为大模型配备了一组**专供 AI 调用的确定性小工具
 | :--- | :--- | :--- |
 | **工程格式与打开方式** | 支持 `.eprj3` 索引文件打开与双向同步，`open --path` 需传入工程文件（传入目录报 `INVALID_ARGS`）；暂不支持直接通过 `open` 加载 `.epro2` / `.epro` 或通过命令行参数无头转换格式 | **离线原生直读 `.eprj3` 目录/索引与 `.epro2`/`.epru` 压缩包**（免先打开客户端另存），自动扣除符号 `CANVAS` 原点偏移并按单 `BOARD` 隔离解析；对旧版 V2 `.epro` 返回明确退出码与中文升级指引 |
 | **无头运行与会话依赖** | `doctor` 可零进程返回；`format validate` 支持离线校验单个 DOCHEAD 文本文件（`.esch2`/`.epcb2`，对 `.eprj3` 索引与二进制 `.epro2` 报 `UNSUPPORTED_FORMAT`），中文与空格路径均可正常识别；网表导出、`SCH_Drc` 与跨探针定位需先建立活跃客户端会话（纯 `--headless` 渲染器下 `doc external` 会报 `COMMAND_SPACE_NOT_READY`） | **纯离线确定性引擎无需启动客户端**即可完成全量拓扑提取、多页跨板体检与压缩输出；本机存在活跃图形会话时，显式执行 `analyze --live` 检查网表与 DRC，按需请求高亮。|
-| **上下文体积与嵌入式闭环** | 图形会话导出原生网表与图元体积较大（如四层板导出网表 `407,558` chars），侧重文档读写与编辑期 DRC，不负责单片机固件生成与 C 编译核验 | 将数 MB 原理图确定性压缩 **98%–99.7%**（保留引脚对端与 1/2 跳供电极性），补充大小写/拼写假连接、单端网、I²C 上拉与 SCH↔PCB 一致性检查，并生成带 `@pinbridge` 锚点的 `board_pins.h` + `sdcc`/`gcc` 编译校验闭环 |
+| **上下文体积与嵌入式闭环** | 图形会话导出原生网表与图元体积较大（如四层板导出网表 `407,558` chars），侧重文档读写与编辑期 DRC，不负责单片机固件生成与 C 编译核验 | 早期典型多页样例中，数 MB 原理图的字节缩减率为 **98%–99.7%**。本批 33 套真实工程的 `--compact` 字节缩减率 P50 为 **99.66%**、P90 为 **99.90%**（其中四层板 `rev3-4layer` 达 **99.90%**，详见下文统计表）。保留引脚对端与 1/2 跳供电极性，补充大小写/拼写假连接、单端网、I²C 上拉与 SCH↔PCB 一致性检查，并生成带 `@pinbridge` 锚点的 `board_pins.h` + `sdcc`/`gcc` 编译校验闭环 |
 
 ---
 
@@ -339,7 +339,7 @@ python -m pinbridge_eda generate examples/02_faulty_diagnostics_board --out outp
 诊断报告已写出: outputs\ex02_faulty\report.md
 ```
 
-上面输出中的在线核对需单独运行 `python -m pinbridge_eda analyze examples/02_faulty_diagnostics_board --live --json`。`generate` 不接受 `--live`。
+上方输出块为早期版本采集示例，旧提示泛指切换 `--live`。现行版本的 `generate` 不接受 `--live`，在线核对须单独运行 `python -m pinbridge_eda analyze examples/02_faulty_diagnostics_board --live --json`（`--json` 仅用于展示结果）。
 
 ### 3. 孤立 `.eprj3` 索引文件防呆（缺少配套 `sch/` 原理图目录，不误报主控缺失）
 
@@ -401,7 +401,7 @@ pinbridge-eda/
 │   └── 查看环境与依赖说明.txt
 ├── benchmarks/
 │   ├── README.md                  # 多厂商分层横向评测说明
-│   ├── models_matrix.example.json # 12 家厂商、17 个预设条目，部分厂商提供双档对照
+│   ├── models_matrix.example.json # 12 家厂商、17 项双档示例评测矩阵（CLI bench --list-providers 输出 12 个提供方 ID）
 │   └── run_benchmark.py           # 分层跑分脚本（压缩率/Pass@1/自修复/trace.json）
 ├── docs/
 │   ├── cli_verification.json      # 脱敏 CLI、在线网表/DRC 与画布高亮实测存证

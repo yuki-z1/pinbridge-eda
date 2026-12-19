@@ -131,7 +131,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -p "test_*.py" -v
 
 2D PCB 检查用 200 mil 空间网格筛选候选对，再用分离轴定理（SAT）精确判定 45° 等非正交旋转焊盘的碰撞。历史测试中，含 600 个器件的合成板单次检查耗时 `11.18 ms`。
 
-只读差异探针以 `lceda-pro 4.1.128` 的 16 条命令帮助快照为历史基准。`pinbridge-probe --snapshot-cli` 采集帮助快照，`pinbridge-probe --diff-snapshot OLD` 对比当前 CLI，追加 `--new-snapshot NEW` 可离线对比两份快照。探针不预设通信协议。
+只读差异探针以 `lceda-pro 4.1.128` 的 **16 条帮助记录（含 15 条命令/子命令与 `--mcp` 全局选项帮助，全局选项共 3 个：`--help`、`--search`、`--mcp`）** 为历史基准。`pinbridge-probe --snapshot-cli` 采集帮助快照，`pinbridge-probe --diff-snapshot OLD` 对比当前 CLI，追加 `--new-snapshot NEW` 可离线对比两份快照。探针不预设通信协议。
 
 CLI 与 Web 双入口已验证 `.epro2` / `.epru` 原包直读、Zip Slip 路径穿越防护与异常处理。加密包返回 `EPRO2_ENCRYPTED`，损坏包返回 `EPRO2_CORRUPTED`，旧版 V2 `.epro` 返回 `LEGACY_EPRO_UNSUPPORTED`。
 
