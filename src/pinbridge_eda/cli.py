@@ -55,10 +55,12 @@ def _resolve_active_session(explicit_session: str | None = None, project_path: s
         return explicit_session
     sessions = list_sessions()
     session = find_matching_session(sessions, project_path)
-    if not session and project_path is not None:
-        session = find_matching_session(sessions, None)
     if session:
         return str(session["sessionId"])
+    if project_path is not None:
+        raise LcedaBridgeError(
+            "未找到与目标工程匹配的活跃会话，请先在客户端打开目标工程或显式传入 --session <id>。"
+        )
     raise LcedaBridgeError("未发现可用的 lceda-pro 活跃会话，请先打开工程或传入 --session / --project")
 
 
@@ -376,10 +378,10 @@ def _cmd_generate(args: argparse.Namespace) -> int:
     if has_unconnected_mcu_suspect:
         compact["live_fallback_hint"] = (
             "主控解析连通率极端异常，可能存在未兼容的符号坐标变换或工程结构，"
-            "建议核对原图或改用嘉立创客户端导出网表（或追加 --live 核对）。"
+            '建议核对原图或先运行 python -m pinbridge_eda analyze "<工程路径>" --live 核对客户端实时网表。'
         )
     elif len(result["analysis"].get("parse_warnings") or []) >= 3:
-        compact["live_fallback_hint"] = "离线解析告警较多，建议先用 analyze --live 读取客户端实时网表核对。"
+        compact["live_fallback_hint"] = '离线解析告警较多，建议先运行 python -m pinbridge_eda analyze "<工程路径>" --live 核对客户端实时网表。'
 
     if args.json:
         print(json.dumps(compact, ensure_ascii=False, indent=2))
@@ -396,8 +398,6 @@ def _cmd_generate(args: argparse.Namespace) -> int:
                     print(f"  - {reason}")
                 if result.get("guidance_zh"):
                     print(f"处理建议: {result['guidance_zh']}")
-                if compact.get("live_fallback_hint"):
-                    print(f"提示: {compact['live_fallback_hint']}")
                 print(f"诊断报告已写出: {result['files'].get('report')}")
         else:
             ver = result.get("verification") or {}
@@ -420,6 +420,8 @@ def _cmd_generate(args: argparse.Namespace) -> int:
             )
             for label, fpath in (result.get("files") or {}).items():
                 print(f"  - {label}: {fpath}")
+        if compact.get("live_fallback_hint"):
+            print(f"提示: {compact['live_fallback_hint']}")
     return 0 if result.get("ok") else 1
 
 
@@ -506,7 +508,7 @@ def _cmd_diff(args: argparse.Namespace) -> int:
             except Exception as exc:  # Optional editor integration must not discard the offline result.
                 result["live_highlight"] = {"ok": False, "skipped": True, "error": str(exc)}
         else:
-            result["live_highlight"] = {"skipped": True, "reason": "无受影响器件或网络"}
+            result["live_highlight"] = {"ok": False, "skipped": True, "reason": "无受影响器件或网络"}
 
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -516,8 +518,11 @@ def _cmd_diff(args: argparse.Namespace) -> int:
             print("已写出 Diff 产物:")
             for k, v in result["files"].items():
                 print(f"  - {k}: {v}")
-        if result.get("live_highlight"):
-            print(f"编辑器联动高亮结果: {json.dumps(result['live_highlight'], ensure_ascii=False)}")
+        live = result.get("live_highlight")
+        if live and live.get("skipped"):
+            print(f"编辑器联动高亮已跳过（离线 Diff 结果已保留）：{live.get('error') or live.get('reason')}")
+        elif live:
+            print(f"编辑器联动高亮结果: {json.dumps(live, ensure_ascii=False)}")
     return 0
 
 

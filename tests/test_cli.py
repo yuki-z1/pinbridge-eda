@@ -13,8 +13,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 from pinbridge_eda.cli import main
-from test_diff_engine import _write_eprj3_variant
-from test_topology_engine import _build_synthetic_board
+
+if __package__:  # python -m unittest tests/test_cli.py
+    from . import test_eprj3_parser
+    from .test_diff_engine import _write_eprj3_variant
+    from .test_topology_engine import _build_synthetic_board
+else:  # unittest discover -s tests
+    import test_eprj3_parser
+    from test_diff_engine import _write_eprj3_variant
+    from test_topology_engine import _build_synthetic_board
 
 
 def _run_cli(argv: list[str]) -> tuple[int, str, str]:
@@ -39,16 +46,67 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertEqual(json.loads(out), {"ok": False, "code": expected, "error": str(error)})
             self.assertNotIn("private", out)
 
-    def test_session_prefers_project_then_falls_back(self):
+    def test_generate_suspect_hint_uses_analyze_live(self):
+        result = {
+            "ok": False, "blocked": True, "files": {"report": "report.md"},
+            "analysis": {"diagnostics": {"issues": [{"code": "MCU_UNCONNECTED_SUSPECT"}]}},
+        }
+        args = ["generate", "fake", "--out", "out"]
+        with patch("pinbridge_eda.cli.generate_firmware_bundle", return_value=result):
+            code, out, err = _run_cli([*args, "--json"])
+            self.assertEqual((code, err), (1, ""))
+            hint = json.loads(out)["live_fallback_hint"]
+            self.assertIn('analyze "<工程路径>" --live', hint)
+            self.assertNotIn("追加 --live", hint)
+            code, out, err = _run_cli(args)
+            self.assertEqual((code, err), (1, ""))
+            self.assertIn(hint, out)
+            self.assertNotIn("追加 --live", out)
+
+    def test_session_requires_match_when_project_specified(self):
         from pinbridge_eda import cli
 
         sessions = [{"sessionId": "home", "path": None},
                     {"sessionId": "other", "path": "other/board.eprj3"},
                     {"sessionId": "target", "path": "target/board.eprj3"}]
-        with patch.object(cli, "list_sessions", return_value=sessions):
+        with patch.object(cli, "list_sessions", return_value=sessions) as listed:
+            self.assertEqual(cli._resolve_active_session("explicit", "missing"), "explicit")
+            listed.assert_not_called()
             self.assertEqual(cli._resolve_active_session(None, "target"), "target")
-            self.assertEqual(cli._resolve_active_session(None, "missing"), "other")
+            with self.assertRaisesRegex(cli.LcedaBridgeError, "目标工程.*--session"):
+                cli._resolve_active_session(None, "missing")
             self.assertEqual(cli._resolve_active_session(), "other")
+
+    def test_diff_highlight_skipped_preserves_offline_result(self):
+        args = ["diff", "old", "new", "--highlight"]
+        sessions = [{"sessionId": "other", "path": "old/board.eprj3"}]
+        for targets, field, reason in (
+            ({"components": ["U1"]}, "error", "未找到与目标工程匹配的活跃会话"),
+            ({}, "reason", "无受影响器件或网络"),
+        ):
+            with (
+                self.subTest(targets=targets),
+                patch("pinbridge_eda.cli.diff_projects", return_value={"highlight_targets": targets}),
+                patch("pinbridge_eda.cli.render_diff_markdown", return_value="V1 → V2"),
+                patch("pinbridge_eda.cli.list_sessions", return_value=sessions),
+                patch("pinbridge_eda.cli.ensure_schematic_open") as open_page,
+                patch("pinbridge_eda.cli.highlight_targets") as highlight,
+            ):
+                code, out, err = _run_cli([*args, "--json"])
+                self.assertEqual((code, err), (0, ""))
+                payload = json.loads(out)
+                self.assertEqual(payload["highlight_targets"], targets)
+                live = payload["live_highlight"]
+                self.assertIs(live["ok"], False)
+                self.assertIs(live["skipped"], True)
+                self.assertIn(reason, live[field])
+                code, out, err = _run_cli(args)
+                self.assertEqual((code, err), (0, ""))
+                self.assertIn("V1 → V2", out)
+                self.assertIn("编辑器联动高亮已跳过（离线 Diff 结果已保留）", out)
+                self.assertIn(reason, out)
+                open_page.assert_not_called()
+                highlight.assert_not_called()
 
     def test_text_analysis_modes_and_live_errors(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -523,8 +581,6 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertFalse((ro_out / "board_pins.patch").exists())
 
     def test_cli_full_pipeline_with_epro2_archive_and_error_handling(self) -> None:
-        import test_eprj3_parser
-
         helper = test_eprj3_parser.TestEprj3Parser()
         v1_epru = helper._build_synthetic_epru_text("CliEpro2")
         v2_epru = v1_epru.replace('"value":"PA0"', '"value":"PA1"').replace('"value":"LED_STATUS"', '"value":"LED_V2"')
