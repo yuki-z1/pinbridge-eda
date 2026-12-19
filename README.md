@@ -353,7 +353,7 @@ SYNTAX_FALLBACK: {"ok": true, "compiler": null, "compiler_checked": false, "comp
 
 ## 目录结构
 
-截至当前 `HEAD`，11 个测试模块共 `230/230` 项自动化单元测试通过（其中 PCB 布局 26 项、拓扑引擎 41 项）。
+截至当前 `HEAD`，11 个测试模块共 `232/232` 项自动化单元测试通过（其中 PCB 布局 26 项、拓扑引擎 42 项、网页工作台 34 项）。
 
 ```text
 pinbridge-eda/

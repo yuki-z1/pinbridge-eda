@@ -727,6 +727,16 @@
   /* =========================================================
    * 6. 页面渲染：1. 电路体检
    * ========================================================= */
+  function pcbMismatchNotice(card, pcb) {
+    if (card.code !== "PCB_NET_MISMATCH" || !pcb) return "";
+    var total = pcb.mismatches_total ?? pcb.mismatch_count;
+    var shown = pcb.mismatches_shown ?? (Array.isArray(pcb.mismatches) ? pcb.mismatches.length : null);
+    if (total == null || shown == null || !(pcb.mismatches_truncated ?? (total > shown))) return "";
+    var text = [card.title, card.why, card.fix, card.meta].join(" ");
+    if (text.includes("截断") && text.includes(String(total)) && text.includes(String(shown))) return "";
+    return "<p>" + esc("共 " + total + " 处引脚网络差异，当前展示前 " + shown + " 处（已截断）") + "</p>";
+  }
+
   function renderCheckPage() {
     var incomplete = isIncompleteProject();
     $("p-check").classList.toggle("orphan-mode", incomplete);
@@ -829,6 +839,7 @@
         return '<article class="diag' + active + '" tabindex="0" data-diag="' + esc(it.id) + '" data-part="' + esc(it.target_part || "") + '" data-sev="' + esc(it.severity) + '">' +
           '<div class="diag-top">' + chip + "<h3>" + esc(it.title) + "</h3></div>" +
           "<p>" + esc(it.why) + "</p>" +
+          pcbMismatchNotice(it, ana.pcb_consistency) +
           '<p class="fix"><b>怎么改</b>' + esc(it.fix) + "</p>" +
           '<div class="diag-foot"><span class="mono">' + esc(it.meta) + "</span>" +
             (it.target_part ? '<button class="btn ghost sm" data-locate="' + esc(it.id) + '" data-part="' + esc(it.target_part) + '" type="button">定位</button>' : "") +
@@ -2108,6 +2119,14 @@
     return '<div class="empty">' + Array.from(new Set(messages.filter(Boolean))).map(esc).join("<br>") + "</div>";
   }
 
+  function pcbDemoNotice() {
+    var analysis = (S.analyzeData && S.analyzeData.analysis) || {};
+    var demo = [S.projectPath, analysis.project_name, analysis.project_root].some(function (value) {
+      return /(?:^|[\\/])04_pcb_layout_demo(?:[\\/]|$)/i.test(value || "");
+    });
+    return demo ? '<p class="sub">轻量合成演示样例（仅用于验证 2D 渲染与排版规则，非客户端原生导出）</p>' : "";
+  }
+
   function renderPcbLayoutPanel() {
     var toggle = $("btnPcbPanelToggle"), content = $("pcbPanelContent");
     var banner = $("pcbVisionBanner"), badge = $("pcbPanelBadge");
@@ -2115,19 +2134,20 @@
     toggle.setAttribute("aria-expanded", String(S.pcbPanelOpen));
     $("pcbPanelBody").classList.toggle("hidden", !S.pcbPanelOpen);
     var layout = S.analyzeData && S.analyzeData.layout_check;
+    var notice = pcbDemoNotice();
     var skipped = layout ? layout.has_pcb === false || layout.pcb_skipped :
       S.analyzeData && S.analyzeData.analysis && S.analyzeData.analysis.pcb_skipped;
     renderVisionNoticeBanner(layout, banner);
     if (layout && layout.render_failed === true) {
       badge.className = "chip warn";
       badge.textContent = "渲染失败";
-      content.innerHTML = pcbFailureHtml(layout);
+      content.innerHTML = notice + pcbFailureHtml(layout);
       return;
     }
     if (!layout || skipped || !layout.has_pcb) {
       badge.className = "chip";
       badge.textContent = skipped ? "无 PCB · 已跳过" : "待体检";
-      content.innerHTML = '<div class="empty">' + (skipped ?
+      content.innerHTML = notice + '<div class="empty">' + (skipped ?
         "当前工程未包含 .epcb2 板图，已跳过 PCB 2D 实图与排版体检。原理图体检与固件生成可正常进行。" :
         "载入工程并完成体检后，可在此查看整板与局部异常。") + '</div>';
       return;
@@ -2144,7 +2164,7 @@
     var title = crop ? "局部异常 #" + crop.index : "整板总览";
     var summary = '器件重叠 ' + Number(counts.overlap || 0) + ' 条 · 丝印压焊盘 ' +
       Number(counts.silkscreen_on_pad || 0) + ' 条';
-    content.innerHTML = '<div class="pcb-toolbar"><div class="seg" id="pcbViewSeg">' +
+    content.innerHTML = notice + '<div class="pcb-toolbar"><div class="seg" id="pcbViewSeg">' +
       '<button type="button" data-pcb-view="overview" class="' + (crop ? "" : "active") + '">整板总览</button>' +
       '<button type="button" data-pcb-view="crop" class="' + (crop ? "active" : "") + '"' +
       (first ? "" : " disabled") + '>局部异常视口</button></div>' +
@@ -2230,27 +2250,27 @@
 
   function renderLayoutPage() {
     var box = $("layBox");
+    var preview = pcbDemoNotice();
     if (!S.layOn) {
-      box.innerHTML = '<div class="empty"><b>图面体检已停用</b>主流程不受影响，体检、代码生成与校验均可正常运行。</div>';
+      box.innerHTML = preview + '<div class="empty"><b>图面体检已停用</b>主流程不受影响，体检、代码生成与校验均可正常运行。</div>';
       return;
     }
     if (!S.layData) {
-      box.innerHTML = '<div class="empty"><b>正在准备图面体检数据…</b></div>';
+      box.innerHTML = preview + '<div class="empty"><b>正在准备图面体检数据…</b></div>';
       return;
     }
     var layout = S.layData.layout_check || {};
     if (S.layKind === "pcb" && layout.render_failed === true) {
-      box.innerHTML = renderVisionNoticeBanner(layout) + '<span class="chip warn">渲染失败</span>' + pcbFailureHtml(layout);
+      box.innerHTML = preview + renderVisionNoticeBanner(layout) + '<span class="chip warn">渲染失败</span>' + pcbFailureHtml(layout);
       return;
     }
     if (S.layKind === "pcb" && (S.layData.pcb_skipped || S.layData.has_pcb === false || layout.pcb_skipped || layout.has_pcb === false)) {
-      box.innerHTML = '<div class="empty"><b>当前工程未含 PCB 板图（已跳过 PCB 检查）</b>' +
+      box.innerHTML = preview + '<div class="empty"><b>当前工程未含 PCB 板图（已跳过 PCB 检查）</b>' +
         esc(S.layData.message || "仅包含原理图时，主流程完全正常，无需阻断。") + "</div>";
       return;
     }
-    var preview = "";
     if (S.layKind === "pcb") {
-      preview = renderVisionNoticeBanner(S.layData.layout_check);
+      preview += renderVisionNoticeBanner(S.layData.layout_check);
       if (layout.overview_url) {
         preview += '<div class="pcb-stage pcb-preview"><div class="pcb-stage-scroll">' +
           '<img class="pcb-svg-img" src="' + esc(layout.overview_url) + '" alt="PCB 整板总览">' +

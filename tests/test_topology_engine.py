@@ -166,6 +166,39 @@ class TestTopologyEngine(unittest.TestCase):
                     self.assertEqual(role, expected)
                     self.assertIs(_is_software_gpio(name, "N$1", role), False)
 
+    def test_vcl_md_swc_roles_and_gpio_aliases(self):
+        from pinbridge_eda.topology_engine import _classify_signal_role, _is_software_gpio
+
+        for name, net, expected, gpio in (
+            ("VCL", "s0:P1:N$1", "POWER", False),
+            ("PA0/VCL", "LED_CTRL", "LED", True),
+            ("MD", "N$1", "RESET_BOOT", False),
+            ("P201/MD", "MD", "RESET_BOOT", False),
+            ("P201/MD", "BOOT", "RESET_BOOT", False),
+            ("P201/MD", "BOOT0", "RESET_BOOT", False),
+            ("P201/MD", "LED_CTRL", "LED", True),
+            ("P201/MD", "MD_LED", "LED", True),
+            ("P201/MD", "REBOOT_LED", "LED", True),
+            ("P201/MD", "BOOT1", "GPIO", True),
+            ("P201/MD", "CMD_TX", "UART", True),
+            ("P201/MD", None, "UNCONNECTED", True),
+            ("SWC", "SWC", "SWD", False),
+            ("SWC", "N$1", "SWD", False),
+            ("PA1/SWC", "SWC", "SWD", False),
+            ("PA1/OSC_IN", "SWC", "SWD", False),
+            ("GPIO4", "SWC", "SWD", False),
+            ("PA1/SWC", "SWC_LED", "LED", True),
+            ("GPIO4", "SW_BTN", "BUTTON", True),
+            ("CMD_TX", "N$1", "UART", True),
+            ("MD_LED", "N$1", "LED", True),
+            ("SWC_LED", "N$1", "LED", True),
+            ("VCL_STATUS", "N$1", "GPIO", True),
+        ):
+            with self.subTest(pin=name, net=net):
+                role = _classify_signal_role(name, net, [])
+                self.assertEqual(role, expected)
+                self.assertIs(_is_software_gpio(name, net, role), gpio)
+
     def test_dedicated_pin_tokens_preserve_general_purpose_signals(self):
         from pinbridge_eda.topology_engine import _classify_signal_role, _is_software_gpio
 

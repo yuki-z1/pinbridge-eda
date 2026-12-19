@@ -250,7 +250,7 @@ class WebServerTest(unittest.TestCase):
         self.assertEqual(original, path.read_bytes())
         self.assertEqual(files, set(path.parent.iterdir()))
 
-    def test_workbench_state_in_node(self):
+    def _run_workbench_in_node(self, checks):
         import shutil
         import subprocess
 
@@ -258,12 +258,8 @@ class WebServerTest(unittest.TestCase):
         if not node:
             self.skipTest("Node unavailable")
         js = self._get("/app.js")[2].decode()
-        contract = (SRC / "pinbridge_eda/web/static/UI_CONTRACT.md").read_text("utf-8")
-        for hook in ("#btnExportSingle", "#btnExportZip", "render_failed", "error_message"):
-            self.assertIn(hook, contract)
-        for hook in ("#btnDl", "#uncfgList"):
-            self.assertNotIn(hook, contract)
         # Replace only startup in memory so the test exercises the real closure.
+        self.assertIn("  init();", js)
         script = js.replace("  init();", r"""
 const assert = require("node:assert/strict");
 const nodes = {}, timers = [], notices = [];
@@ -277,6 +273,62 @@ const setTimeout = fn => timers.push(fn);
 renderTop = renderCodePage = () => {};
 toast = msg => notices.push(msg);
 const result = name => ({analysis:{project_name:name,project_health:{has_schematics:true}}});
+""" + checks)
+        subprocess.run([node, "-"], input=script, encoding="utf-8", check=True, timeout=10)
+
+    def test_pcb_notices_in_node(self):
+        self._run_workbench_in_node(r"""
+function diagnostics(pcb, why = "网络差异", code = "PCB_NET_MISMATCH") {
+  S.analyzeData = result("board");
+  S.analyzeData.analysis.pcb_consistency = pcb;
+  S.analyzeData.diagnostics_cards = [{code, why, severity:"warn", id:"diag_1"}];
+  renderCheckPage();
+  return $("diagList").innerHTML;
+}
+const pcb = {mismatches_total:23, mismatches_shown:10, mismatches_truncated:true,
+  mismatch_count:2, mismatches:[{},{}]};
+assert.match(diagnostics(pcb), /共 23 处引脚网络差异，当前展示前 10 处（已截断）/);
+assert.doesNotMatch(diagnostics({...pcb, mismatches_truncated:false}), /截断/);
+assert.doesNotMatch(diagnostics(pcb, "其他问题", "OTHER"), /截断/);
+const summary = "引脚网络不匹配 23 处（已截断，展示前 10 处）";
+assert.equal(diagnostics({...pcb, summary_zh:summary}, summary).split("截断").length, 2);
+assert.match(diagnostics({mismatch_count:5, mismatches:[{},{}]}), /共 5 处.*前 2 处（已截断）/);
+assert.doesNotMatch(diagnostics({mismatch_count:2, mismatches:[{},{}]}), /截断/);
+assert.doesNotMatch(diagnostics(undefined), /截断/);
+assert.match(diagnostics({...pcb, mismatches_total:"<x>", mismatches_shown:"<y>"}), /&lt;x&gt;.*&lt;y&gt;/);
+
+S.layKind = "pcb";
+S.layOn = true;
+const demo = "04_pcb_layout_demo";
+const notice = "轻量合成演示样例（仅用于验证 2D 渲染与排版规则，非客户端原生导出）";
+$("pcbSvgImg").parentNode = {style:{}};
+function checkDemo(path, name, root, visible) {
+  S.projectPath = path;
+  S.analyzeData = result(name);
+  S.analyzeData.analysis.project_root = root;
+  S.layData = {layout_check:{has_pcb:true, overview_url:"board.svg"}};
+  S.analyzeData.layout_check = S.layData.layout_check;
+  renderPcbLayoutPanel();
+  renderLayoutPage();
+  for (const id of ["pcbPanelContent","layBox"]) {
+    assert.equal($(id).innerHTML.includes(notice), visible, id);
+    assert.match($(id).innerHTML, /board\.svg/);
+  }
+}
+checkDemo("examples\\" + demo + "\\", "board", "", true);
+checkDemo("examples/other", "other", "", false);
+checkDemo("", demo, "", true);
+checkDemo("", "board", "examples/" + demo, true);
+checkDemo("examples/" + demo + "_copy", "board", "", false);
+""")
+
+    def test_workbench_state_in_node(self):
+        contract = (SRC / "pinbridge_eda/web/static/UI_CONTRACT.md").read_text("utf-8")
+        for hook in ("#btnExportSingle", "#btnExportZip", "render_failed", "error_message"):
+            self.assertIn(hook, contract)
+        for hook in ("#btnDl", "#uncfgList"):
+            self.assertNotIn(hook, contract)
+        self._run_workbench_in_node(r"""
 (async () => {
   let resolveOld, rejectOld, finishGen;
   Api.generate = p => Promise.resolve({name:p});
@@ -381,7 +433,6 @@ const result = name => ({analysis:{project_name:name,project_health:{has_schemat
   assert.equal(S.layData.tag,"newLay");
 })().catch(err => { console.error(err); process.exitCode=1; });
 """)
-        subprocess.run([node, "-"], input=script, encoding="utf-8", check=True, timeout=10)
 
     def test_pcb_svg_endpoints(self):
         payload = self._pcb_project()

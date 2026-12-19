@@ -996,13 +996,19 @@ def _has_signal_token(text: str, keywords: tuple[str, ...]) -> bool:
 def _has_hw_token(text: str, keywords: tuple[str, ...]) -> bool:
     """按英文/数字边界匹配硬件引脚功能关键字。"""
     upper = str(text or "").upper()
-    return any(re.search(rf"(?<![A-Z0-9]){re.escape(kw)}(?![A-Z0-9])", upper) for kw in keywords)
+    for kw in keywords:
+        # 短功能名须独立出现，避免把 MD_LED、SWC_LED、VCL_STATUS 当作专用脚。
+        boundary = "[A-Z0-9_]" if kw in {"MD", "SWC", "VCL"} else "[A-Z0-9]"
+        if re.search(rf"(?<!{boundary}){re.escape(kw)}(?!{boundary})", upper):
+            return True
+    return False
 
 
-_GPIO_ALIAS_RE = re.compile(r"^(?:P[A-K]\d{1,2}|GPIO\d{1,3}|IO\d{1,2}|P\d\.\d{1,2})$", re.IGNORECASE)
+_GPIO_ALIAS_RE = re.compile(r"^(?:P[A-K]\d{1,2}|GPIO\d{1,3}|IO\d{1,2}|P\d\.\d{1,2}|P\d{3})$", re.IGNORECASE)
 _DEBUG_HW_TOKENS = (
     "SWDIO",
     "SWCLK",
+    "SWC",
     "SWO",
     "JTAG",
     "JTMS",
@@ -1146,6 +1152,8 @@ def _is_software_gpio(
     """结合复用能力与实际连接外设/网络判断引脚是否允许软件 GPIO 操作。"""
     if role in {"POWER", "RF", "ANALOG"}:
         return False
+    if role == "RESET_BOOT" and _has_hw_token(pin_name, ("MD",)):
+        return False
 
     peers_list = peers or []
     segments = [seg.strip() for seg in re.split(r"[/\\,\s]+", str(pin_name or "")) if seg.strip()]
@@ -1174,7 +1182,7 @@ def _is_software_gpio(
         if is_osc_net or any(_is_crystal_peer(p) for p in peers_list):
             return False
         if not has_debug_alias:
-            return True
+            return role != "SWD"
 
     if has_debug_alias:
         is_dbg_net = _has_hw_token(net_str, _DEBUG_HW_TOKENS + ("SWD", "DBG", "DEBUG"))
@@ -1224,10 +1232,13 @@ def _classify_signal_role(
         return "RF"
     has_alias = _has_gpio_alias(pin_name)
     if not has_alias:
-        if _has_hw_token(pin_name, ("VSW", "VFBSW")):
+        if _has_hw_token(pin_name, ("VSW", "VFBSW", "VCL")):
             return "POWER"
         if _has_hw_token(pin_name, ("VREF_ADC", "VREFHI", "VREFLO")):
             return "ANALOG"
+    has_md = _has_hw_token(pin_name, ("MD",))
+    if has_md and (not has_alias or _has_hw_token(net_name, ("MD", "BOOT", "BOOT0"))):
+        return "RESET_BOOT"
     if not net_name:
         return "UNCONNECTED"
     combined = f"{pin_name} {net_name}".upper()
@@ -1258,7 +1269,9 @@ def _classify_signal_role(
             and not is_periph_net
         ):
             return "SWD"
-    elif any(k in combined for k in ("SWDIO", "SWCLK", "SWD", "JTAG", "TMS", "TCK")):
+    elif _has_hw_token(combined, ("SWC",)) or any(
+        k in combined for k in ("SWDIO", "SWCLK", "SWD", "JTAG", "TMS", "TCK")
+    ):
         return "SWD"
     if _has_signal_token(combined, ("SCL", "SDA", "I2C")):
         return "I2C"
@@ -1273,7 +1286,8 @@ def _classify_signal_role(
             return "CLOCK"
     elif any(k in combined for k in ("OSC", "XTAL", "HSE", "LSE")):
         return "CLOCK"
-    if any(k in combined for k in ("NRST", "RESET", "RST", "BOOT")):
+    # MD 复用脚已按网络词元判定，不能再因 REBOOT_LED 等子串命中 BOOT。
+    if any(k in combined for k in ("NRST", "RESET", "RST")) or (not has_md and "BOOT" in combined):
         return "RESET_BOOT"
     if any(k in combined for k in ("KEY", "BTN", "BUTTON")) or any(p.startswith("SW") for p in peer_designators):
         return "BUTTON"
