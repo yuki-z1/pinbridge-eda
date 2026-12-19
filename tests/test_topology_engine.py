@@ -166,6 +166,22 @@ class TestTopologyEngine(unittest.TestCase):
                     self.assertEqual(role, expected)
                     self.assertIs(_is_software_gpio(name, "N$1", role), False)
 
+    def test_vcap_power_pins_preserve_gpio_aliases_and_signal_names(self):
+        from pinbridge_eda.topology_engine import _classify_signal_role, _is_software_gpio
+
+        for name in ("VCAP", "VCAP1", "VCAP2", "VCAP_1", "VCAP_2", "vcap_12"):
+            with self.subTest(pin=name):
+                role = _classify_signal_role(name, "N$1", [])
+                self.assertEqual(role, "POWER")
+                self.assertIs(_is_software_gpio(name, "N$1", role), False)
+
+        for name in ("PA1/VCAP", "VCAP_2/GPIO4", "VCAP_MON", "VCAP_ADC", "VCAP_EN",
+                     "VCAP_LED", "VCAP1_MON", "ADC_VCAP"):
+            with self.subTest(pin=name):
+                role = _classify_signal_role(name, "N$1", [])
+                self.assertNotEqual(role, "POWER")
+                self.assertIs(_is_software_gpio(name, "N$1", role), True)
+
     def test_vcl_md_swc_roles_and_gpio_aliases(self):
         from pinbridge_eda.topology_engine import _classify_signal_role, _is_software_gpio
 

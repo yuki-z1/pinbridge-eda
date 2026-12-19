@@ -10,7 +10,7 @@
 
 样例 01 历史按量评测从原始 `.esch2` 到紧凑模型 Prompt 为 `77,437 → 2,784 chars`，缩减 `96.4%`。CLI `--compact --json` 含元信息，须另按相同单位比较字符数或字节数。
 
-截至当前 `HEAD`，11 个测试模块共 `232/232` 项自动化单元测试通过（其中 PCB 布局 26 项、拓扑引擎 42 项、网页工作台 34 项）。
+11 个测试模块共 **`233/233`** 项通过，0 项 `expected failures`。其中 PCB 布局 26 项、拓扑引擎 43 项、网页工作台 34 项。
 
 ## 一、核心交付目标（G1–G5）
 
@@ -20,7 +20,7 @@
 | **G2** | `lceda-pro` CLI 实时连接、网表拓扑与假连接体检 | 20% | 成功探测 CLI、提取在线网表与 `SCH_Drc.check`，恢复精确原理图网表、识别主控引脚拓扑；检出大小写/近似拼写假连接且对对称通道 0 误报 | `eda_bridge.py`、`topology_engine.py`、`tests/test_topology_engine.py` 与 `docs/cli_verification.json`（在线 Protel2 网表 + DRC + 离线四层板全通） | ✅ 离线与在线实测全通 |
 | **G3** | 引脚头文件与自检代码生成 + 网表一致性校验 | 25% | 准确识别外设驱动极性，生成 `board_pins.h` 与 Bring-up 自检代码；确定性校验器断言 100% 匹配真实网表并通过 C 编译检查；无 MCU 板优雅跳过固件生成 | `firmware_gen.py`、`verifier.py`、`tests/test_firmware_gen_and_verifier.py` 及官方四层板实测（20/20 信号引脚 `100%` 覆盖、`sdcc` 编译通过） | ✅ 核心生成与门禁已完成 |
 | **G4** | 改版语义 Diff 固件同步、统一 CLI 与编辑器实时高亮 | 20% | 过滤坐标/ticket/匿名网络噪音提取 V1→V2 引脚与 BOM 变更并生成 `.patch`；注册统一 `pinbridge` CLI 并实测调用 `SCH_SelectControl` 实时高亮 | `diff_engine.py`、`cli.py`、`tests/test_diff_engine.py`、`tests/test_cli.py` 及 `docs/cli_verification.json`（真机 `doCrossProbeSelect`/`doSelectPrimitives` 实测通过） | ✅ 引擎、CLI 与真机高亮已完成 |
-| **G5** | 多厂商全球大模型横向实测与双形态交付 | 15% | 同一套测试用例横向实测申报的多家全球模型厂商（重点对比旗舰 vs 平价模型通过率，确保 ≥ 6 家全量通过）；公开 `examples/` 样例集、完善中文 `README`、`AGENTS.md`、`SKILL.md`、零依赖工作台与演示视频 | [benchmarks/results/benchmark_report.md](../benchmarks/results/benchmark_report.md)、[benchmark_summary.json](../benchmarks/results/benchmark_summary.json) 与 `benchmarks/results/traces/*_trace.json`（实测 `6` 家厂商 / `9` 个模型首轮 Pass@1 `100%` + `sdcc` 编译 `100%` 通过，`examples/01` 模型 Prompt 缩减率 `96.4%`）；演示视频 [`BV1krCizAE5V`](https://www.bilibili.com/video/BV1krCizAE5V/)；`examples/` + `AGENTS.md` + `SKILL.md` + `web/` + `232/232` 单测全绿 | ✅ 已完成（6 家厂商按量跑分 + 演示视频 + 全量单测全绿） |
+| **G5** | 多厂商全球大模型横向实测与双形态交付 | 15% | 同一套测试用例横向实测申报的多家全球模型厂商（重点对比旗舰 vs 平价模型通过率，确保 ≥ 6 家全量通过）；公开 `examples/` 样例集、完善中文 `README`、`AGENTS.md`、`SKILL.md`、零依赖工作台与演示视频 | [benchmarks/results/benchmark_report.md](../benchmarks/results/benchmark_report.md)、[benchmark_summary.json](../benchmarks/results/benchmark_summary.json) 与 `benchmarks/results/traces/*_trace.json`（实测 `6` 家厂商 / `9` 个模型首轮 Pass@1 `100%` + `sdcc` 编译 `100%` 通过，`examples/01` 模型 Prompt 缩减率 `96.4%`）；演示视频 [`BV1krCizAE5V`](https://www.bilibili.com/video/BV1krCizAE5V/)；`examples/` + `AGENTS.md` + `SKILL.md` + `web/` + `233/233` 单测全绿 | ✅ 已完成（6 家厂商按量跑分 + 演示视频 + 全量单测全绿） |
 
 ---
 
@@ -31,7 +31,7 @@
 | **输入** | `.eprj3` 工程目录（单/多页原理图与可选 PCB），或 V1/V2 对比工程 | `tests/test_eprj3_parser.py`、`tests/test_examples_and_benchmark.py` |
 | **EDA 操作** | 离线 `.eprj3` 拓扑解析与体检；显式 `analyze --live` 联动 `lceda-pro` 在联网表、`SCH_Drc` 与画布高亮 | `docs/cli_verification.json`、`tests/test_eda_bridge.py` |
 | **输出** | 离线 CLI 正常生成 `board_pins.h`、`bringup_test.c`、`report.md`。模型增强生成另含实际调用轨迹 `llm_trace.json`。Web 工作台导出按所选功能含 `verify_trace.log`。故障阻断仅出 `report.md`。PCB 图面检查输出整板及按问题裁剪的局部 SVG 与 JSON。Diff 输出 `diff_report.md` 与可选 `board_pins.patch`。 | `tests/test_web_server.py`、`tests/test_cli.py` |
-| **验收方法** | `@pinbridge` 100% 网表逐行核验 + 本机 `sdcc`/`gcc`/`clang` 编译（无编译器则静态语法检查） | 11 个模块，`232/232` 通过 |
+| **验收方法** | `@pinbridge` 100% 网表逐行核验 + 本机 `sdcc`/`gcc`/`clang` 编译（无编译器则静态语法检查） | 11 个模块，`233/233` 通过 |
 
 在仓库根目录任选一种环境复现。
 
@@ -58,6 +58,40 @@ PYTHONPATH=src python3 -m unittest discover -s tests -p "test_*.py" -v
 | `rev3-4layer`（四层参考板） | **RISC-V** (`CH32V203C8T6`) | 嘉立创官方仓库 `using-easyeda-cli-to-design-pcb-with-ai` (公开页面未检索到显式 License) | **294 器件 / 74 网络 / 717 焊盘 0 误报**，`20/20` 引脚 100% 覆盖、`sdcc` 0 报错；`JLCEDA Pro 4.1.123` 在联网表 `407,558` chars、`336` 在线图元与高亮实测通过（见 [cli_verification.json](cli_verification.json)） |
 | `pix-esp32-p4`（六层板历史实测） | RISC-V (`ESP32-P4`) | 硬件授权以立创开源硬件平台页面为准，配套固件仓 MIT | 7 页原理图 / 134 器件 / 80 网络 / 490 焊盘 0 差异 / 0 误报。`.epro2` 原包直读与展开 `.eprj3` 指标 100% 一致。`.esch2` `3,874,785` chars → `--compact` `11,925` chars（缩减 `99.69%`），`--compact --json` 含元信息 `11,988` chars。`generate` 与 `verify` 均退出码 0（`signal_coverage=100%`，`SDCC` 0 报错） |
 
+### 路径 B · 8 块跨架构真实板卡闭卷验证
+
+2026-12-19，Codex 交互式离线验证。8 块板的草稿均覆盖当时 **100%** 的已连接非 `POWER` 引脚，`verify` 最终均为 `compiled`，并通过 **SDCC 4.5.0** 独立 C89 编译。结果不计入路径 A 的厂商数、Pass@1、Token 成本或排行榜。
+
+| 板卡 | 主控 / 架构 | 存证覆盖 | 当前信号脚数 | 选板、来源与分类变更 |
+| :--- | :--- | ---: | ---: | :--- |
+| `rev3-4layer` | CH32V203C8T6 · RISC-V | 20/20 | 20 | 四层板，`easyeda/using-easyeda-cli-to-design-pcb-with-ai` |
+| `pix-esp32-p4` | ESP32-P4 · RISC-V | 34/34 | 35 | 六层板，配套固件 MIT。修正 `GPIO20` 误归电源 |
+| `DSP_C2000` | TMS320F280049C · C28x | 74/74 | 72 | `--board "280049核心板"`，`VSW`、`VFBSW` 归入 `POWER` |
+| `ESP32-S31` | ESP32-S31 | 67/67 | 67 | 9 页原理图 |
+| `RA6E2` | Renesas · Cortex-M33 | 37/37 | 36 | `VCL` 归入 `POWER` |
+| `MSPM0G3507` | TI · Cortex-M0+ | 58/58 | 58 | 按模块触点编号 |
+| `core-nrf52` | Nordic nRF52840 · Cortex-M4F | 34/34 | 34 | `--board "core-nrf52"` |
+| `STM32H723` | STM32H723VGT6 · Arm Cortex-M7 | 27/27 | 25 | MIT，Copyright Aleksey Scherbakov。48、73 脚 `VCAP` 归入 `POWER` |
+
+**草稿级实编译 ≠ 硬件上电放行。** 存证覆盖率按当时的网表计算，当前信号脚数取自本次 `analyze --compact` 复测。前四板记录为 0 次固件返修。RA6E2 首次验证因头文件引用的引号转义失败，修正后通过。未做目标平台链接、烧录或实板测试。
+
+本次逐脚复测中，STM32H723 的 48、73 脚均为 `POWER`、`software_gpio=false`，与 [ST 数据手册 DS13313 的 LQFP100 引脚表](https://www.st.com/resource/en/datasheet/stm32h723vg.pdf#page=63)一致。复用名 `PA1/VCAP` 和 `VCAP_MON` 等信号名不触发该规则。原报告中的 STM32H723 复位支路、ESP32-S31 的 TF 供电与 PCB 差异仍需人工核对。
+
+### 路径 B · 33 套可解析工程的输出体积与耗时
+
+34 个入口中，33 套均完成 `compact` 和 `review` 分析，0 崩溃。另 1 个旧版 `.epro` 在 `compact` 下按预期返回 `LEGACY_EPRO_UNSUPPORTED`（退出码 2），不计入分位。
+
+| 模式 | 字节压缩比 P50 | P50 缩减率 | P90 压缩比 | 最大压缩比 | 耗时 P50 | 耗时 P90 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `compact` | **291.60×** | 99.66% | **998.47×** | 2,936.82× | **338.64 ms** | 722.73 ms |
+| `review` | **169.01×** | 99.41% | **499.94×** | 828.31× | **349.67 ms** | 896.10 ms |
+
+按原始文本与 CLI JSON 输出的 UTF-8 字节数之比计算。分格式 P50（`compact` / `review`）为 `.eprj3` 原理图 11 套 **113.53× / 71.79×**，`.epro2` 解压文本 22 套 **470.54× / 222.25×**。同进程 CLI 入口计时，每套每档各一次，不含解释器启动。字节缩减率不能直接换算成 Token 或费用。
+
+- 样本含 5 个公开样例、2 个参考工程和 27 个仓外入口。故障样例正常返回 2 条诊断错误，计入可解析工程。多板包按默认板分析，与上表显式选板的口径分开。
+- 分子取 `sch/` 下全部 `.esch2`，或包内全部 `.epru` 与 `.json` 解压字节。分母保留标准输出的缩进、路径字段和末尾 LF。两组原文范围不同。
+- Windows、Python 3.15.2，计时含解析、序列化、内存输出与首次导入。每套等权，P90 取排序后从零起算的第 28.8 位线性插值。耗时分位反映工程间差异。
+
 ---
 
 ## 四、适用边界与异常处理实测证据（真实 CLI 输出）
@@ -73,6 +107,10 @@ PYTHONPATH=src python3 -m unittest discover -s tests -p "test_*.py" -v
 4. **多模型实测存证（G5 已完成）**：已使用 `benchmarks/run_benchmark.py` 对 `examples/01_normal_stm32_board` 执行路径 A 统一按量跑分（原始 `.esch2` `77,437` chars → 紧凑拓扑 Prompt `2,784` chars，体积直降 `96.4%`），覆盖阿里云（通义千问）、月之暗面（Kimi）、智谱AI（GLM）、MiniMax（稀宇科技）、DeepSeek（深度求索）与 Google（Gemini）共 **6 家研发厂商 / 9 项已实测模型**（含 `flagship` 6 项、`economy` 3 项），全员首轮 Pass@1 `100%` 且 `sdcc` 编译 `100%` 通过；脱敏结果与轨迹见 [benchmark_report.md](../benchmarks/results/benchmark_report.md)、[benchmark_summary.json](../benchmarks/results/benchmark_summary.json) 及 `benchmarks/results/traces/*_trace.json`。
 
 ## 五、原包与 PCB 图面验收
+
+2D PCB 检查用 200 mil 空间网格筛选候选对，再用分离轴定理（SAT）精确判定 45° 等非正交旋转焊盘的碰撞。历史测试中，含 600 个器件的合成板单次检查耗时 `11.18 ms`。
+
+只读差异探针以 `lceda-pro 4.1.128` 的 16 条命令帮助快照为历史基准。`pinbridge-probe --snapshot-cli` 采集帮助快照，`pinbridge-probe --diff-snapshot OLD` 对比当前 CLI，追加 `--new-snapshot NEW` 可离线对比两份快照。探针不预设通信协议。
 
 CLI 与 Web 双入口已验证 `.epro2` / `.epru` 原包直读、Zip Slip 路径穿越防护与异常处理。加密包返回 `EPRO2_ENCRYPTED`，损坏包返回 `EPRO2_CORRUPTED`，旧版 V2 `.epro` 返回 `LEGACY_EPRO_UNSUPPORTED`。
 

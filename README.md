@@ -70,6 +70,8 @@ python3 -m pinbridge_eda pcb-view examples/04_pcb_layout_demo --out-dir outputs/
 | **5. 模型预设** | 12 家厂商、17 个预设条目，部分厂商提供双档对照 |
 | **6. PCB 图面检查** | `pcb-view` 离线渲染 PCB 2D SVG 实图，按坐标初筛同面重叠与丝印压焊盘。Web 工作台可查看整板与局部异常裁剪图。模型支持看图但本轮未执行 AI 实图复核时显示 `info` 横幅，不支持或能力未知时显示 `warn`。生成 SVG 不代表 AI 已视觉复核，几何初筛后仍需原生 DRC 与人工图面复核。 |
 
+2D PCB 检查用 200 mil 空间网格筛选候选对，再用分离轴定理（SAT）精确判定 45° 等非正交旋转焊盘的碰撞。历史测试中，含 600 个器件的合成板单次检查耗时 `11.18 ms`。
+
 ---
 
 ## 为什么更快、更省、更准：项目内置小工具
@@ -162,6 +164,8 @@ PinBridge-EDA 为大模型配备了一组**专供 AI 调用的确定性小工具
 
 ### 嘉立创官方 CLI（`lceda-pro`）能力边界与 PinBridge 互补定位
 
+只读差异探针以 `lceda-pro 4.1.128` 的 16 条命令帮助快照为历史基准。`pinbridge-probe --snapshot-cli` 采集帮助快照，`pinbridge-probe --diff-snapshot OLD` 对比当前 CLI，追加 `--new-snapshot NEW` 可离线对比两份快照。探针不预设通信协议。
+
 [在线实测存证](docs/cli_verification.json) 记录 `lceda-pro 4.1.123` 在联网表 `407,558` chars、`336` 在线图元、`SCH_Drc.check` 返回 `2` 条违规与 `doCrossProbeSelect` 高亮通过。以下 `4.1.126` 能力边界调查另计。
 
 基于对本机嘉立创EDA专业版 CLI（实测版本 `4.1.126.e878aa07`）的逐项边界实测，官方 CLI 与 PinBridge-EDA 承担不同分工、形成前后道互补：
@@ -243,6 +247,36 @@ PinBridge-EDA 在 **AI Agent 赛道**采用「**确定性引擎作底座与裁�
 本次为路径 B 独立终端宿主验证，未指定 `--provider`，未调用付费模型 API，不计入路径 A 按量跑分。客户端探测超时，但 `offline_ready=true`，离线可用。受限宿主需确保输出及暂存目录可写。本次通过工作区暂存目录权限兼容完成生成与校验，未修改仓库源码与校验结果。
 
 未执行 AI 实图视觉复核、未联网核验原厂数据手册，待人工确认。宿主编译通过不构成目标 SDK 或实板通电签核。
+
+### 路径 B · 8 块跨架构真实板卡闭卷验证
+
+2026-12-19，Codex 交互式离线验证。8 块板的草稿均覆盖当时 **100%** 的已连接非 `POWER` 引脚，`verify` 最终均为 `compiled`，并通过 **SDCC 4.5.0** 独立 C89 编译。结果不计入路径 A 的厂商数、Pass@1、Token 成本或排行榜。
+
+| 板卡 | 主控 / 架构 | 存证覆盖 | 当前信号脚数 | 选板、来源与分类变更 |
+| :--- | :--- | ---: | ---: | :--- |
+| `rev3-4layer` | CH32V203C8T6 · RISC-V | 20/20 | 20 | 四层板，`easyeda/using-easyeda-cli-to-design-pcb-with-ai` |
+| `pix-esp32-p4` | ESP32-P4 · RISC-V | 34/34 | 35 | 六层板，配套固件 MIT。修正 `GPIO20` 误归电源 |
+| `DSP_C2000` | TMS320F280049C · C28x | 74/74 | 72 | `--board "280049核心板"`，`VSW`、`VFBSW` 归入 `POWER` |
+| `ESP32-S31` | ESP32-S31 | 67/67 | 67 | 9 页原理图 |
+| `RA6E2` | Renesas · Cortex-M33 | 37/37 | 36 | `VCL` 归入 `POWER` |
+| `MSPM0G3507` | TI · Cortex-M0+ | 58/58 | 58 | 按模块触点编号 |
+| `core-nrf52` | Nordic nRF52840 · Cortex-M4F | 34/34 | 34 | `--board "core-nrf52"` |
+| `STM32H723` | STM32H723VGT6 · Arm Cortex-M7 | 27/27 | 25 | MIT，Copyright Aleksey Scherbakov。48、73 脚 `VCAP` 归入 `POWER` |
+
+**草稿级实编译 ≠ 硬件上电放行。** 存证覆盖率按当时的网表计算，当前信号脚数取自本次 `analyze --compact` 复测。前四板记录为 0 次固件返修。RA6E2 首次验证因头文件引用的引号转义失败，修正后通过。未做目标平台链接、烧录或实板测试。
+
+### 路径 B · 33 套可解析工程的输出体积与耗时
+
+34 个入口中，33 套均完成 `compact` 和 `review` 分析，0 崩溃。另 1 个旧版 `.epro` 在 `compact` 下按预期返回 `LEGACY_EPRO_UNSUPPORTED`（退出码 2），不计入分位。
+
+| 模式 | 字节压缩比 P50 | P50 缩减率 | P90 压缩比 | 最大压缩比 | 耗时 P50 | 耗时 P90 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `compact` | **291.60×** | 99.66% | **998.47×** | 2,936.82× | **338.64 ms** | 722.73 ms |
+| `review` | **169.01×** | 99.41% | **499.94×** | 828.31× | **349.67 ms** | 896.10 ms |
+
+按原始文本与 CLI JSON 输出的 UTF-8 字节数之比计算。分格式 P50（`compact` / `review`）为 `.eprj3` 原理图 11 套 **113.53× / 71.79×**，`.epro2` 解压文本 22 套 **470.54× / 222.25×**。同进程 CLI 入口计时，每套每档各一次，不含解释器启动。字节缩减率不能直接换算成 Token 或费用。
+
+详见[验收表中的统计口径与硬件待核项](docs/acceptance_matrix.md#三跨芯片架构--跨板型复用实证)。
 
 ### 仓外陌生工程泛化验证
 
@@ -353,7 +387,7 @@ SYNTAX_FALLBACK: {"ok": true, "compiler": null, "compiler_checked": false, "comp
 
 ## 目录结构
 
-截至当前 `HEAD`，11 个测试模块共 `232/232` 项自动化单元测试通过（其中 PCB 布局 26 项、拓扑引擎 42 项、网页工作台 34 项）。
+11 个测试模块共 **`233/233`** 项通过，0 项 `expected failures`。其中 PCB 布局 26 项、拓扑引擎 43 项、网页工作台 34 项。
 
 ```text
 pinbridge-eda/

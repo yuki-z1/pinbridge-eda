@@ -1005,6 +1005,7 @@ def _has_hw_token(text: str, keywords: tuple[str, ...]) -> bool:
 
 
 _GPIO_ALIAS_RE = re.compile(r"^(?:P[A-K]\d{1,2}|GPIO\d{1,3}|IO\d{1,2}|P\d\.\d{1,2}|P\d{3})$", re.IGNORECASE)
+_VCAP_PIN_RE = re.compile(r"(?<![A-Z0-9_])VCAP(?:_?\d+)?(?![A-Z0-9_])", re.IGNORECASE)
 _DEBUG_HW_TOKENS = (
     "SWDIO",
     "SWCLK",
@@ -1232,7 +1233,7 @@ def _classify_signal_role(
         return "RF"
     has_alias = _has_gpio_alias(pin_name)
     if not has_alias:
-        if _has_hw_token(pin_name, ("VSW", "VFBSW", "VCL")):
+        if _has_hw_token(pin_name, ("VSW", "VFBSW", "VCL")) or _VCAP_PIN_RE.search(pin_name or ""):
             return "POWER"
         if _has_hw_token(pin_name, ("VREF_ADC", "VREFHI", "VREFLO")):
             return "ANALOG"
