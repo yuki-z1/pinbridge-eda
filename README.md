@@ -59,6 +59,24 @@ python3 -m pinbridge_eda pcb-view examples/04_pcb_layout_demo --out-dir outputs/
 
 ---
 
+## 网页工作台实景预览
+
+以下截图均在隔离的零配置环境下（免 API Key、无本机敏感路径、离线可用）直接截取自仓库内置公开样例：
+
+### 1. 暗色工作台首页全貌（`01_normal_stm32_board`）
+![暗色工作台首页全貌](docs/assets/02_home_dark.png)
+<sub>默认暗色主题首页：顶部明确显示「未配置模型 / 离线可用」，一次性汇总 14/14 引脚核对状态、SDCC 编译结果、器件坐标画布预览与立创基础库/扩展库贴片摘要。</sub>
+
+### 2. 故障板安全门禁阻断与中文修改指引（`02_faulty_diagnostics_board`）
+![02 故障板安全门禁阻断](docs/assets/04_demo02_gate_block.png)
+<sub>检测到损坏记录、网络大小写冲突与重复位号时主动阻断固件生成，给出大白话「怎么改」指引并支持画布定位。</sub>
+
+### 3. 2D PCB 排版体检（`04_pcb_layout_demo` · 轻量合成演示样例）
+![04 合成样例 2D PCB 排版体检](docs/assets/05_demo04_pcb_zoom_notice.png)
+<sub><strong>注：</strong>本图为纯手写 MIT 轻量合成演示样例（非嘉立创客户端原生导出，仅用于验证离线 2D SVG 渲染与排版体检规则，禁止打样或上电）；页面显式展示未执行 AI 实图复核提示、合成样例提示条及 `#1` 疑似重叠 / `#2` 丝印压焊盘标注。</sub>
+
+---
+
 ## 它能帮你的 AI 做什么
 
 | 核心任务 | AI 基于真实网表产出的工程交付物 |
@@ -404,6 +422,7 @@ pinbridge-eda/
 │   ├── models_matrix.example.json # 12 家厂商、17 项双档示例评测矩阵（CLI bench --list-providers 输出 12 个提供方 ID）
 │   └── run_benchmark.py           # 分层跑分脚本（压缩率/Pass@1/自修复/trace.json）
 ├── docs/
+│   ├── assets/                    # README 网页工作台实景截图（无敏感信息）
 │   ├── cli_verification.json      # 脱敏 CLI、在线网表/DRC 与画布高亮实测存证
 │   ├── proposal.md                # 项目立项方案与技术规划
 │   ├── acceptance_matrix.md       # 目标验收表（G1-G5）
