@@ -205,3 +205,47 @@ def to_public_models_view(store: dict[str, Any]) -> dict[str, Any]:
         "active": store.get("active"),
         "configured": public_list,
     }
+
+
+_PIN_OVERRIDES_LOCK = threading.RLock()
+
+
+def _load_all_pin_overrides() -> dict[str, Any]:
+    path = get_data_dir() / "pin_overrides.json"
+    raw = _read_json(path, {})
+    return raw if isinstance(raw, dict) else {}
+
+
+def load_pin_overrides(project_key: str) -> dict[str, Any] | None:
+    """读取指定工程保存的工程外引脚人工修正记录。"""
+    key = str(project_key or "").strip()
+    if not key:
+        return None
+    with _PIN_OVERRIDES_LOCK:
+        data = _load_all_pin_overrides()
+        rec = data.get(key)
+        return dict(rec) if isinstance(rec, dict) else None
+
+
+def save_pin_overrides(project_key: str, record: dict[str, Any]) -> dict[str, Any]:
+    """线程安全原子写入工程外引脚人工修正记录（绝不写入用户工程目录）。"""
+    key = str(project_key or "").strip()
+    if not key:
+        raise ValueError("工程键为空，无法保存引脚修正记录")
+    with _PIN_OVERRIDES_LOCK:
+        data = _load_all_pin_overrides()
+        data[key] = dict(record)
+        _write_json(get_data_dir() / "pin_overrides.json", data)
+        return dict(record)
+
+
+def clear_pin_overrides(project_key: str) -> None:
+    """清除指定工程保存的人工修正记录，恢复自动识别。"""
+    key = str(project_key or "").strip()
+    if not key:
+        return
+    with _PIN_OVERRIDES_LOCK:
+        data = _load_all_pin_overrides()
+        if key in data:
+            del data[key]
+            _write_json(get_data_dir() / "pin_overrides.json", data)

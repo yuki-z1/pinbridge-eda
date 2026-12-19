@@ -47,7 +47,8 @@
         project_path: projectPath,
         mcu_designator: mcu || null,
         allow_warnings: !!allowWarnings,
-        use_llm: !!useLlm
+        use_llm: !!useLlm,
+        hal_target: S.halTarget || "generic"
       };
       if (Array.isArray(llmTargets) && llmTargets.length) {
         body.llm_targets = llmTargets;
@@ -108,6 +109,14 @@
     },
     openAppDir: function () {
       return Api.request("/api/open-app-dir", "POST", {});
+    },
+    savePinOverrides: function (projectPath, entries, reset, mcu) {
+      return Api.request("/api/pin-overrides", "POST", {
+        project_path: projectPath,
+        entries: entries || [],
+        reset: !!reset,
+        mcu_designator: mcu || null
+      });
     }
   };
 
@@ -159,6 +168,10 @@
     hlAll: false,
     layKind: "sch",
     pcbPanelOpen: true,
+    pinReviewOpen: false,
+    pinReviewFilter: "pending",
+    pinReviewDraft: {},
+    halTarget: "generic",
     pcbViewMode: "overview",
     pcbSelectedIssueIdx: null,
     pcbZoom: 1,
@@ -754,11 +767,13 @@
       $("canvasTip").textContent = "";
       updateSyncButton();
       $("savingCard").innerHTML = "";
+      renderPinReviewPanel();
       return;
     }
 
     if (incomplete) {
       renderIncompleteGuide(ana);
+      renderPinReviewPanel();
       return;
     }
 
@@ -883,6 +898,133 @@
         this.textContent = hidden ? "查看扩展库明细" : "收起扩展库明细";
       };
     }
+
+    renderPinReviewPanel();
+  }
+
+  function renderPinReviewPanel() {
+    var panel = $("pinReviewPanel");
+    if (!panel) return;
+    var pr = S.analyzeData && S.analyzeData.pin_review;
+    var rows = (pr && pr.rows) || [];
+    if (!S.analyzeData || isIncompleteProject() || !rows.length) {
+      panel.classList.add("hidden");
+      return;
+    }
+    panel.classList.remove("hidden");
+    var sum = pr.summary || {};
+    var pending = Number(sum.pending_count || 0);
+    var reconfirm = Number(sum.changed_reconfirm_count || 0);
+    var overridden = Number(sum.user_overridden_count || 0);
+    var badge = $("pinReviewBadge");
+    if (badge) {
+      if (reconfirm > 0) {
+        badge.className = "chip bad";
+        badge.textContent = "改版需重确认 " + reconfirm + " 项 · 共 " + (sum.total || rows.length) + " 脚";
+      } else if (pending > 0) {
+        badge.className = "chip warn";
+        badge.textContent = "待核验 " + pending + " 项 · 已确认 " + overridden + " 项";
+      } else {
+        badge.className = "chip ok";
+        badge.textContent = "无待处理疑点 · 共 " + (sum.total || rows.length) + " 脚";
+      }
+    }
+    var body = $("pinReviewBody");
+    var tog = $("btnPinReviewToggle");
+    if (body) body.classList.toggle("hidden", !S.pinReviewOpen);
+    if (tog) {
+      tog.setAttribute("aria-expanded", S.pinReviewOpen ? "true" : "false");
+      tog.textContent = S.pinReviewOpen ? "收起表格" : "展开表格";
+    }
+    var seg = $("pinReviewFilterSeg");
+    if (seg) {
+      Array.prototype.forEach.call(seg.querySelectorAll("button"), function (btn) {
+        btn.classList.toggle("active", btn.getAttribute("data-prfilter") === S.pinReviewFilter);
+      });
+    }
+    if (!S.pinReviewOpen) return;
+
+    var shown = S.pinReviewFilter === "pending"
+      ? rows.filter(function (r) {
+          return r.review_status === "changed_reconfirm" ||
+            r.review_status === "needs_polarity" ||
+            r.review_status === "needs_mux_review" ||
+            r.user_overridden ||
+            r.exclude_bringup;
+        })
+      : rows;
+
+    var wrap = $("pinReviewTableWrap");
+    if (!wrap) return;
+    if (!shown.length) {
+      wrap.innerHTML = '<div class="pr-empty">当前筛选下没有待核验引脚，可点击上方「全部引脚」查看完整映射。</div>';
+      return;
+    }
+
+    var roleOpts = (pr.allowed_roles || ["GPIO", "LED", "BUTTON", "I2C", "SPI", "UART", "PWM", "ADC", "USB", "CAN", "RESET_BOOT", "CLOCK", "SWD", "RF", "ANALOG", "OTHER"]);
+    var polLabels = { ACTIVE_LOW: "低有效", ACTIVE_HIGH: "高有效", UNKNOWN: "未知" };
+    var stMeta = {
+      changed_reconfirm: { cls: "bad", text: "改版重确认" },
+      needs_polarity: { cls: "warn", text: "极性待确认" },
+      needs_mux_review: { cls: "warn", text: "复用待核验" },
+      user_confirmed: { cls: "ok", text: "已人工确认" },
+      confirmed: { cls: "ok", text: "已识别" }
+    };
+
+    var trs = shown.map(function (r) {
+      var draft = S.pinReviewDraft[r.pin_num] || {};
+      var curRole = draft.role !== undefined ? draft.role : r.role;
+      var curPol = draft.active_polarity !== undefined ? draft.active_polarity : r.active_polarity;
+      var curExcl = draft.exclude_bringup !== undefined ? draft.exclude_bringup : !!r.exclude_bringup;
+      var roleSel = '<select class="pr-select" data-pr-role="' + esc(r.pin_num) + '">' +
+        roleOpts.map(function (ro) {
+          return '<option value="' + esc(ro) + '"' + (ro === curRole ? " selected" : "") + ">" + esc(ro) + "</option>";
+        }).join("") + "</select>";
+      var polSel = '<select class="pr-select" data-pr-pol="' + esc(r.pin_num) + '">' +
+        ["ACTIVE_LOW", "ACTIVE_HIGH", "UNKNOWN"].map(function (po) {
+          return '<option value="' + esc(po) + '"' + (po === curPol ? " selected" : "") + ">" + esc(polLabels[po]) + "</option>";
+        }).join("") + "</select>";
+      var st = stMeta[r.review_status] || { cls: "", text: r.review_status };
+      var staleLine = r.stale_reason_zh ? '<div class="pr-stale">' + esc(r.stale_reason_zh) + "</div>" : "";
+      return '<tr>' +
+        '<td class="mono">' + esc(r.pin_num) + "</td>" +
+        '<td class="mono">' + esc(r.pin_name) + "</td>" +
+        '<td class="mono">' + esc(r.net) + staleLine + "</td>" +
+        "<td>" + roleSel + "</td>" +
+        "<td>" + polSel + "</td>" +
+        '<td><label class="pr-chk"><input type="checkbox" data-pr-excl="' + esc(r.pin_num) + '"' + (curExcl ? " checked" : "") + "> 排除</label></td>" +
+        '<td><span class="chip ' + esc(st.cls) + '">' + esc(st.text) + "</span></td>" +
+        '<td>' + (r.target_part ? '<button class="link sm-link" type="button" data-pr-locate="' + esc(r.target_part) + '">定位</button>' : "—") + "</td>" +
+      "</tr>";
+    }).join("");
+
+    wrap.innerHTML =
+      '<table class="pr-table"><thead><tr>' +
+      "<th>脚号</th><th>引脚名</th><th>网络</th><th>功能角色</th><th>有效电平</th><th>自检</th><th>状态</th><th>画布</th>" +
+      "</tr></thead><tbody>" + trs + "</tbody></table>";
+  }
+
+  function collectPinReviewEntries() {
+    var pr = S.analyzeData && S.analyzeData.pin_review;
+    var rows = (pr && pr.rows) || [];
+    var out = [];
+    rows.forEach(function (r) {
+      var draft = S.pinReviewDraft[r.pin_num];
+      var hasDraft = !!draft;
+      var role = hasDraft && draft.role !== undefined ? draft.role : r.role;
+      var pol = hasDraft && draft.active_polarity !== undefined ? draft.active_polarity : r.active_polarity;
+      var excl = hasDraft && draft.exclude_bringup !== undefined ? !!draft.exclude_bringup : !!r.exclude_bringup;
+      if (hasDraft || r.user_overridden || excl) {
+        out.push({
+          pin_num: r.pin_num,
+          role: role,
+          active_polarity: pol,
+          exclude_bringup: excl,
+          confirmed: hasDraft || !!r.user_overridden
+        });
+      }
+    });
+    return out;
   }
 
   function renderIncompleteGuide(ana) {
@@ -1054,6 +1196,19 @@
     { id: "trace", title: "核验与编译日志", name: "verify_trace.log", key: "verify_trace_raw", desc: "安全门禁、引脚网表核对与本机 C 编译记录" }
   ];
 
+  var HAL_FILES = [
+    { id: "hal_h", title: "HAL 抽象接口", name: "pinbridge_hal.h", key: "pinbridge_hal_h", desc: "统一板级 HAL 抽象接口与 5 态返回码" },
+    { id: "hal_stm32", title: "STM32 HAL 适配", name: "hal/stm32_hal.c", key: "hal_stm32_c", desc: "物理脚号到 GPIOx / GPIO_PIN_x 的显式查表适配骨架" },
+    { id: "hal_generic", title: "通用桩与故障替身", name: "hal/generic.c", key: "hal_generic_c", desc: "支持默认未实现隔离与 I2C NACK 故障注入替身" },
+    { id: "hal_mk", title: "STM32 构建示例", name: "hal/Makefile.stm32.example", key: "hal_makefile", desc: "目标平台 arm-none-eabi-gcc L5 编译示例" }
+  ];
+
+  function getActiveCoreFiles() {
+    var art = (S.generateData && S.generateData.artifacts) || {};
+    var extra = HAL_FILES.filter(function (hf) { return !!art[hf.key]; });
+    return FILES.concat(extra);
+  }
+
   var LLM_CORE_TARGETS = [
     { id: "pins", title: "引脚定义头文件", name: "board_pins.h", key: "board_pins_h", label: "引脚定义头文件 (board_pins.h)" },
     { id: "bringup", title: "上电自检代码", name: "bringup_test.c", key: "bringup_test_c", label: "上电自检代码 (bringup_test.c)" },
@@ -1196,6 +1351,45 @@
         '<div class="trace-kpi"><b>' + (gen && gen.pcb_skipped ? "已跳过" : "完整") + "</b><span>PCB 检查</span></div>" +
       "</div>";
 
+    var bd = gen && gen.verification_breakdown;
+    var bdHtml = "";
+    if (bd && bd.netlist_coverage) {
+      var stMap = {
+        pass: { cls: "ok", text: "通过" },
+        fail: { cls: "bad", text: "失败" },
+        manual_check: { cls: "warn", text: "待确认" },
+        static_only: { cls: "warn", text: "仅静态" },
+        not_applicable: { cls: "", text: "不适用" },
+        not_executed: { cls: "", text: "未执行" }
+      };
+      var rows = [
+        ["网表覆盖", bd.netlist_coverage],
+        ["GPIO 映射校验", bd.gpio_mapping]
+      ];
+      if (bd.hardware_constraints) {
+        rows.push(["硬件约束 (L4)", bd.hardware_constraints]);
+      }
+      rows.push(
+        ["极性及复用", bd.polarity_and_mux],
+        ["C 语法检查", bd.c_syntax],
+        ["目标 SDK 构建", bd.target_sdk_build],
+        ["实板验证", bd.hardware_validation]
+      );
+      var rowHtml = rows.map(function (pair) {
+        var dim = pair[1] || {};
+        var st = stMap[dim.status] || { cls: "", text: dim.status || "—" };
+        return '<tr><td class="bd-dim">' + esc(pair[0]) + '</td>' +
+          '<td><span class="chip ' + esc(st.cls) + '">' + esc(st.text) + '</span></td>' +
+          '<td class="bd-detail">' + esc(dim.display || "—") + "</td></tr>";
+      }).join("");
+      var modeNote = (bd.bringup_mode_summary && bd.bringup_mode_summary.note_zh) || "";
+      bdHtml = '<div class="bd-card" data-role="verification-breakdown">' +
+        '<div class="bd-head"><b>分项验证结果</b><span>拆分展示网表、GPIO、极性、语法与未执行环节</span></div>' +
+        '<table class="bd-table"><thead><tr><th>验证维度</th><th>状态</th><th>详细证据</th></tr></thead><tbody>' + rowHtml + "</tbody></table>" +
+        (modeNote ? '<div class="bd-note">' + esc(modeNote) + "</div>" : "") +
+      "</div>";
+    }
+
     var tlHtml = steps.map(function (it, idx) {
       var delay = (idx * 40) + "ms";
       if (it.kind !== "intercept") {
@@ -1216,7 +1410,7 @@
           "</div></div></div>";
     }).join("");
 
-    $("traceView").innerHTML = kpis + '<div class="tl">' + tlHtml + "</div>";
+    $("traceView").innerHTML = kpis + bdHtml + '<div class="tl">' + tlHtml + "</div>";
   }
 
   function getActiveCodeBundle(fileId) {
@@ -1294,8 +1488,9 @@
 
   function collectExportableFiles() {
     var list = [];
-    FILES.forEach(function (f) {
-      var usingLlm = isFileInLlmMode(f.id);
+    getActiveCoreFiles().forEach(function (f) {
+      var isHal = HAL_FILES.some(function (hf) { return hf.id === f.id; });
+      var usingLlm = !isHal && isFileInLlmMode(f.id);
       var bundle = usingLlm ? S.llmGenerateData : S.generateData;
       var art = (bundle && bundle.artifacts) || {};
       var content = art[f.key];
@@ -1631,13 +1826,20 @@
     if (fileChanged) { $("codeBox").scrollTop = 0; var codeCard = $("codeBox").closest(".code-card"); if (codeCard) codeCard.scrollTop = 0; }
     renderCompilerHint();
     renderExportToolbar();
-    var coreHtml = FILES.map(function (f) {
-      var hasModelVer = hasLlmResultForFile(f.id);
-      var inLlm = isFileInLlmMode(f.id);
-      var toggleHtml = hasModelVer
-        ? ('<button class="file-src-toggle' + (inLlm ? " is-llm" : "") + '" type="button" data-toggle-file-src="' + esc(f.id) + '" title="' + (inLlm ? "当前：模型生成版 · 点击切回本机数据" : "当前：本机数据 · 点击切换为模型生成版") + '">' + (inLlm ? "模型 ⇄" : "本机 ⇄") + "</button>")
-        : ('<button class="file-src-toggle is-disabled" type="button" data-toggle-file-src="' + esc(f.id) + '" aria-disabled="true" title="使用模型生成后可切换（模型）版">本机 ⇄<span class="file-src-tip" role="tooltip">使用模型生成后可切换（模型）版</span></button>');
-      return '<div class="file' + (S.file === f.id ? " active" : "") + '" data-file="' + f.id + '" role="button" tabindex="0">' +
+    var halSel = $("halTargetSel");
+    if (halSel && halSel.value !== (S.halTarget || "generic")) {
+      halSel.value = S.halTarget || "generic";
+    }
+    var coreHtml = getActiveCoreFiles().map(function (f) {
+      var isHal = HAL_FILES.some(function (hf) { return hf.id === f.id; });
+      var hasModelVer = !isHal && hasLlmResultForFile(f.id);
+      var inLlm = !isHal && isFileInLlmMode(f.id);
+      var toggleHtml = isHal
+        ? '<span class="src-badge local" style="margin-left:auto;font-size:11px;">HAL</span>'
+        : (hasModelVer
+          ? ('<button class="file-src-toggle' + (inLlm ? " is-llm" : "") + '" type="button" data-toggle-file-src="' + esc(f.id) + '" title="' + (inLlm ? "当前：模型生成版 · 点击切回本机数据" : "当前：本机数据 · 点击切换为模型生成版") + '">' + (inLlm ? "模型 ⇄" : "本机 ⇄") + "</button>")
+          : ('<button class="file-src-toggle is-disabled" type="button" data-toggle-file-src="' + esc(f.id) + '" aria-disabled="true" title="使用模型生成后可切换（模型）版">本机 ⇄<span class="file-src-tip" role="tooltip">使用模型生成后可切换（模型）版</span></button>'));
+      return '<div class="file' + (S.file === f.id ? " active" : "") + '" data-file="' + esc(f.id) + '" role="button" tabindex="0">' +
         '<div class="file-head-row"><span class="f-title">' + esc(f.title) + "</span>" + toggleHtml + '<span class="f-name">' + esc(f.name) + '</span></div>' +
         '<div class="d">' + esc(f.desc) + "</div></div>";
     }).join("");
@@ -1781,7 +1983,7 @@
       llmDisclaimer.classList.toggle("hidden", !showingLlm);
     }
 
-    var cur = FILES.find(function (f) { return f.id === S.file; }) || FILES[0];
+    var cur = getActiveCoreFiles().find(function (f) { return f.id === S.file; }) || FILES[0];
     var gen = getActiveCodeBundle(S.file);
     var curBadge = showingLlm
       ? ('<span class="src-badge llm">模型生成 · ' + esc(getBundleModelName(gen, S.file) || "LLM") + "</span>")
@@ -2629,10 +2831,20 @@
     S.singleMenuOpen = false;
     S.packMenuOpen = false;
     S.packSelectedMap = {};
+    S.pinReviewOpen = false;
+    S.pinReviewDraft = {};
+    if (HAL_FILES.some(function (hf) { return hf.id === S.file; })) {
+      S.file = "pins";
+    }
     clearProjectResults();
     return Api.analyze(path, mcu, false, null).then(function (anaRes) {
       if (!current()) return false;
       S.analyzeData = anaRes;
+      S.pinReviewDraft = {};
+      var prSum = anaRes.pin_review && anaRes.pin_review.summary;
+      if (prSum && (prSum.changed_reconfirm_count > 0 || prSum.unknown_polarity_count > 0)) {
+        S.pinReviewOpen = true;
+      }
       resetPcbView();
       S.recentProjects = anaRes.recent_projects || S.recentProjects;
       S.locatePart = null;
@@ -2963,7 +3175,107 @@
       if (!document.hidden) refreshEdaStatus(false);
     });
 
+    if ($("halTargetSel")) {
+      $("halTargetSel").addEventListener("change", function () {
+        S.halTarget = this.value || "generic";
+        if (!S.projectPath || isIncompleteProject() || S.running) return;
+        Api.generate(S.projectPath, S.mcuOverride, false, false).then(function (genRes) {
+          S.generateData = genRes;
+          var activeList = getActiveCoreFiles();
+          if (!activeList.some(function (f) { return f.id === S.file; })) {
+            S.file = "pins";
+          }
+          S.renderedFile = null;
+          renderCheckPage();
+          renderCodePage();
+          if (genRes.preserved_user_hal_files && genRes.preserved_user_hal_files.length) {
+            toast("已保留手工修改的 HAL 文件，新模板另存为: " + genRes.preserved_user_hal_files.join(", "), "warn");
+          } else {
+            toast(S.halTarget === "stm32" ? "已生成 STM32 HAL 适配层骨架" : "已切换回通用 HAL 模板");
+          }
+        }).catch(function (err) {
+          toast(err.message || "切换 HAL 目标失败", "bad");
+        });
+      });
+    }
     $("btnRun").addEventListener("click", runCheckAnimated);
+    if ($("btnPinReviewToggle")) {
+      $("btnPinReviewToggle").addEventListener("click", function () {
+        S.pinReviewOpen = !S.pinReviewOpen;
+        renderPinReviewPanel();
+      });
+    }
+    if ($("pinReviewFilterSeg")) {
+      $("pinReviewFilterSeg").addEventListener("click", function (e) {
+        var btn = e.target.closest("button[data-prfilter]");
+        if (!btn) return;
+        S.pinReviewFilter = btn.getAttribute("data-prfilter") || "pending";
+        S.pinReviewOpen = true;
+        renderPinReviewPanel();
+      });
+    }
+    if ($("pinReviewTableWrap")) {
+      $("pinReviewTableWrap").addEventListener("change", function (e) {
+        var rPin = e.target.getAttribute("data-pr-role");
+        var pPin = e.target.getAttribute("data-pr-pol");
+        var xPin = e.target.getAttribute("data-pr-excl");
+        if (rPin) {
+          S.pinReviewDraft[rPin] = Object.assign({}, S.pinReviewDraft[rPin], { role: e.target.value });
+        } else if (pPin) {
+          S.pinReviewDraft[pPin] = Object.assign({}, S.pinReviewDraft[pPin], { active_polarity: e.target.value });
+        } else if (xPin) {
+          S.pinReviewDraft[xPin] = Object.assign({}, S.pinReviewDraft[xPin], { exclude_bringup: !!e.target.checked });
+        }
+      });
+      $("pinReviewTableWrap").addEventListener("click", function (e) {
+        var locBtn = e.target.closest("[data-pr-locate]");
+        if (!locBtn) return;
+        var part = locBtn.getAttribute("data-pr-locate");
+        if (part) {
+          S.locatePart = part;
+          S.locateId = null;
+          renderCheckCanvasArea();
+          toast("已在画布预览定位 " + part);
+        }
+      });
+    }
+    if ($("btnPinReviewSave")) {
+      $("btnPinReviewSave").addEventListener("click", function () {
+        if (!S.projectPath) return;
+        var entries = collectPinReviewEntries();
+        Api.savePinOverrides(S.projectPath, entries, false, S.mcuOverride).then(function (res) {
+          if (S.analyzeData) S.analyzeData.pin_review = res.pin_review;
+          S.pinReviewDraft = {};
+          return Api.generate(S.projectPath, S.mcuOverride, false, false).then(function (genRes) {
+            S.generateData = genRes;
+            S.renderedFile = null;
+            renderCheckPage();
+            renderCodePage();
+            toast("已保存引脚确认并重新生成代码");
+          });
+        }).catch(function (err) {
+          toast(err.message || "保存引脚确认失败", "bad");
+        });
+      });
+    }
+    if ($("btnPinReviewReset")) {
+      $("btnPinReviewReset").addEventListener("click", function () {
+        if (!S.projectPath) return;
+        Api.savePinOverrides(S.projectPath, [], true, S.mcuOverride).then(function (res) {
+          if (S.analyzeData) S.analyzeData.pin_review = res.pin_review;
+          S.pinReviewDraft = {};
+          return Api.generate(S.projectPath, S.mcuOverride, false, false).then(function (genRes) {
+            S.generateData = genRes;
+            S.renderedFile = null;
+            renderCheckPage();
+            renderCodePage();
+            toast("已恢复自动识别并重新生成代码");
+          });
+        }).catch(function (err) {
+          toast(err.message || "重置引脚确认失败", "bad");
+        });
+      });
+    }
     $("btnPcbPanelToggle").addEventListener("click", function () {
       S.pcbPanelOpen = !S.pcbPanelOpen;
       renderPcbLayoutPanel();

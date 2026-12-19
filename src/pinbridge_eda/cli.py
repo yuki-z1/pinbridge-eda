@@ -375,6 +375,7 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         llm_model_name=args.model or PROVIDER_PRESETS.get(args.provider, {}).get("default_model"),
         mcu_designator=getattr(args, "mcu", None),
         board=getattr(args, "board", None),
+        hal_target=getattr(args, "hal", "generic"),
     )
     compact = {k: v for k, v in result.items() if k != "analysis"}
     compact["project_name"] = result["analysis"].get("project_name")
@@ -736,6 +737,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("--board", help="多 BOARD 工程中指定要分析的板卡名称（默认自动选择主板）")
     p_gen.add_argument("--out", required=True, help="输出目录")
     p_gen.add_argument("--allow-warnings", action="store_true", help="仅人工放行 MCU_UNCONNECTED_SUSPECT 解析疑虑")
+    p_gen.add_argument("--hal", choices=("generic", "stm32"), default="generic", help="可选输出独立 HAL 适配层（generic 或 stm32）")
     p_gen.add_argument("--provider", help="可选预置模型厂商 ID（启用 LLM 生成 + 网表一致性门禁自修复闭环）")
     p_gen.add_argument("--model", help="覆盖默认模型名")
     p_gen.add_argument("--base-url", help="覆盖 API Base URL")

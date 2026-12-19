@@ -121,6 +121,25 @@
             <div class="card" id="savingCard" data-role="smt-summary"></div>
           </div>
         </div>
+        <div class="card pin-review-panel hidden" id="pinReviewPanel" data-role="pin-review-panel">
+          <div class="pcb-panel-head">
+            <h2>引脚映射确认表</h2>
+            <span class="chip" id="pinReviewBadge">待加载</span>
+            <div class="pin-review-acts">
+              <div class="seg" id="pinReviewFilterSeg">
+                <button class="active" data-prfilter="pending" type="button">仅看疑点</button>
+                <button data-prfilter="all" type="button">全部引脚</button>
+              </div>
+              <button class="btn sm" id="btnPinReviewSave" data-role="pin-review-save" type="button">保存修正并重新生成</button>
+              <button class="btn ghost sm" id="btnPinReviewReset" data-role="pin-review-reset" type="button">恢复自动识别</button>
+              <button class="btn ghost sm" id="btnPinReviewToggle" type="button" aria-expanded="false" aria-controls="pinReviewBody">展开表格</button>
+            </div>
+          </div>
+          <div class="hidden" id="pinReviewBody">
+            <div class="pin-review-note">修正记录仅保存在本机工作台缓存目录，<b>绝不写入原工程文件</b>；工程改版重导入后按「MCU + 封装 + 脚号 + 引脚名 + 网络」五元组比对，仅对变化项重新提醒。</div>
+            <div class="pin-review-scroll" id="pinReviewTableWrap" data-role="pin-review-table"></div>
+          </div>
+        </div>
         <div class="card pcb-panel" id="pcbLayoutPanel" data-role="pcb-layout-panel">
           <div class="pcb-panel-head">
             <h2>PCB 2D 实图与排版体检</h2>
@@ -143,6 +162,10 @@
               <p>左侧上半区为按网表提取的 4 份基础文件；上方可调用大模型辅助生成，下方可按需展开「高级功能」。</p>
             </div>
             <div class="code-top-toolbar" id="codeTopToolbar">
+              <select class="select" id="halTargetSel" data-role="hal-target-select" title="选择 HAL 适配层输出目标" style="height:32px;font-size:12px;">
+                <option value="generic">HAL: 通用模板</option>
+                <option value="stm32">HAL: STM32 适配</option>
+              </select>
               <div class="llm-gen-wrap" id="llmGenWrap">
                 <div class="llm-gen-group">
                   <button class="btn sm" id="btnLlmGen" data-role="llm-generate" type="button" title="请先完成一键体检，再调用模型生成">调用模型生成</button>

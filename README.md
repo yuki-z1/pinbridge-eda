@@ -407,7 +407,7 @@ SYNTAX_FALLBACK: {"ok": true, "compiler": null, "compiler_checked": false, "comp
 
 ## 目录结构
 
-11 个测试模块共 **`241/241`** 项通过，0 项 `expected failures`。其中 PCB 布局 26 项、拓扑引擎 43 项、生成与校验 43 项、网页工作台 34 项、CLI 18 项。
+14 个测试模块共 **`259/259`** 项通过，0 项 `expected failures`。其中 PCB 布局 26 项、拓扑引擎 43 项、生成与校验 44 项、网页工作台 36 项、CLI 18 项，另含引脚确认持久化 4 项、独立 HAL 适配 5 项与 L4 硬件约束 6 项。
 
 ```text
 pinbridge-eda/
@@ -447,13 +447,16 @@ pinbridge-eda/
 │       ├── eda_bridge.py          # lceda-pro 会话、在线网表、DRC 与画布高亮桥接
 │       ├── eprj3_parser.py        # .eprj3 多文档容器最终一致性解析器（含孤立索引防呆）
 │       ├── epro2_loader.py        # .epro2 / .epru 原生安全加载与临时目录托管展开器
-│       ├── firmware_gen.py        # board_pins.h / 自检代码生成、分级门禁与人话 DRC
+│       ├── firmware_gen.py        # board_pins.h / 自检代码生成、分级门禁、6 项分项矩阵与人话 DRC
+│       ├── hal_adapters.py        # 独立 HAL 适配层（generic / STM32 物理脚号查表骨架与防覆盖保护）
+│       ├── l4_pin_constraints.py  # L4 确定性硬件引脚约束初筛（纯输入脚/Flash脚/SWD占用/弱驱脚）
 │       ├── llm_client.py          # 零依赖多厂商模型客户端（OpenAI/Anthropic、sk-sp- 错配拦截与高级功能 Prompt）
 │       ├── pcb_layout.py          # PCB 布局初筛与 SVG 渲染
+│       ├── pin_overrides.py       # 工程外五元组引脚确认持久化（改版变化自动失效重提示）
 │       ├── topology_engine.py     # 确定性网表拓扑恢复、坐标提取与假连接体检引擎
 │       ├── verifier.py            # 引脚网表一致性门禁与 C 编译器语法检查
 │       └── web/                   # 零第三方依赖本地网页工作台（http.server 纯 JSON + 静态前端解耦）
-├── tests/                         # 11 个测试模块
+├── tests/                         # 14 个测试模块
 ├── .gitignore
 ├── LICENSE                        # MIT 开源协议
 ├── pyproject.toml

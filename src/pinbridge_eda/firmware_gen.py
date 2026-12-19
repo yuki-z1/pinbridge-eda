@@ -534,7 +534,11 @@ def summarize_bringup_topology(analysis: dict[str, Any]) -> dict[str, Any]:
     gpio_pins = [p for p in signal_pins if p.get("role") == "GPIO" and _is_pin_software_gpio(p)]
     uart_pins = [p for p in signal_pins if p.get("role") == "UART"]
 
-    gpio_stage_pins = [p for p in (button_pins + led_pins) if str(p.get("pin_num") or "").isdigit()]
+    gpio_stage_pins = [
+        p
+        for p in (button_pins + led_pins)
+        if str(p.get("pin_num") or "").isdigit() and not p.get("exclude_from_bringup")
+    ]
     gpio_test_items = len(gpio_stage_pins[:8])
 
     stages: list[str] = []
@@ -569,6 +573,206 @@ def summarize_bringup_topology(analysis: dict[str, Any]) -> dict[str, Any]:
         "stages": stages,
         "generated_test_count": generated_test_count,
         "summary_line_zh": summary_line_zh,
+    }
+
+
+_MUX_REVIEW_ROLES = frozenset({"I2C", "SPI", "UART", "PWM", "ADC", "USB", "CAN"})
+
+
+def _evaluate_l4_for_breakdown(mcu: dict[str, Any] | None) -> dict[str, Any]:
+    from .l4_pin_constraints import evaluate_l4_pin_constraints
+
+    return evaluate_l4_pin_constraints(mcu)
+
+
+def build_verification_breakdown(
+    analysis: dict[str, Any],
+    verify_res: dict[str, Any] | None = None,
+    syntax_res: dict[str, Any] | None = None,
+    *,
+    bringup_summary: dict[str, Any] | None = None,
+    hal_target: str = "generic",
+    override_summary: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """构建 6 项独立可信度矩阵与自检运行模式摘要，禁止用单一总百分比掩盖未核验维度。"""
+    mcu = analysis.get("mcu") or {}
+    pins = [p for p in (mcu.get("pins") or []) if p.get("net") is not None and p.get("role") != "POWER"]
+    summary = bringup_summary or (summarize_bringup_topology(analysis) if mcu else {})
+
+    ver = verify_res or {}
+    syn = syntax_res or {}
+    ovr = override_summary or {}
+
+    exp_count = int(ver.get("expected_signal_pins") or 0)
+    matched_count = int(ver.get("checked_pins") or 0)
+    applicable = ver.get("coverage_applicable")
+    if applicable is None:
+        applicable = exp_count > 0
+    if not applicable:
+        netlist_status = "not_applicable"
+        netlist_display = str(ver.get("coverage_display") or "无可核验信号脚 (0/0)")
+        missing_count = 0
+    else:
+        cov_val = ver.get("signal_coverage")
+        netlist_status = "pass" if ver.get("ok") else "fail"
+        netlist_display = str(
+            ver.get("coverage_display")
+            or (f"{cov_val * 100:.1f}% ({matched_count}/{exp_count})" if isinstance(cov_val, (int, float)) else f"{matched_count}/{exp_count}")
+        )
+        missing_count = max(0, exp_count - matched_count)
+    mcu_des = str(mcu.get("designator") or "")
+    mcu_name = str(mcu.get("name") or "")
+
+    gpio_raw = ver.get("gpio_mapping") if isinstance(ver.get("gpio_mapping"), dict) else {}
+    g_checked = int(gpio_raw.get("checked") or 0)
+    g_errors = int(gpio_raw.get("errors") or 0)
+    g_skipped = int(gpio_raw.get("skipped_unmapped") or 0)
+    if g_errors > 0:
+        gpio_status = "fail"
+    elif g_checked > 0:
+        gpio_status = "pass"
+    else:
+        gpio_status = "not_applicable"
+    gpio_display = f"已核验 {g_checked} 项 ｜ 冲突 {g_errors} 项 ｜ 未映射跳过 {g_skipped} 项"
+
+    auto_confirmed = 0
+    user_confirmed = 0
+    unknown_polarity = 0
+    unknown_led_nets: list[str] = []
+    excluded_bringup_nets: list[str] = []
+    mux_unverified = 0
+    total_led_button = 0
+    for p in pins:
+        role = str(p.get("role") or "")
+        net = str(p.get("net") or "")
+        if p.get("exclude_from_bringup") is True and net:
+            excluded_bringup_nets.append(net)
+        if role in {"LED", "BUTTON"} and _is_pin_software_gpio(p):
+            total_led_button += 1
+            pol = str(p.get("active_polarity") or "").strip().upper()
+            if p.get("user_confirmed") is True and pol in {"ACTIVE_LOW", "ACTIVE_HIGH"}:
+                user_confirmed += 1
+            elif pol in {"ACTIVE_LOW", "ACTIVE_HIGH"} or (pol not in {"UNKNOWN"} and _resolve_led_active_level(p) is not None):
+                auto_confirmed += 1
+            else:
+                unknown_polarity += 1
+                if role == "LED" and p.get("exclude_from_bringup") is not True and net:
+                    unknown_led_nets.append(net)
+        if role in _MUX_REVIEW_ROLES and p.get("user_confirmed") is not True:
+            mux_unverified += 1
+
+    if unknown_polarity > 0 or mux_unverified > 0:
+        pol_status = "manual_check"
+    elif total_led_button > 0:
+        pol_status = "pass"
+    else:
+        pol_status = "not_applicable"
+    pol_display = (
+        f"自动识别 {auto_confirmed} ｜ 人工确认 {user_confirmed} ｜ "
+        f"极性未知 {unknown_polarity} ｜ 复用待核验 {mux_unverified}"
+    )
+
+    compiler_name = syn.get("compiler")
+    compiler_checked = bool(syn.get("compiler_checked"))
+    if compiler_name in ("gcc", "clang"):
+        compiler_args = f"{compiler_name} -fsyntax-only -Wall"
+    elif compiler_name == "sdcc":
+        compiler_args = "sdcc -c"
+    else:
+        compiler_args = None
+    if syntax_res is None:
+        c_status = "not_executed"
+        c_display = "未执行 C 语法检查"
+    elif not syn.get("ok"):
+        c_status = "fail"
+        c_display = f"{compiler_args or '静态检查'} 未通过"
+    elif compiler_checked:
+        c_status = "pass"
+        c_display = f"宿主编译器实测通过（{compiler_args}）"
+    else:
+        c_status = "static_only"
+        c_display = "仅静态括号/注释检查（未检测到 C 编译器）"
+
+    hal_norm = (hal_target or "generic").strip().lower()
+    if hal_norm == "stm32":
+        sdk_display = "已生成 hal/stm32_hal.c 适配骨架，未执行 arm-none-eabi-gcc 目标 SDK 编译与链接"
+        mode_label = "stm32_hal_skeleton"
+        mode_note = "已导出物理分离的 pinbridge_hal.h 与 hal/stm32_hal.c 适配层；需接入 STM32 HAL 工程并完成目标工具链编译。"
+    else:
+        sdk_display = "未执行目标 MCU SDK 编译与链接"
+        mode_label = "generic_stub_template"
+        mode_note = "当前为未接入硬件驱动的通用模板（默认返回 PINBRIDGE_ERR_NOT_IMPLEMENTED，仅 -DPINBRIDGE_SIMULATION_ONLY 启用模拟演示）。"
+
+    enabled_stages = list(summary.get("stages") or [])
+    skipped_stages: list[dict[str, str]] = []
+    if "gpio_and_keys" not in enabled_stages:
+        skipped_stages.append({"stage": "gpio_and_keys", "reason": "未检测到可软件控制的 LED/按键引脚（或已全部排除）"})
+    if "i2c_buses" not in enabled_stages:
+        skipped_stages.append({"stage": "i2c_buses", "reason": "未识别到 I2C 总线"})
+    if "spi_devices" not in enabled_stages:
+        skipped_stages.append({"stage": "spi_devices", "reason": "未识别到 SPI 总线"})
+
+    if unknown_led_nets:
+        mode_note += f" 其中 {len(unknown_led_nets)} 个 LED 引脚极性未知，已跳过主动输出驱动并列为待人工确认。"
+    if excluded_bringup_nets:
+        mode_note += f" 已按人工确认排除自检引脚 {len(excluded_bringup_nets)} 个。"
+
+    return {
+        "netlist_coverage": {
+            "status": netlist_status,
+            "matched": matched_count,
+            "expected": exp_count,
+            "applicable": bool(applicable),
+            "display": netlist_display,
+            "mcu_designator": mcu_des,
+            "mcu_name": mcu_name,
+            "missing_count": missing_count,
+        },
+        "gpio_mapping": {
+            "status": gpio_status,
+            "checked": g_checked,
+            "errors": g_errors,
+            "skipped_unmapped": g_skipped,
+            "display": gpio_display,
+        },
+        "hardware_constraints": _evaluate_l4_for_breakdown(mcu),
+        "polarity_and_mux": {
+            "status": pol_status,
+            "auto_confirmed": auto_confirmed,
+            "user_confirmed": user_confirmed,
+            "unknown": unknown_polarity,
+            "mux_unverified": mux_unverified,
+            "total_led_button": total_led_button,
+            "applied_overrides": int(ovr.get("applied_count") or 0),
+            "excluded_bringup_count": len(excluded_bringup_nets),
+            "display": pol_display,
+        },
+        "c_syntax": {
+            "status": c_status,
+            "compiler_checked": compiler_checked,
+            "compiler": compiler_name,
+            "compiler_args": compiler_args,
+            "display": c_display,
+        },
+        "target_sdk_build": {
+            "status": "not_executed",
+            "hal_target": hal_norm,
+            "toolchain": None,
+            "display": sdk_display,
+        },
+        "hardware_validation": {
+            "status": "not_executed",
+            "display": "未执行实物开发板烧录、上电与实测",
+        },
+        "bringup_mode_summary": {
+            "mode": mode_label,
+            "hal_target": hal_norm,
+            "enabled_stages": enabled_stages,
+            "skipped_stages": skipped_stages,
+            "unknown_polarity_skipped": unknown_led_nets,
+            "excluded_bringup_pins": excluded_bringup_nets,
+            "note_zh": mode_note,
+        },
     }
 
 
@@ -634,7 +838,7 @@ def render_board_pins_h(analysis: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def render_bringup_test_c(analysis: dict[str, Any]) -> str:
+def render_bringup_test_c(analysis: dict[str, Any], *, use_hal_header: bool = False) -> str:
     """生成严格 ANSI C / SDCC 兼容的板级最小硬件自检（Bring-up）代码。"""
     mcu = analysis["mcu"]
     signal_pins = [p for p in mcu["pins"] if p.get("net") is not None and p.get("role") != "POWER"]
@@ -648,53 +852,69 @@ def render_bringup_test_c(analysis: dict[str, Any]) -> str:
     lines = [
         "/* 生成来源: 本机按原理图网表提取（非大模型生成） */",
         '#include "board_pins.h"',
+        *(('#include "pinbridge_hal.h"',) if use_hal_header else ()),
         "",
         f"/* 自检范围摘要: {summary['summary_line_zh']} */",
-        "/*",
-        " * HAL 桩状态隔离说明:",
-        " * 1) 接入真实 MCU SDK 时，定义 PINBRIDGE_HAL_PROVIDED 并提供以下底层函数;",
-        " * 2) 默认未对接真实驱动时，严禁伪报通过，所有桩函数返回 PINBRIDGE_ERR_NOT_IMPLEMENTED (-100);",
-        " * 3) 如仅需纯软件模拟演示，请显式传入编译宏 -DPINBRIDGE_SIMULATION_ONLY。",
-        " */",
-        "#define PINBRIDGE_OK 0",
-        "#define PINBRIDGE_TEST_PASS 0",
-        "#define PINBRIDGE_TEST_FAIL 1",
-        "#define PINBRIDGE_TEST_MANUAL 2",
-        "#define PINBRIDGE_TEST_NOT_RUN 3",
-        "#define PINBRIDGE_TEST_UNSUPPORTED 4",
-        "#define PINBRIDGE_STATUS_MANUAL_CHECK PINBRIDGE_TEST_MANUAL",
-        "#define PINBRIDGE_ERR_NOT_IMPLEMENTED (-100)",
-        "",
-        "#ifndef PINBRIDGE_HAL_PROVIDED",
-        "#ifdef PINBRIDGE_SIMULATION_ONLY",
-        "static void pinbridge_log(const char *msg) { (void)msg; }",
-        "static int pinbridge_gpio_init(int pin_num, int is_output) { (void)pin_num; (void)is_output; return PINBRIDGE_OK; }",
-        "static int pinbridge_gpio_read(int pin_num) { (void)pin_num; return 1; }",
-        "static int pinbridge_gpio_write(int pin_num, int level) { (void)pin_num; (void)level; return PINBRIDGE_OK; }",
-        "static int pinbridge_i2c_probe(const char *bus_name) { (void)bus_name; return PINBRIDGE_OK; }",
-        "static int pinbridge_spi_probe(int cs_pin) { (void)cs_pin; return PINBRIDGE_OK; }",
-        "static void pinbridge_delay_ms(unsigned int ms) { (void)ms; }",
-        "#else",
-        "static void pinbridge_log(const char *msg) { (void)msg; }",
-        "static int pinbridge_gpio_init(int pin_num, int is_output) { (void)pin_num; (void)is_output; return PINBRIDGE_ERR_NOT_IMPLEMENTED; }",
-        "static int pinbridge_gpio_read(int pin_num) { (void)pin_num; return PINBRIDGE_ERR_NOT_IMPLEMENTED; }",
-        "static int pinbridge_gpio_write(int pin_num, int level) { (void)pin_num; (void)level; return PINBRIDGE_ERR_NOT_IMPLEMENTED; }",
-        "static int pinbridge_i2c_probe(const char *bus_name) { (void)bus_name; return PINBRIDGE_ERR_NOT_IMPLEMENTED; }",
-        "static int pinbridge_spi_probe(int cs_pin) { (void)cs_pin; return PINBRIDGE_ERR_NOT_IMPLEMENTED; }",
-        "static void pinbridge_delay_ms(unsigned int ms) { (void)ms; }",
-        "#endif",
-        "#endif",
-        "",
     ]
+    if not use_hal_header:
+        lines.extend([
+            "/*",
+            " * HAL 桩状态隔离说明:",
+            " * 1) 接入真实 MCU SDK 时，定义 PINBRIDGE_HAL_PROVIDED 并提供以下底层函数;",
+            " * 2) 默认未对接真实驱动时，严禁伪报通过，所有桩函数返回 PINBRIDGE_ERR_NOT_IMPLEMENTED (-100);",
+            " * 3) 如仅需纯软件模拟演示，请显式传入编译宏 -DPINBRIDGE_SIMULATION_ONLY。",
+            " */",
+            "#define PINBRIDGE_OK 0",
+            "#define PINBRIDGE_TEST_PASS 0",
+            "#define PINBRIDGE_TEST_FAIL 1",
+            "#define PINBRIDGE_TEST_MANUAL 2",
+            "#define PINBRIDGE_TEST_NOT_RUN 3",
+            "#define PINBRIDGE_TEST_UNSUPPORTED 4",
+            "#define PINBRIDGE_STATUS_MANUAL_CHECK PINBRIDGE_TEST_MANUAL",
+            "#define PINBRIDGE_ERR_NACK (-2)",
+            "#define PINBRIDGE_ERR_NOT_IMPLEMENTED (-100)",
+            "",
+            "#ifndef PINBRIDGE_HAL_PROVIDED",
+            "#ifdef PINBRIDGE_SIMULATION_ONLY",
+            "static void pinbridge_log(const char *msg) { (void)msg; }",
+            "static int pinbridge_gpio_init(int pin_num, int is_output) { (void)pin_num; (void)is_output; return PINBRIDGE_OK; }",
+            "static int pinbridge_gpio_read(int pin_num) { (void)pin_num; return 1; }",
+            "static int pinbridge_gpio_write(int pin_num, int level) { (void)pin_num; (void)level; return PINBRIDGE_OK; }",
+            "static int pinbridge_i2c_probe(const char *bus_name) { (void)bus_name; return PINBRIDGE_OK; }",
+            "static int pinbridge_spi_probe(int cs_pin) { (void)cs_pin; return PINBRIDGE_OK; }",
+            "static void pinbridge_delay_ms(unsigned int ms) { (void)ms; }",
+            "#else",
+            "static void pinbridge_log(const char *msg) { (void)msg; }",
+            "static int pinbridge_gpio_init(int pin_num, int is_output) { (void)pin_num; (void)is_output; return PINBRIDGE_ERR_NOT_IMPLEMENTED; }",
+            "static int pinbridge_gpio_read(int pin_num) { (void)pin_num; return PINBRIDGE_ERR_NOT_IMPLEMENTED; }",
+            "static int pinbridge_gpio_write(int pin_num, int level) { (void)pin_num; (void)level; return PINBRIDGE_ERR_NOT_IMPLEMENTED; }",
+            "static int pinbridge_i2c_probe(const char *bus_name) { (void)bus_name; return PINBRIDGE_ERR_NOT_IMPLEMENTED; }",
+            "static int pinbridge_spi_probe(int cs_pin) { (void)cs_pin; return PINBRIDGE_ERR_NOT_IMPLEMENTED; }",
+            "static void pinbridge_delay_ms(unsigned int ms) { (void)ms; }",
+            "#endif",
+            "#endif",
+            "",
+        ])
+    else:
+        lines.append("")
 
     test_calls: list[str] = []
 
     gpio_targets = [
         p
         for p in (by_role.get("BUTTON", []) + by_role.get("LED", []))
-        if str(p["pin_num"]).isdigit() and _is_pin_software_gpio(p)
+        if str(p["pin_num"]).isdigit() and _is_pin_software_gpio(p) and not p.get("exclude_from_bringup")
     ]
     gpio_targets = gpio_targets[:8]
+
+    excluded_pins = [
+        f"{p['pin_num']}/{p['net']}"
+        for p in signal_pins
+        if p.get("exclude_from_bringup") is True
+    ]
+    if excluded_pins:
+        lines.append(f"/* 已按用户确认排除自检引脚: {', '.join(excluded_pins)} */")
+        lines.append("")
 
     if gpio_targets:
         lines.append("static int bringup_test_gpio_and_keys(void) {")
@@ -724,27 +944,35 @@ def render_bringup_test_c(analysis: dict[str, Any]) -> str:
                 lines.append("        }")
                 lines.append("    }")
             else:
-                active_level = _resolve_led_active_level(p)
-                if active_level is None:
-                    lines.append(f"    /* {net}: LED polarity unknown. Confirm schematic before enabling output. */")
-                    lines.append(f"    pinbridge_log({_c_string_literal('LED polarity unknown [MANUAL_CHECK]: ' + net)});")
+                from .l4_pin_constraints import is_pin_input_only
+
+                pin_name = str(p.get("pin_name") or "")
+                if is_pin_input_only(str(mcu.get("name") or ""), pin_name):
+                    lines.append(f"    /* {net} ({pin_name}): input-only pin cannot drive LED output. */")
+                    lines.append(f"    pinbridge_log({_c_string_literal('Input-only pin cannot drive output [MANUAL_CHECK]: ' + net)});")
                     lines.append("    manual_pending += 1;")
                 else:
-                    lines.append(f"    rc = pinbridge_gpio_init({ident}_NUM, 1); /* {net} */")
-                    lines.append("    if (rc == PINBRIDGE_ERR_NOT_IMPLEMENTED) {")
-                    lines.append("        unsupported += 1;")
-                    lines.append("    } else if (rc != PINBRIDGE_OK) {")
-                    lines.append("        failed += 1;")
-                    lines.append("    } else {")
-                    lines.append(f"        rc = pinbridge_gpio_write({ident}_NUM, {active_level});")
-                    lines.append("        if (rc == PINBRIDGE_ERR_NOT_IMPLEMENTED) {")
-                    lines.append("            unsupported += 1;")
-                    lines.append("        } else if (rc != PINBRIDGE_OK) {")
-                    lines.append("            failed += 1;")
-                    lines.append("        } else {")
-                    lines.append("            checked += 1;")
-                    lines.append("        }")
-                    lines.append("    }")
+                    active_level = _resolve_led_active_level(p)
+                    if active_level is None:
+                        lines.append(f"    /* {net}: LED polarity unknown. Confirm schematic before enabling output. */")
+                        lines.append(f"    pinbridge_log({_c_string_literal('LED polarity unknown [MANUAL_CHECK]: ' + net)});")
+                        lines.append("    manual_pending += 1;")
+                    else:
+                        lines.append(f"    rc = pinbridge_gpio_init({ident}_NUM, 1); /* {net} */")
+                        lines.append("    if (rc == PINBRIDGE_ERR_NOT_IMPLEMENTED) {")
+                        lines.append("        unsupported += 1;")
+                        lines.append("    } else if (rc != PINBRIDGE_OK) {")
+                        lines.append("        failed += 1;")
+                        lines.append("    } else {")
+                        lines.append(f"        rc = pinbridge_gpio_write({ident}_NUM, {active_level});")
+                        lines.append("        if (rc == PINBRIDGE_ERR_NOT_IMPLEMENTED) {")
+                        lines.append("            unsupported += 1;")
+                        lines.append("        } else if (rc != PINBRIDGE_OK) {")
+                        lines.append("            failed += 1;")
+                        lines.append("        } else {")
+                        lines.append("            checked += 1;")
+                        lines.append("        }")
+                        lines.append("    }")
         lines.append("    pinbridge_log(\"GPIO/KEY bring-up checked [MANUAL_CHECK: verify LED/KEY physically]\");")
         lines.append("    if (failed > 0) { return PINBRIDGE_TEST_FAIL; }")
         lines.append("    if (unsupported > 0) { return PINBRIDGE_TEST_UNSUPPORTED; }")
@@ -768,11 +996,17 @@ def render_bringup_test_c(analysis: dict[str, Any]) -> str:
         lines.append("    int rc = PINBRIDGE_OK;")
         for bus_info in summary["i2c_buses"]:
             probe_target = bus_info.get("scl") or bus_info.get("sda") or bus_info["bus"]
-            lines.append(f"    /* {bus_info['label']} */")
+            bus_label = str(bus_info.get("label") or bus_info["bus"])
+            lines.append(f"    /* {bus_label} */")
             lines.append(f"    rc = pinbridge_i2c_probe({_c_string_literal(probe_target)});")
             lines.append("    if (rc == PINBRIDGE_ERR_NOT_IMPLEMENTED) { unsupported += 1; }")
-            lines.append("    else if (rc != PINBRIDGE_OK) { err += 1; }")
-            lines.append("    else { checked += 1; }")
+            lines.append("    else if (rc == PINBRIDGE_ERR_NACK) {")
+            lines.append(f"        pinbridge_log({_c_string_literal('I2C probe FAIL [NACK]: ' + bus_label)});")
+            lines.append("        err += 1;")
+            lines.append("    } else if (rc != PINBRIDGE_OK) {")
+            lines.append(f"        pinbridge_log({_c_string_literal('I2C probe FAIL [ERR]: ' + bus_label)});")
+            lines.append("        err += 1;")
+            lines.append("    } else { checked += 1; }")
         lines.append("    pinbridge_log(\"I2C bus bring-up checked\");")
         lines.append("    if (err > 0) { return PINBRIDGE_TEST_FAIL; }")
         lines.append("    if (unsupported > 0) { return PINBRIDGE_TEST_UNSUPPORTED; }")
@@ -948,6 +1182,7 @@ def render_markdown_report(
     layout_check: dict[str, Any] | None = None,
     vision_info: dict[str, Any] | None = None,
     preserved_previous_files: list[str] | None = None,
+    verification_breakdown: dict[str, Any] | None = None,
 ) -> str:
     """生成可读中文工程诊断与固件桥接报告（章节编号动态连续）。"""
     mcu = analysis.get("mcu")
@@ -1070,6 +1305,55 @@ def render_markdown_report(
             else:
                 comp_tag = "仅静态语法通过（未执行 C 编译器）"
             lines.append(f"- **C 语言语法检查**：`{'PASS' if syntax_res['ok'] else 'FAIL'}`（{comp_tag}）")
+
+        bd = verification_breakdown or build_verification_breakdown(
+            analysis, verify_res=verify_res, syntax_res=syntax_res,
+        )
+        status_label_map = {
+            "pass": "通过",
+            "fail": "失败",
+            "manual_check": "待人工确认",
+            "static_only": "仅静态检查",
+            "not_applicable": "不适用",
+            "not_executed": "未执行",
+        }
+
+        def _bd_label(dim: dict[str, Any]) -> str:
+            return status_label_map.get(str(dim.get("status") or ""), str(dim.get("status") or "未知"))
+
+        lines.extend([
+            "",
+            "### 分项验证结果",
+            "",
+            "| 验证维度 | 状态 | 详细证据 |",
+            "| :--- | :--- | :--- |",
+            f"| 网表覆盖 | `{_bd_label(bd['netlist_coverage'])}` | {bd['netlist_coverage']['display']}（MCU：`{bd['netlist_coverage']['mcu_designator'] or '-'} {bd['netlist_coverage']['mcu_name'] or ''}`） |",
+            f"| GPIO 映射校验 | `{_bd_label(bd['gpio_mapping'])}` | {bd['gpio_mapping']['display']} |",
+            *(
+                [f"| 硬件约束初筛 (L4) | `{_bd_label(bd['hardware_constraints'])}` | {bd['hardware_constraints']['display']} |"]
+                if bd.get("hardware_constraints")
+                else []
+            ),
+            f"| 极性及外设复用 | `{_bd_label(bd['polarity_and_mux'])}` | {bd['polarity_and_mux']['display']} |",
+            f"| C 语法检查 | `{_bd_label(bd['c_syntax'])}` | {bd['c_syntax']['display']} |",
+            f"| 目标 SDK 构建 | `{_bd_label(bd['target_sdk_build'])}` | {bd['target_sdk_build']['display']} |",
+            f"| 实板验证 | `{_bd_label(bd['hardware_validation'])}` | {bd['hardware_validation']['display']} |",
+            "",
+        ])
+        l4 = bd.get("hardware_constraints") or {}
+        for err in l4.get("errors") or []:
+            lines.append(f"- **❌ L4 约束冲突（`{err['code']}`）**：{err['message_zh']}")
+        for warn in l4.get("warnings") or []:
+            lines.append(f"- **⚠️ L4 约束提醒（`{warn['code']}`）**：{warn['message_zh']}")
+        bms = bd["bringup_mode_summary"]
+        lines.append(f"- **自检运行模式**：{bms['note_zh']}")
+        if bms.get("enabled_stages"):
+            lines.append(f"- **已生成自检阶段**：`{', '.join(bms['enabled_stages'])}`")
+        if bms.get("skipped_stages"):
+            skip_desc = "；".join(f"`{s['stage']}`（{s['reason']}）" for s in bms["skipped_stages"])
+            lines.append(f"- **已跳过自检阶段**：{skip_desc}")
+        if bms.get("unknown_polarity_skipped"):
+            lines.append(f"- **未知极性已跳过驱动**：`{', '.join(bms['unknown_polarity_skipped'])}`（请核对原理图后在引脚确认表标注极性）")
         lines.append("")
         section_no += 1
 
@@ -1197,9 +1481,24 @@ def generate_firmware_bundle(
     llm_targets: list[str] | None = None,
     board: str | None = None,
     pcb_view_dir: str | Path | None = None,
+    pin_overrides: dict[str, Any] | Callable[[str], dict[str, Any] | None] | None = None,
+    hal_target: str = "generic",
 ) -> dict[str, Any]:
     """端到端分析 .eprj3 工程，执行分级安全门禁并写出 board_pins.h、bringup_test.c 与 report.md。"""
+    hal_norm = (hal_target or "generic").strip().lower()
+    if hal_norm not in {"generic", "stm32"}:
+        raise ValueError(f"不支持的 HAL 目标: {hal_target}（仅支持 generic 或 stm32）")
     analysis = analyze_project(project_path, mcu_designator=mcu_designator, board=board)
+    override_summary: dict[str, Any] = {"applied_count": 0, "stale_count": 0, "excluded_count": 0, "stale_pins": []}
+    resolved_overrides = (
+        pin_overrides(str(analysis.get("project_root") or project_path))
+        if callable(pin_overrides)
+        else pin_overrides
+    )
+    if resolved_overrides:
+        from .pin_overrides import apply_pin_overrides_to_analysis
+
+        analysis, override_summary = apply_pin_overrides_to_analysis(analysis, resolved_overrides)
     out_path = Path(out_dir)
     try:
         out_path.mkdir(parents=True, exist_ok=True)
@@ -1306,9 +1605,18 @@ def generate_firmware_bundle(
         header_text = render_board_pins_h(analysis)
 
     committed_code_files: dict[str, str] = {}
+    preserved_user_hal_files: list[str] = []
+    use_hal_hdr = hal_norm == "stm32"
+    hal_header_text = ""
+    if use_hal_hdr:
+        from .hal_adapters import render_pinbridge_hal_h
+
+        hal_header_text = render_pinbridge_hal_h(analysis)
     with ExitStack() as stack:
         stage = _FirmwareStage(stack, out_path, header_text)
         stage.write()
+        if use_hal_hdr and stage.directory is not None:
+            (stage.directory / "pinbridge_hal.h").write_text(hal_header_text, encoding="utf-8")
         verify_res = verify_generated_header(header_text, analysis.get("mcu"))
 
         if llm_client_fn is not None and "pins" in target_set and not verify_res.get("ok"):
@@ -1347,16 +1655,52 @@ def generate_firmware_bundle(
                 llm_summary["source_ok"] = bool(syntax_res.get("ok")) and not source_fb
                 llm_summary["source_fallback"] = source_fb
         else:
-            source_text = render_bringup_test_c(analysis)
+            source_text = render_bringup_test_c(analysis, use_hal_header=use_hal_hdr)
             stage_header, stage_source = stage.write(source_text)
+            if use_hal_hdr and stage.directory is not None:
+                (stage.directory / "pinbridge_hal.h").write_text(hal_header_text, encoding="utf-8")
             syntax_res = check_c_syntax(stage_header, stage_source)
 
         verification_level = resolve_verification_level(verify_res, syntax_res)
+        verification_breakdown = build_verification_breakdown(
+            analysis,
+            verify_res=verify_res,
+            syntax_res=syntax_res,
+            bringup_summary=bringup_summary,
+            hal_target=hal_norm,
+            override_summary=override_summary,
+        )
         preserved_previous_files: list[str] = []
         if verify_res.get("ok") and syntax_res.get("ok"):
             _commit_files_transactional(header_file, header_text, source_file, source_text)
             committed_code_files["header"] = str(header_file)
             committed_code_files["source"] = str(source_file)
+            if use_hal_hdr:
+                from .hal_adapters import (
+                    render_generic_hal_c,
+                    render_stm32_hal_c,
+                    render_stm32_makefile_example,
+                    write_hal_file_protected,
+                )
+
+                hal_h_file = out_path / "pinbridge_hal.h"
+                _write_output(hal_h_file, hal_header_text)
+                committed_code_files["hal_header"] = str(hal_h_file)
+
+                hal_dir = out_path / "hal"
+                stm32_res = write_hal_file_protected(hal_dir / "stm32_hal.c", render_stm32_hal_c(analysis))
+                generic_res = write_hal_file_protected(hal_dir / "generic.c", render_generic_hal_c(analysis))
+                mk_res = write_hal_file_protected(
+                    hal_dir / "Makefile.stm32.example",
+                    render_stm32_makefile_example(analysis),
+                    comment_style="make",
+                )
+                committed_code_files["hal_stm32"] = stm32_res["path"]
+                committed_code_files["hal_generic"] = generic_res["path"]
+                committed_code_files["hal_makefile"] = mk_res["path"]
+                for hr in (stm32_res, generic_res, mk_res):
+                    if hr["preserved_user_file"]:
+                        preserved_user_hal_files.append(Path(hr["written_path"]).name)
         else:
             for prev_file in (header_file, source_file):
                 if prev_file.is_file():
@@ -1399,6 +1743,7 @@ def generate_firmware_bundle(
                 syntax_res=syntax_res,
                 llm_meta=llm_summary,
                 preserved_previous_files=preserved_previous_files,
+                verification_breakdown=verification_breakdown,
             )
             report_rounds.append({"attempt": 1, "ok": False, "error": str(exc), "fallback": True})
 
@@ -1415,6 +1760,7 @@ def generate_firmware_bundle(
             syntax_res=syntax_res,
             llm_meta=llm_summary,
             preserved_previous_files=preserved_previous_files,
+            verification_breakdown=verification_breakdown,
         )
 
     if llm_summary is not None:
@@ -1463,12 +1809,17 @@ def generate_firmware_bundle(
         "blocking_reasons": [],
         "guidance_zh": guidance_zh,
         "preserved_previous_files": preserved_previous_files,
+        "preserved_user_hal_files": preserved_user_hal_files,
+        "hal_target": hal_norm,
         "pcb_skipped": bool(analysis.get("pcb_skipped")),
         "verification_level": verification_level,
         "power_on_review": analysis.get("power_on_review"),
         "bringup_summary": bringup_summary,
         "verification": verify_res,
         "syntax_check": syntax_res,
+        "verification_breakdown": verification_breakdown,
+        "l4_constraints": verification_breakdown.get("hardware_constraints"),
+        "pin_overrides_summary": override_summary,
         "analysis": analysis,
         "files": {
             **committed_code_files,
@@ -1492,6 +1843,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", required=True, help="产物输出目录")
     parser.add_argument("--mcu", help="手动指定主控芯片位号（如 U1）")
     parser.add_argument("--allow-warnings", action="store_true", help="仅人工放行 MCU_UNCONNECTED_SUSPECT 解析疑虑")
+    parser.add_argument("--hal", choices=("generic", "stm32"), default="generic", help="HAL 适配层输出目标（默认 generic）")
     args = parser.parse_args(argv)
 
     result = generate_firmware_bundle(
@@ -1499,6 +1851,7 @@ def main(argv: list[str] | None = None) -> int:
         args.out,
         allow_warnings=args.allow_warnings,
         mcu_designator=args.mcu,
+        hal_target=args.hal,
     )
     compact = {k: v for k, v in result.items() if k != "analysis"}
     compact["project_name"] = result["analysis"].get("project_name")

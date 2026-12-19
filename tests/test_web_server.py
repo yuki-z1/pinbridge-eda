@@ -1957,6 +1957,65 @@ assert.equal(getPcbVisionBannerState(board).tone, 'warn');
         self.assertFalse(t_res["ok"])
         self.assertIn("为空", t_res["message"])
 
+    def test_generate_exposes_verification_breakdown(self) -> None:
+        """P0.5：/api/generate 返回 6 项独立分项验证结果矩阵。"""
+        ex01 = ROOT / "examples" / "01_normal_stm32_board"
+        code, res = self._post_json("/api/generate", {"project_path": str(ex01)})
+        self.assertEqual(code, 200)
+        self.assertTrue(res["ok"])
+        bd = res.get("verification_breakdown")
+        self.assertIsInstance(bd, dict)
+        for key in ("netlist_coverage", "gpio_mapping", "polarity_and_mux", "c_syntax", "target_sdk_build", "hardware_validation", "bringup_mode_summary"):
+            self.assertIn(key, bd)
+        self.assertEqual(bd["target_sdk_build"]["status"], "not_executed")
+        self.assertEqual(bd["hardware_validation"]["status"], "not_executed")
+
+    def test_pin_overrides_end_to_end_and_reset(self) -> None:
+        """P1-1：/api/analyze 返回 pin_review，/api/pin-overrides 持久生效且不写入原工程。"""
+        ex01 = ROOT / "examples" / "01_normal_stm32_board"
+        before_files = sorted(str(p.relative_to(ex01)) for p in ex01.rglob("*"))
+
+        ac, ares = self._post_json("/api/analyze", {"project_path": str(ex01)})
+        self.assertEqual(ac, 200)
+        pr = ares.get("pin_review")
+        self.assertIsInstance(pr, dict)
+        self.assertGreater(len(pr.get("rows") or []), 0)
+        target_row = next(r for r in pr["rows"] if r["role"] in {"LED", "BUTTON"})
+
+        sc, sres = self._post_json(
+            "/api/pin-overrides",
+            {
+                "project_path": str(ex01),
+                "entries": [
+                    {
+                        "pin_num": target_row["pin_num"],
+                        "role": target_row["role"],
+                        "active_polarity": "ACTIVE_LOW",
+                        "exclude_bringup": True,
+                        "confirmed": True,
+                    }
+                ],
+            },
+        )
+        self.assertEqual(sc, 200)
+        self.assertTrue(sres["ok"])
+        updated_row = next(r for r in sres["pin_review"]["rows"] if r["pin_num"] == target_row["pin_num"])
+        self.assertTrue(updated_row["user_overridden"])
+        self.assertTrue(updated_row["exclude_bringup"])
+
+        gc, gres = self._post_json("/api/generate", {"project_path": str(ex01)})
+        self.assertEqual(gc, 200)
+        self.assertTrue(gres["ok"])
+        self.assertEqual(gres["pin_overrides_summary"]["excluded_count"], 1)
+        self.assertIn("已按用户确认排除自检引脚", gres["artifacts"]["bringup_test_c"])
+
+        rc, rres = self._post_json("/api/pin-overrides", {"project_path": str(ex01), "reset": True})
+        self.assertEqual(rc, 200)
+        self.assertFalse(rres["pin_review"]["has_saved_overrides"])
+
+        after_files = sorted(str(p.relative_to(ex01)) for p in ex01.rglob("*"))
+        self.assertEqual(before_files, after_files)
+
 
 if __name__ == "__main__":
     unittest.main()

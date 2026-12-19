@@ -1542,6 +1542,70 @@ ACTIVE
         self.assertIn("无可核验信号脚", report)
         self.assertNotIn("100.0%", report)
 
+    def test_verification_breakdown_and_report_matrix(self) -> None:
+        """P0.5：分项验证结果拆清 6 项维度并透明展示自检模式与跳过原因。"""
+        from pinbridge_eda.firmware_gen import build_verification_breakdown, render_markdown_report
+
+        analysis = {
+            "project_name": "BreakdownDemo",
+            "mcu": {
+                "designator": "U1",
+                "name": "STM32F103C8T6",
+                "footprint": "LQFP48",
+                "lcsc_id": "C8734",
+                "connected_pins": 3,
+                "total_pins": 48,
+                "pins": [
+                    {"pin_num": "1", "pin_name": "PA0", "net": "LED_UNKNOWN", "role": "LED", "active_polarity": "UNKNOWN", "software_gpio": True},
+                    {"pin_num": "2", "pin_name": "PA1", "net": "KEY_BTN", "role": "BUTTON", "active_polarity": "ACTIVE_LOW", "software_gpio": True},
+                    {"pin_num": "3", "pin_name": "PB6", "net": "I2C1_SCL", "role": "I2C", "software_gpio": True},
+                ],
+            },
+            "diagnostics": {},
+            "component_count": 3,
+        }
+        verify_res = {
+            "ok": True,
+            "checked_pins": 3,
+            "expected_signal_pins": 3,
+            "signal_coverage": 1.0,
+            "coverage_applicable": True,
+            "coverage_display": "100.0% (3/3)",
+            "gpio_mapping": {"checked": 3, "errors": 0, "skipped_unmapped": 0},
+        }
+        syntax_res = {"ok": True, "compiler_checked": True, "compiler": "sdcc"}
+        bd = build_verification_breakdown(analysis, verify_res=verify_res, syntax_res=syntax_res)
+        for key in ("netlist_coverage", "gpio_mapping", "polarity_and_mux", "c_syntax", "target_sdk_build", "hardware_validation", "bringup_mode_summary"):
+            self.assertIn(key, bd)
+        self.assertEqual(bd["netlist_coverage"]["status"], "pass")
+        self.assertEqual(bd["gpio_mapping"]["status"], "pass")
+        self.assertEqual(bd["polarity_and_mux"]["auto_confirmed"], 1)
+        self.assertEqual(bd["polarity_and_mux"]["unknown"], 1)
+        self.assertEqual(bd["polarity_and_mux"]["mux_unverified"], 1)
+        self.assertEqual(bd["target_sdk_build"]["status"], "not_executed")
+        self.assertEqual(bd["hardware_validation"]["status"], "not_executed")
+        self.assertIn("LED_UNKNOWN", bd["bringup_mode_summary"]["unknown_polarity_skipped"])
+        self.assertIn("sdcc -c", bd["c_syntax"]["display"])
+
+        report = render_markdown_report(analysis, [], verify_res=verify_res, syntax_res=syntax_res, verification_breakdown=bd)
+        self.assertIn("### 分项验证结果", report)
+        self.assertIn("目标 SDK 构建", report)
+        self.assertIn("实板验证", report)
+        self.assertIn("未执行", report)
+        self.assertIn("LED_UNKNOWN", report)
+        self.assertIn("spi_devices", report)
+
+        # 0/0 场景不得显示 100%
+        zero_bd = build_verification_breakdown(
+            {"mcu": {"designator": "U1", "name": "PWR_ONLY", "pins": []}},
+            verify_res={"ok": True, "checked_pins": 0, "expected_signal_pins": 0, "signal_coverage": None, "coverage_applicable": False, "coverage_display": "无可核验信号脚 (0/0)"},
+            syntax_res={"ok": True, "compiler_checked": False, "compiler": None},
+        )
+        self.assertEqual(zero_bd["netlist_coverage"]["status"], "not_applicable")
+        self.assertIn("无可核验信号脚", zero_bd["netlist_coverage"]["display"])
+        self.assertNotIn("100%", zero_bd["netlist_coverage"]["display"])
+        self.assertEqual(zero_bd["c_syntax"]["status"], "static_only")
+
 
 if __name__ == "__main__":
     unittest.main()

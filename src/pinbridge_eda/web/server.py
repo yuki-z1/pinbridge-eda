@@ -177,6 +177,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     allow_warnings=bool(body.get("allow_warnings", False)),
                     use_llm=bool(body.get("use_llm", False)),
                     llm_targets=llm_targets,
+                    hal_target=str(body.get("hal_target") or "generic"),
                 )
                 self._send_json(HTTPStatus.OK, res)
             elif route == "/api/export-zip":
@@ -204,6 +205,16 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     nets=body.get("nets"),
                     session_id=body.get("session_id") or None,
                     project_path=body.get("project_path") or None,
+                )
+                self._send_json(HTTPStatus.OK, res)
+            elif route == "/api/pin-overrides":
+                raw_entries = body.get("entries")
+                entries = raw_entries if isinstance(raw_entries, list) else []
+                res = service.save_project_pin_overrides(
+                    str(body.get("project_path") or ""),
+                    entries=entries,
+                    reset=bool(body.get("reset", False)),
+                    mcu_designator=body.get("mcu_designator") or None,
                 )
                 self._send_json(HTTPStatus.OK, res)
             elif route == "/api/layout-check":

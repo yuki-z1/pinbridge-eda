@@ -62,13 +62,21 @@ from pinbridge_eda.llm_client import (
     make_openai_client,
 )
 from pinbridge_eda.topology_engine import analyze_project
+from pinbridge_eda.pin_overrides import (
+    build_pin_review_rows,
+    normalize_project_key,
+    sanitize_override_entries,
+)
 from pinbridge_eda.verifier import _detect_c_compiler
 from pinbridge_eda.web.storage import (
+    clear_pin_overrides,
     get_data_dir,
     load_models_store,
+    load_pin_overrides,
     load_recent_projects,
     record_recent_project,
     save_models_store,
+    save_pin_overrides,
     to_public_models_view,
 )
 
@@ -817,12 +825,51 @@ def run_analyze(
         "analysis": analysis,
         "diagnostics_cards": diagnostics_cards,
         "smt_summary": smt_summary,
+        "pin_review": build_pin_review_rows(
+            analysis,
+            load_pin_overrides(normalize_project_key(analysis.get("project_root") or validated)),
+        ),
         "client_sync_capability": _resolve_client_sync_capability(validated, analysis),
         "live": live_data,
         "live_fallback_hint": live_hint,
         "layout_check": layout_check,
         "recent_projects": _read_recent_projects(),
         **recent_warning,
+    }
+
+
+def _resolve_override_key(validated: Path) -> str:
+    """根据用户传入路径解析与 analysis['project_root'] 一致的工程外持久化键。"""
+    if validated.is_file() and not is_epro2_path(validated):
+        return normalize_project_key(validated.parent)
+    return normalize_project_key(validated)
+
+
+def save_project_pin_overrides(
+    project_path: str,
+    entries: list[dict[str, Any]] | None = None,
+    *,
+    reset: bool = False,
+    mcu_designator: str | None = None,
+) -> dict[str, Any]:
+    """保存或重置指定工程的工程外引脚人工确认记录，并返回最新确认表视图。"""
+    validated = validate_project_path(project_path)
+    analysis = analyze_project(validated, mcu_designator=mcu_designator or None)
+    proj_key = normalize_project_key(analysis.get("project_root") or validated)
+    if reset:
+        clear_pin_overrides(proj_key)
+        saved = None
+    else:
+        record = sanitize_override_entries(analysis, entries)
+        if record.get("entries"):
+            saved = save_pin_overrides(proj_key, record)
+        else:
+            clear_pin_overrides(proj_key)
+            saved = None
+    return {
+        "ok": True,
+        "reset": bool(reset),
+        "pin_review": build_pin_review_rows(analysis, saved),
     }
 
 
@@ -950,11 +997,15 @@ def _build_verify_trace(
         ver = bundle.get("verification") or {}
         syn = bundle.get("syntax_check") or {}
         if ver.get("ok"):
+            cov_disp = str(
+                ver.get("coverage_display")
+                or f"{ver.get('checked_pins', 0)}/{ver.get('expected_signal_pins', 0)} 信号脚"
+            )
             steps.append(
                 {
                     "t": "Verify",
                     "kind": "done",
-                    "title": f"引脚与网表逐一核对一致 · {ver.get('checked_pins', 0)}/{ver.get('expected_signal_pins', 0)} 信号脚覆盖 100%",
+                    "title": f"引脚与网表逐一核对一致 · {cov_disp}",
                 }
             )
         else:
@@ -1025,6 +1076,7 @@ def run_generate(
     allow_warnings: bool = False,
     use_llm: bool = False,
     llm_targets: list[str] | None = None,
+    hal_target: str = "generic",
 ) -> dict[str, Any]:
     """执行真实代码生成与校验门禁，返回生成的全部文件内容与轨迹。"""
     t0 = time.monotonic()
@@ -1066,6 +1118,8 @@ def run_generate(
         llm_model_name=model_name or None,
         llm_full_suite=use_llm,
         llm_targets=llm_targets,
+        pin_overrides=lambda root: load_pin_overrides(normalize_project_key(root)),
+        hal_target=hal_target,
     )
     analysis = bundle["analysis"]
     files_map = bundle.get("files") or {}
@@ -1105,6 +1159,11 @@ def run_generate(
         "power_on_review": bundle.get("power_on_review"),
         "verification": bundle.get("verification"),
         "syntax_check": bundle.get("syntax_check"),
+        "verification_breakdown": bundle.get("verification_breakdown"),
+        "l4_constraints": bundle.get("l4_constraints"),
+        "pin_overrides_summary": bundle.get("pin_overrides_summary"),
+        "hal_target": bundle.get("hal_target", "generic"),
+        "preserved_user_hal_files": bundle.get("preserved_user_hal_files") or [],
         "llm": bundle.get("llm"),
         "duration_sec": duration_sec,
         "active_model": active_model_used,
@@ -1115,6 +1174,10 @@ def run_generate(
             "report_md": _read_opt("report"),
             "verify_trace": trace_steps,
             "verify_trace_raw": trace_raw,
+            **({"pinbridge_hal_h": _read_opt("hal_header")} if files_map.get("hal_header") else {}),
+            **({"hal_stm32_c": _read_opt("hal_stm32")} if files_map.get("hal_stm32") else {}),
+            **({"hal_generic_c": _read_opt("hal_generic")} if files_map.get("hal_generic") else {}),
+            **({"hal_makefile": _read_opt("hal_makefile")} if files_map.get("hal_makefile") else {}),
         },
         "analysis": analysis,
     }
@@ -1137,6 +1200,11 @@ def build_export_zip(payload: dict[str, Any]) -> tuple[str, bytes]:
     view_part = _safe_zip_part(str(payload.get("view_label") or ""), "本机提取")
     zip_filename = f"{board_part}_{view_part}.zip"
 
+    _ALLOWED_HAL_ZIP_PATHS = frozenset({
+        "hal/stm32_hal.c",
+        "hal/generic.c",
+        "hal/Makefile.stm32.example",
+    })
     buf = io.BytesIO()
     written_names: set[str] = set()
     with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -1144,8 +1212,11 @@ def build_export_zip(payload: dict[str, Any]) -> tuple[str, bytes]:
             if not isinstance(item, dict):
                 continue
             raw_name = str(item.get("filename") or "").strip().replace("\\", "/")
-            base_name = Path(raw_name).name
-            safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", base_name).strip(".")
+            if raw_name in _ALLOWED_HAL_ZIP_PATHS:
+                safe_name = raw_name
+            else:
+                base_name = Path(raw_name).name
+                safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", base_name).strip(".")
             content = item.get("content")
             if not safe_name or content is None:
                 continue
