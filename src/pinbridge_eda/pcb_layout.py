@@ -5,6 +5,7 @@ import json
 import math
 import re
 from collections import defaultdict
+from itertools import chain, pairwise, product
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
@@ -65,6 +66,143 @@ def _rotate(x, y, angle):
 def _rect(x, y, w, h, angle):
     return [(x+u, y+v) for u, v in
             (_rotate(i*w/2, j*h/2, angle) for i, j in ((-1,-1),(1,-1),(1,1),(-1,1),(-1,-1)))]
+
+
+def _corners(box):
+    x, y, u, v = (box[k] for k in ("x1", "y1", "x2", "y2"))
+    return [(x, y), (u, y), (u, v), (x, v)]
+
+
+def _transform(points, angle, x=0, y=0):
+    c, s = _rotate(1, 0, angle)
+    return [(x + u*c - v*s, y + u*s + v*c) for u, v in points]
+
+
+def _local(points, x, y, angle):
+    return _transform(((u-x, v-y) for u, v in points), -angle)
+
+
+def _cross(a, b, p):
+    return (b[0]-a[0])*(p[1]-a[1]) - (b[1]-a[1])*(p[0]-a[0])
+
+
+def _hull(points):
+    """Counterclockwise monotone chain without duplicate or collinear vertices."""
+    def half(seq):
+        result = []
+        for p in seq:
+            while len(result) >= 2 and _cross(result[-2], result[-1], p) <= 0:
+                result.pop()
+            result.append(p)
+        return result[:-1]
+
+    ordered = sorted(set(points))
+    return half(ordered) + half(reversed(ordered))
+
+
+def _poly_area(poly):
+    # Shoelace relative to the first vertex to reduce cancellation far from (0, 0).
+    return abs(sum(_cross(poly[0], a, b) for a, b in pairwise(poly))) / 2
+
+
+def _clip(poly, boundary):
+    """Sutherland-Hodgman clipping against a counterclockwise convex polygon."""
+    for i, b in enumerate(boundary):
+        if not poly:
+            break
+        a = boundary[i-1]
+        output = []
+        prev = poly[-1]
+        d = _cross(a, b, prev)
+        for p in poly:
+            e = _cross(a, b, p)
+            if (d < 0) != (e < 0):
+                t = d / (d-e)
+                output.append((prev[0]+t*(p[0]-prev[0]), prev[1]+t*(p[1]-prev[1])))
+            if e >= 0:
+                output.append(p)
+            prev, d = p, e
+        poly = output
+    return poly
+
+
+def _poly_overlap(left, right, depth, area):
+    """SAT on both sets of edge normals, then measure the clipped polygon."""
+    if len(left) < 3 or len(right) < 3:
+        return
+    for poly in (left, right):
+        for i, b in enumerate(poly):
+            a = poly[i-1]
+            length = math.dist(a, b)
+            if not length:
+                continue
+            # Unnormalized projections. Distances to separation also handle containment.
+            u = [_cross(a, b, p) for p in left]
+            v = [_cross(a, b, p) for p in right]
+            if min(max(u)-min(v), max(v)-min(u)) < (depth-1e-9)*length:
+                return
+    poly = _clip(left, right)
+    overlap = _poly_area(poly)
+    if overlap > 0 and overlap + 1e-9 >= area:
+        return _box(poly), overlap
+
+
+def _oblique(p):
+    if p.get("angle", 0) % 90:
+        return True
+    points = p.get("points")
+    return bool(points) and any(x != points[i-1][0] and y != points[i-1][1]
+                                for i, (x, y) in enumerate(points))
+
+
+def _pad_axis(p):
+    # Custom vertices are already in board coordinates and can encode rotation
+    # independently of padAngle. Use their longest hull edge as the local X axis.
+    if p.get("points") and _oblique(p):
+        hull = _hull(map(tuple, p["points"]))
+        if len(hull) >= 3:
+            edges = ((hull[i-1], b) for i, b in enumerate(hull))
+            a, b = max(edges, key=lambda edge: math.dist(*edge))
+            return math.degrees(math.atan2(b[1]-a[1], b[0]-a[0]))
+    return p.get("angle", 0)
+
+
+def _pad_polygon(p, inset=1.5):
+    """Inset along pad axes before rotating into the board plane."""
+    if not _oblique(p):
+        return _corners(_inset(p["bbox"], inset, .4))
+    x, y, angle = p["cx"], p["cy"], _pad_axis(p)
+    if p.get("points"):
+        hull = _hull(_local(p["points"], x, y, angle))
+        if len(hull) < 3:
+            return []
+        box = _box(hull)
+        w, h = _size(box)
+        if min(w, h) <= 0:
+            return []
+        sx, sy = _size(_inset(box, inset, .4))
+        cx, cy = box["x1"]+w/2, box["y1"]+h/2
+        local = [(cx+(u-cx)*sx/w, cy+(v-cy)*sy/h) for u, v in hull]
+    else:
+        w, h = p["width"], p["height"]
+        if min(w, h) <= 0:
+            return []
+        a, b = w/2-min(inset, w*.4), h/2-min(inset, h*.4)
+        shape = p.get("padType")
+        if shape in ("CIRCLE", "ELLIPSE", "ROUND"):
+            local = [(a*c, b*s) for c, s in _UNIT_CIRCLE[:-1]]
+        else:
+            r = min(a, b) if shape == "OVAL" else min(a, b, max(0, p.get("radius", 0)-inset))
+            if r:
+                local = [(sx*(a-r)+r*c, sy*(b-r)+r*s)
+                         for i, (sx, sy) in enumerate(((1,1), (-1,1), (-1,-1), (1,-1)))
+                         for c, s in _UNIT_CIRCLE[i*8:i*8+9]]
+            else:
+                local = [(-a,-b), (a,-b), (a,b), (-a,b)]
+    return _transform(local, angle, x, y)
+
+
+_UNIT_CIRCLE = [_rotate(1, 0, i*360/32) for i in range(33)]
 
 
 def _arc(start, end, sweep):
@@ -284,16 +422,31 @@ def _populate(layout, records, footprints, devices=None):
         frames = _geometry(layout, fp, comp)
         pads = comp["pads"]
         box = _union(p["bbox"] for p in pads) if pads else _box([(x, y)])
-        bodies = [b for layer, b in frames if layer == 48]
+        bodies = [g for g in frames if g["layer"] == 48]
         comp.update(pad_bbox=box, has_l48=bool(bodies))
         if not bodies:
             w, h = _size(box)
-            for _, frame in frames:
-                u, v = _size(_union([box, frame]))
+            for frame in frames:
+                u, v = _size(_union([box, frame["bbox"]]))
                 if u <= 1.6*w+30 and v <= 1.6*h+30:
                     bodies.append(frame)
-        body = _union([box, *bodies]) if pads or not bodies else _union(bodies)
+        bounds = [g["bbox"] for g in bodies]
+        body = _union([box, *bounds]) if pads or not bodies else _union(bounds)
         comp.update(body_bbox=body, bbox=body)
+        axis = comp["angle"]
+        if not axis % 90 and not bodies and any(_oblique(p) for p in pads):
+            # With no package outline, independently angled pads can themselves
+            # form a narrow diagonal body. Only use this fit if it is tighter.
+            axis = _pad_axis(max(pads, key=lambda p: _area(p["bbox"])))
+        if axis % 90:
+            # Use the actual frame vertices and pad outlines, never unrotate a world AABB.
+            vertices = [pt for g in bodies for pt in g["points"]]
+            for p in pads:
+                vertices.extend(_pad_polygon(p, 0))
+            if vertices:
+                local = _box(_local(vertices, x, y, axis))
+                if comp["angle"] % 90 or _area(local) < _area(body):
+                    comp.update(local_body_bbox=local, body_angle=axis)
         layout["components"].append(comp)
     _geometry(layout, records)
     boxes = [g["bbox"] for group in GROUPS for g in layout[group]]
@@ -389,7 +542,7 @@ def _geometry(layout, records, comp=None):
             points = [world(*p) for p in points]
             g.update(points=points, bbox=_box(points), width=num(d.get("width")) or 1, fill=kind=="FILL")
             if comp and layer in (48, 9, 10, 3, 4):
-                frames.append((layer, g["bbox"]))
+                frames.append(g)
             if layer in (3, 4):
                 layout["silk_lines"].append(g)
             elif layer == 11:
@@ -409,25 +562,65 @@ def _candidate(c):
                 or (len(c["pads"]) <= 2 and re.fullmatch(r"(TP|MH|H|FID|MK|M)\d*", label, re.I)))
 
 
-def _collision(a, b):
-    if not _intersection(a["body_bbox"], b["body_bbox"]):
+def _body_polygon(c):
+    local = c.get("local_body_bbox")
+    if local and min(_size(local)) > 0:
+        angle = c.get("body_angle", c.get("angle", 0))
+        return _transform(_corners(_inset(local, 4, .35)), angle, c["x"], c["y"])
+    return _corners(_inset(c["body_bbox"], 4, .35))
+
+
+def _pad_pairs(a, b, common):
+    left = [p for p in a["pads"] if _intersection(p["bbox"], common)]
+    right = [p for p in b["pads"] if _intersection(p["bbox"], common)]
+    if len(left)*len(right) <= 256:
+        yield from product(left, right)
         return
-    for p in a["pads"]:
-        for q in b["pads"]:
+    # Large packages can share almost the entire body box. Preserve pad order
+    # for first-hit reporting while excluding distant rows and columns.
+    grid = _Grid()
+    for j, q in enumerate(right):
+        grid.add(b["side"], q["bbox"], j)
+    for p in left:
+        for j in sorted(grid.query(b["side"], p["bbox"])):
+            yield p, right[j]
+
+
+def _collision(a, b, *, with_area=False):
+    def result(reason, box, area):
+        return (reason, box, area) if with_area else (reason, box)
+
+    common = _intersection(a["body_bbox"], b["body_bbox"])
+    if not common:
+        return
+    for p, q in _pad_pairs(a, b, common):
+        if not _intersection(p["bbox"], q["bbox"]):
+            continue
+        if _oblique(p) or _oblique(q):
+            overlap = _poly_overlap(_pad_polygon(p), _pad_polygon(q), 3, 16)
+            if overlap:
+                return result("pad_overlap", *overlap)
+        else:
             hit = _intersection(_inset(p["bbox"], 1.5, .4), _inset(q["bbox"], 1.5, .4))
             if hit and min(_size(hit)) >= 3 and _area(hit) >= 16:
-                return "pad_overlap", hit
+                return result("pad_overlap", hit, _area(hit))
     small, large = sorted((a,b), key=lambda c: _area(c["body_bbox"]))
     s, l = small["body_bbox"], large["body_bbox"]
     inside = _intersection(s, large["pad_bbox"])
     if (inside and max(_size(large["pad_bbox"])) >= 250 and _area(s) < .35*_area(l)
             and _area(inside) >= .85*_area(s)):
         return
+    threshold = .30 if a["has_l48"] and b["has_l48"] else .45
+    if a.get("local_body_bbox") or b.get("local_body_bbox"):
+        pa, pb = _body_polygon(a), _body_polygon(b)
+        overlap = _poly_overlap(pa, pb, 12, threshold*min(_poly_area(pa), _poly_area(pb)))
+        if overlap:
+            return result("body_overlap", *overlap)
+        return
     x, y = _inset(s,4,.35), _inset(l,4,.35)
     hit = _intersection(x, y)
-    threshold = .30 if a["has_l48"] and b["has_l48"] else .45
     if hit and min(_size(hit)) >= 12 and _area(hit) >= threshold*min(_area(x), _area(y)):
-        return "body_overlap", hit
+        return result("body_overlap", hit, _area(hit))
 
 
 def _crosses(a, b, core, pad, own):
@@ -456,10 +649,40 @@ def _crosses(a, b, core, pad, own):
     return math.hypot(u-t*dx, v-t*dy) < .25*min(_size(pad["bbox"]))
 
 
-def _silk_hits(g, p, core):
+def _silk_core(p):
+    angle = _pad_axis(p)
+    if not angle % 90:
+        box = p["bbox"]
+        return _inset(box, max(2.5, .20*min(_size(box))), .42), None
+    if p.get("points"):
+        box = _box(_local(p["points"], p["cx"], p["cy"], angle))
+    else:
+        box = _expand(_box([(0, 0)]), p["width"]/2, p["height"]/2)
+    core = _inset(box, max(2.5, .20*min(_size(box))), .42)
+    broad = _box(_transform(_corners(core), angle, p["cx"], p["cy"]))
+    return broad, dict(cx=0, cy=0, bbox=box, core=core, angle=angle)
+
+
+def _silk_hits(g, p, core, local=None):
     hit = _intersection(g["bbox"], core)
     if not hit:
         return False
+    if local:
+        core = local["core"]
+        if "text" in g:
+            # Use the same estimated glyph rectangle as _geometry, before its AABB.
+            if "width" in g and "height" in g:
+                rect = _rect(g["cx"], g["cy"], .85*g["width"], .78*g["height"], g.get("angle", 0))[:-1]
+            else:
+                rect = _corners(g["bbox"])
+            rect = _local(rect, p["cx"], p["cy"], local["angle"])
+            clipped = _clip(rect, _corners(core))
+            return (_poly_area(clipped) >= .25*_area(core) or
+                    core["x1"] <= 0 <= core["x2"] and core["y1"] <= 0 <= core["y2"]
+                    and all(_cross(rect[i-1], b, (0, 0)) >= -1e-9 for i, b in enumerate(rect)))
+        points = _local(g["points"], p["cx"], p["cy"], local["angle"])
+        own = p["owner"] and g["owner"] == p["owner"]
+        return any(_crosses(a, b, core, local, own) for a, b in pairwise(points))
     if "text" in g:
         return (_area(hit) >= .25*_area(core) or
                 hit["x1"] <= p["cx"] <= hit["x2"] and hit["y1"] <= p["cy"] <= hit["y2"])
@@ -467,10 +690,39 @@ def _silk_hits(g, p, core):
     return any(_crosses(a,b,core,p,own) for a,b in zip(g["points"], g["points"][1:]))
 
 
-def _cells(box):
-    for x in range(math.floor(box["x1"]/200), math.floor(box["x2"]/200)+1):
-        for y in range(math.floor(box["y1"]/200), math.floor(box["y2"]/200)+1):
-            yield x,y
+class _Grid:
+    """Index by side or silk layer, bounding storage even for board-wide frames."""
+    def __init__(self):
+        self.cells = defaultdict(list)
+        self.wide = defaultdict(list)
+        self.indices = defaultdict(list)
+
+    @staticmethod
+    def _cells(box):
+        x1, x2 = math.floor(box["x1"]/200), math.floor(box["x2"]/200)
+        y1, y2 = math.floor(box["y1"]/200), math.floor(box["y2"]/200)
+        if (x2-x1+1)*(y2-y1+1) > 1024:
+            return None
+        return ((x, y) for x in range(x1, x2+1) for y in range(y1, y2+1))
+
+    def add(self, layer, box, index):
+        self.indices[layer].append(index)
+        cells = self._cells(box)
+        if cells is None:
+            self.wide[layer].append(index)
+        else:
+            for cell in cells:
+                self.cells[layer, cell].append(index)
+
+    def query(self, layer, box):
+        if layer not in self.indices:
+            return ()
+        cells = self._cells(box)
+        if cells is None:
+            return self.indices[layer]
+        buckets = (self.cells.get((layer, cell), ()) for cell in cells)
+        # Deduplicate per query, so a pair spanning several cells is checked once.
+        return dict.fromkeys(chain(chain.from_iterable(buckets), self.wide[layer]))
 
 
 def _priority(issue):
@@ -480,61 +732,51 @@ def _priority(issue):
 def check_pcb_layout(layout: dict[str, Any]) -> dict[str, Any]:
     issues = []
     parts = sorted(filter(_candidate, layout["components"]), key=lambda c:c["body_bbox"]["x1"])
+    parts_grid = _Grid()
     for i, a in enumerate(parts):
-        for j in range(i+1, len(parts)):
-            b = parts[j]
-            if b["body_bbox"]["x1"] > a["body_bbox"]["x2"]:
-                break
-            if a["side"] != b["side"]:
+        parts_grid.add(a["side"], a["body_bbox"], i)
+    for i, a in enumerate(parts):
+        for j in sorted(parts_grid.query(a["side"], a["body_bbox"])):
+            if j <= i:
                 continue
-            collision = _collision(a,b)
+            b = parts[j]
+            collision = _collision(a, b, with_area=True)
             if collision:
-                reason, hit = collision
+                reason, hit, area = collision
                 labels = [a["designator"], b["designator"]]
                 issues.append(dict(code="PCB_COMPONENT_OVERLAP_SUSPECT", severity="warning",
                                    side=a["side"], components=labels, targets=labels, reason=reason,
-                                   bbox=hit, overlap_area_mil2=_area(hit),
+                                   bbox=hit, overlap_area_mil2=area,
                                    message=f"{labels[0]} 与 {labels[1]} 同面疑似重叠（{reason}）"))
     overlap = len(issues)
-    # Keep oversized decorative frames out of the spatial grid.
-    grid = defaultdict(list)
+    grid = _Grid()
     silk = layout["silk_texts"] + layout["silk_lines"]
-    wide = defaultdict(list)
-    for g in silk:
-        w, h = _size(g["bbox"])
-        if (1+w/200)*(1+h/200) > 1024:
-            wide[g["layer"]].append(g)
-            continue
-        for cell in _cells(g["bbox"]):
-            grid[g["layer"], cell].append(g)
+    for index, g in enumerate(silk):
+        grid.add(g["layer"], g["bbox"], index)
     groups = {}
     for p in layout["pads"]:
-        core = _inset(p["bbox"], max(2.5, .20*min(_size(p["bbox"]))), .42)
-        if min(_size(core)) <= 1:
+        core, local = _silk_core(p)
+        if min(_size(local["core"] if local else core)) <= 1:
             continue
         label = p["designator"] or f"PAD_GRID_{math.floor(p['cx']/200)}_{math.floor(p['cy']/200)}"
         for layer, side in ((3,"top"), (4,"bottom")):
             if p["layer"] not in (layer-2,12):
                 continue
-            seen = set()
-            for cell in _cells(core):
-                for g in grid.get((layer,cell), []) + wide[layer]:
-                    if id(g) in seen:
-                        continue
-                    seen.add(id(g))
-                    if not _silk_hits(g,p,core):
-                        continue
-                    issue = groups.setdefault((side,label), dict(
-                        code="PCB_SILKSCREEN_ON_PAD", severity="warning", side=side,
-                        target_label=label, components=[label], targets=[label], bbox=p["bbox"],
-                        pad_nums=[], silk_samples=[], message=f"{label} 的焊盘核心区存在丝印"))
-                    issue["bbox"] = _union([issue["bbox"], p["bbox"]])
-                    number = p["num"] or p["id"]
-                    if number not in issue["pad_nums"]:
-                        issue["pad_nums"].append(number)
-                    sample = g.get("text", f"LINE {g['id']}")[:80]
-                    if len(issue["silk_samples"]) < 6 and sample not in issue["silk_samples"]:
-                        issue["silk_samples"].append(sample)
+            for index in grid.query(layer, core):
+                g = silk[index]
+                if not _silk_hits(g, p, core, local):
+                    continue
+                issue = groups.setdefault((side,label), dict(
+                    code="PCB_SILKSCREEN_ON_PAD", severity="warning", side=side,
+                    target_label=label, components=[label], targets=[label], bbox=p["bbox"],
+                    pad_nums=[], silk_samples=[], message=f"{label} 的焊盘核心区存在丝印"))
+                issue["bbox"] = _union([issue["bbox"], p["bbox"]])
+                number = p["num"] or p["id"]
+                if number not in issue["pad_nums"]:
+                    issue["pad_nums"].append(number)
+                sample = g.get("text", f"LINE {g['id']}")[:80]
+                if len(issue["silk_samples"]) < 6 and sample not in issue["silk_samples"]:
+                    issue["silk_samples"].append(sample)
     issues.extend(groups.values())
     issues.sort(key=_priority)
     return dict(has_pcb=layout["has_pcb"], pcb_skipped=layout["pcb_skipped"], issues=issues,

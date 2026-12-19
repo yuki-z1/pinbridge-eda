@@ -2,8 +2,10 @@
 import contextlib
 import io
 import json
+import math
 import shutil
 import tempfile
+import time
 import unittest
 import uuid
 from pathlib import Path
@@ -44,6 +46,14 @@ def part(key, x=0, y=0, layer=1, angle=0, fp="f"):
 
 def line(layer, y, x=0, end=120):
     return row("LINE",str(layer),layerId=layer,startX=x,startY=y,endX=end,endY=y,width=2)
+
+
+def slim_footprint(width=100, height=12, **shape):
+    return [head("FOOTPRINT", "f"),
+            row("PAD", "1", num="1", layerId=1, centerX=0, centerY=0,
+                defaultPad=dict(width=width, height=height, **shape)),
+            row("PAD", "2", num="2", layerId=1, centerX=width/2+10, centerY=0,
+                defaultPad=dict(width=6, height=6))]
 
 
 class LayoutTests(unittest.TestCase):
@@ -136,6 +146,130 @@ class LayoutTests(unittest.TestCase):
         hit, = self.check(part("R1"),part("R2",y=40),fp=footprint("f",80,frame))
         self.assertEqual(hit["reason"],"body_overlap")
         self.assertFalse(self.check(part("J1",fp="big"),part("C1",120),fp=footprint()+footprint("big",400)))
+
+    def test_rotated_parallel_pads_and_crossing_area(self):
+        for angle in (45, 30, 60):
+            r = math.radians(angle)
+            for shape in ({}, {"padType": "OVAL"}, {"radius": 4}, {"padType": "ELLIPSE"},
+                          {"points": [[-50,-6], [-50,6], [50,6], [50,-6], [-50,-6]]}):
+                with self.subTest(angle=angle, shape=shape):
+                    self.assertFalse(self.check(part("R1", angle=angle),
+                                                part("R2", -18*math.sin(r), 18*math.cos(r), angle=angle),
+                                                fp=slim_footprint(**shape)))
+        for shape in ({}, {"padType": "OVAL"}, {"radius": 4},
+                      {"points": [[50,6], [50,-6], [0,0], [-50,-6], [-50,6]]}):
+            with self.subTest(shape=shape):
+                hit, = self.check(part("R1", angle=45), part("R2", angle=-45),
+                                  fp=slim_footprint(**shape))
+                self.assertEqual(hit["reason"], "pad_overlap")
+                # Two perpendicular strips have a 9x9 intersection, with a 162 mil² AABB.
+                self.assertAlmostEqual(hit["overlap_area_mil2"], 81)
+                for value in hit["bbox"].values():
+                    self.assertAlmostEqual(abs(value), 9/math.sqrt(2))
+
+    def test_rotated_pad_thresholds(self):
+        for height, expected in ((6.99, False), (7, True)):
+            hits = self.check(part("R1", angle=45), part("R2", angle=-45),
+                              fp=slim_footprint(height=height))
+            self.assertEqual(bool(hits), expected)
+            if hits:
+                self.assertAlmostEqual(hits[0]["overlap_area_mil2"], 16)
+        for offset, expected in ((6.01, False), (6, True)):
+            d = offset/math.sqrt(2)
+            hits = self.check(part("R1", angle=45), part("R2", -d, d, angle=45),
+                              fp=slim_footprint())
+            self.assertEqual(bool(hits), expected)
+            if hits:
+                self.assertAlmostEqual(hits[0]["overlap_area_mil2"], 3*97)
+
+    def test_independent_pad_angle_and_custom_axes(self):
+        # No package outline or component rotation. The pads define the diagonal.
+        for custom in (False, True):
+            fp = []
+            for key, sign in (("f", 1), ("g", -1)):
+                fp.append(head("FOOTPRINT", key))
+                shape = dict(width=100, height=12)
+                if custom:
+                    shape["points"] = [[(x-y)/math.sqrt(2), sign*(x+y)/math.sqrt(2)]
+                                       for x, y in ((-50,-6), (50,-6), (50,6), (-50,6))]
+                for i, d in enumerate((0, 80)):
+                    fp.append(row("PAD", str(i), layerId=1, centerX=d, centerY=sign*d,
+                                  padAngle=0 if custom else sign*45, defaultPad=shape))
+            with self.subTest(custom=custom):
+                self.assertFalse(self.check(part("R1"), part("R2", -14, 14), fp=fp))
+                hit, = self.check(part("R1"), part("R2", fp="g"), fp=fp)
+                self.assertEqual(hit["reason"], "pad_overlap")
+                self.assertAlmostEqual(hit["overlap_area_mil2"], 81)
+
+    def test_rotated_body(self):
+        fp = [head("FOOTPRINT", "f"), pad("1", -60, 0), pad("2", 60, 0),
+              row("POLY", "frame", layerId=48, path=["R", -80, 20, 160, 40, 0])]
+        for layer in (1, 2):
+            first = part("U1", layer=layer, angle=45)
+            self.assertFalse(self.check(first, part("U2", -35, 35, layer, 45), fp=fp))
+            hit, = self.check(first, part("U2", layer=layer, angle=75), fp=fp)
+            self.assertEqual(hit["reason"], "body_overlap")
+            self.assertAlmostEqual(hit["overlap_area_mil2"], 32**2 / math.sin(math.radians(30)))
+
+    def test_rotated_silk_core(self):
+        standalone = row("PAD", "p", layerId=1, centerX=0, centerY=0, padAngle=45,
+                         defaultPad=dict(width=100, height=16))
+        near = row("STRING", "t", layerId=3, x=16, y=-16, text="A", fontSize=12)
+        self.assertFalse(self.check(standalone, line(3, 12, -25, -10), near))
+        center = row("STRING", "t", layerId=3, x=0, y=0, text="A", fontSize=12, angle=30)
+        hit, = self.check(standalone, line(3, 0, -20, 20), center)
+        self.assertEqual(hit["code"], "PCB_SILKSCREEN_ON_PAD")
+        self.assertEqual(set(hit["silk_samples"]), {"LINE 3", "A"})
+
+    def test_grid_wide_and_multicell_pairs(self):
+        for width in (600, 250000):
+            fp = slim_footprint(width=width) + footprint("small")
+            hits = self.check(part("U1"), part("U2", -10, -20, fp="small"),
+                              part("U3", layer=2), line(3, 0, -150000, 150000), fp=fp)
+            self.assertEqual([h.get("reason") for h in hits], ["pad_overlap", None, None])
+            self.assertEqual({h["target_label"] for h in hits[1:]}, {"U1", "U2"})
+
+    def test_grid_many_pads_only_last_pair_overlaps(self):
+        fp = []
+        for key, shift in (("f", 0), ("g", 50)):
+            fp.append(head("FOOTPRINT", key))
+            for i in range(100):
+                fp.append(pad(str(i), 100*(i%10) + (shift if i < 99 else 0), 100*(i//10)))
+        hit, = self.check(part("U1"), part("U2", fp="g"), fp=fp)
+        self.assertEqual(hit["reason"], "pad_overlap")
+        self.assertAlmostEqual(hit["overlap_area_mil2"], 27*17)
+        self.assertEqual(hit["bbox"]["x1"], 900-13.5)
+
+    def test_grid_600_components(self):
+        items = []
+        for i in range(600):
+            layer = 1 + i % 2
+            # Stack opposite faces at each site. Repeat one site per face deliberately.
+            site = {2: 0, 7: 2}.get(i, i//2)
+            x, y = (site % 20 - 10)*160, (site // 20 - 7)*160
+            angle = (0, 30, 45, 90, 60)[site % 5]
+            items.append(part(f"U{i}", x, y, layer, angle))
+            if layer == 1:
+                sy = y if i == 14 else y+72
+                items.append(row("LINE", f"l{i}", layerId=3, startX=x-15, startY=sy,
+                                 endX=x+15, endY=sy))
+            else:
+                items.append(row("STRING", f"t{i}", layerId=4, x=x, y=y if i == 17 else y+72,
+                                 text="A", fontSize=10))
+        self.board(*items, fp=slim_footprint())
+        layout = extract_pcb_layout(self.root)
+        start = time.perf_counter()
+        result = check_pcb_layout(layout)
+        elapsed = time.perf_counter() - start
+        self.assertLess(elapsed, 1.5)
+        self.assertEqual(result["stats"]["components"], 600)
+        self.assertEqual(result["issue_counts"], dict(total=4, overlap=2, silkscreen_on_pad=2))
+        self.assertCountEqual([(h["side"], h.get("reason", h["code"]), sorted(h["components"]))
+                               for h in result["issues"]],
+                              [("top", "pad_overlap", ["U0", "U2"]),
+                               ("bottom", "pad_overlap", ["U5", "U7"]),
+                               ("top", "PCB_SILKSCREEN_ON_PAD", ["U14"]),
+                               ("bottom", "PCB_SILKSCREEN_ON_PAD", ["U17"])])
 
     def test_multiline_silk_text_bbox_and_svg(self):
         labels = [f"L{i}" for i in range(10)]

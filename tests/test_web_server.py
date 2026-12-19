@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 import io
 import json
 import os
@@ -16,9 +17,11 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
-if str(SRC) not in sys.path:
+if importlib.util.find_spec("pinbridge_eda") is None:
     sys.path.insert(0, str(SRC))
 
+import pinbridge_eda
+from pinbridge_eda.web import service
 from pinbridge_eda.web.server import create_server
 
 
@@ -676,16 +679,20 @@ assert.equal(getPcbVisionBannerState(board).tone, 'warn');
         self.assertIn("c_compiler_available", status_json)
         self.assertIn("lceda_available", status_json)
         self.assertIn("llm_configured", status_json)
-        self.assertEqual(status_json["app_dir"], str(ROOT.resolve()))
-        ex_keys = [item["key"] for item in status_json["examples"]]
-        ex_names = [item["name"] for item in status_json["examples"]]
-        by_key = {item["key"]: item for item in status_json["examples"]}
-        self.assertIn("01_normal_stm32_board", ex_keys)
-        self.assertTrue(any("示例1" in n for n in ex_names))
-        self.assertFalse(by_key["01_normal_stm32_board"]["diff_only"])
-        self.assertFalse(by_key["02_faulty_diagnostics_board"]["diff_only"])
-        self.assertTrue(by_key["03_revision_v1"]["diff_only"])
-        self.assertTrue(by_key["03_revision_v2"]["diff_only"])
+        expected_app_dir = service._repo_root().resolve()
+        package = Path(pinbridge_eda.__file__).resolve().parent
+        self.assertEqual(expected_app_dir, ROOT.resolve() if package == (SRC / "pinbridge_eda").resolve() else package)
+        self.assertEqual(status_json["app_dir"], str(expected_app_dir))
+        if (expected_app_dir / "examples").is_dir():
+            by_key = {item["key"]: item for item in status_json["examples"]}
+            self.assertIn("01_normal_stm32_board", by_key)
+            self.assertTrue(any("示例1" in item["name"] for item in status_json["examples"]))
+            self.assertFalse(by_key["01_normal_stm32_board"]["diff_only"])
+            self.assertFalse(by_key["02_faulty_diagnostics_board"]["diff_only"])
+            self.assertTrue(by_key["03_revision_v1"]["diff_only"])
+            self.assertTrue(by_key["03_revision_v2"]["diff_only"])
+        else:
+            self.assertEqual(status_json["examples"], [])
 
         # 正常工程分析：真实坐标 + pcb_skipped + smt_summary
         normal_dir = ROOT / "examples" / "01_normal_stm32_board"
@@ -875,7 +882,8 @@ assert.equal(getPcbVisionBannerState(board).tone, 'warn');
         status, _, raw = self._get("/api/models")
         self.assertEqual(status, 200)
         models_json = json.loads(raw.decode("utf-8"))
-        self.assertEqual(models_json["app_dir"], str(ROOT.resolve()))
+        expected_app_dir = service._repo_root().resolve()
+        self.assertEqual(models_json["app_dir"], str(expected_app_dir))
 
         # Mock 系统打开文件夹与置顶调用，确保测试不会真的弹出桌面资源管理器窗口
         with (
@@ -885,13 +893,13 @@ assert.equal(getPcbVisionBannerState(board).tone, 'warn');
             code, res = self._post_json("/api/open-app-dir", {})
             self.assertEqual(code, 200)
             self.assertTrue(res["ok"])
-            self.assertEqual(res["path"], str(ROOT.resolve()))
-            self.assertEqual(res["parent_dir"], str(ROOT.resolve().parent))
+            self.assertEqual(res["path"], str(expected_app_dir))
+            self.assertEqual(res["parent_dir"], str(expected_app_dir.parent))
             self.assertEqual(mock_popen.call_count, 1)
             if sys.platform == "win32":
                 self.assertTrue(res["focused"])
-                mock_popen.assert_called_once_with(["explorer.exe", f"/select,{ROOT.resolve()}"])
-                mock_focus.assert_called_once_with(ROOT.resolve().parent.name)
+                mock_popen.assert_called_once_with(["explorer.exe", f"/select,{expected_app_dir}"])
+                mock_focus.assert_called_once_with(expected_app_dir.parent.name)
 
     def test_home_only_session_status_and_auto_open_highlight(self) -> None:
         normal_dir = ROOT / "examples" / "01_normal_stm32_board"
