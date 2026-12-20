@@ -407,7 +407,9 @@ SYNTAX_FALLBACK: {"ok": true, "compiler": null, "compiler_checked": false, "comp
 
 ## 目录结构
 
-14 个测试模块共 **`259/259`** 项通过，0 项 `expected failures`。其中 PCB 布局 26 项、拓扑引擎 43 项、生成与校验 44 项、网页工作台 36 项、CLI 18 项，另含引脚确认持久化 4 项、独立 HAL 适配 5 项与 L4 硬件约束 6 项。
+14 个测试模块共 **`268/268`** 项通过，0 项 `expected failures`。其中 PCB 布局 26 项、拓扑引擎 43 项、生成与校验 45 项、网页工作台 36 项、CLI 18 项，另含引脚确认持久化 8 项、独立 HAL 适配 9 项与 L4 硬件约束 6 项。
+
+> **STM32 L5 目标工具链实证（非实板通电）**：`examples/01_normal_stm32_board`（`--hal stm32`）搭配仓外官方 `STMicroelectronics/STM32CubeF1` 驱动，已通过 `arm-none-eabi-gcc 14.2.1`（`-std=c99 -O2 -Wall -Wextra`）零错误零警告交叉编译与真实链接（`firmware.elf` `19,736 B`、`firmware.bin` `6,196 B`，`text=6176`/`data=20`/`bss=1752`，`HAL_GPIO_Init` 与 `HAL_I2C_IsDeviceReady` 已真实链接；**L5 链接通过 ≠ L6 实物板上电通过**，主仓未拷入 ST 官方源码）。
 
 ```text
 pinbridge-eda/
@@ -448,7 +450,7 @@ pinbridge-eda/
 │       ├── eprj3_parser.py        # .eprj3 多文档容器最终一致性解析器（含孤立索引防呆）
 │       ├── epro2_loader.py        # .epro2 / .epru 原生安全加载与临时目录托管展开器
 │       ├── firmware_gen.py        # board_pins.h / 自检代码生成、分级门禁、6 项分项矩阵与人话 DRC
-│       ├── hal_adapters.py        # 独立 HAL 适配层（generic / STM32 物理脚号查表骨架与防覆盖保护）
+│       ├── hal_adapters.py        # 独立 HAL 适配层（generic / STM32 时钟使能、I2C 探测绑定与防覆盖保护）
 │       ├── l4_pin_constraints.py  # L4 确定性硬件引脚约束初筛（纯输入脚/Flash脚/SWD占用/弱驱脚）
 │       ├── llm_client.py          # 零依赖多厂商模型客户端（OpenAI/Anthropic、sk-sp- 错配拦截与高级功能 Prompt）
 │       ├── pcb_layout.py          # PCB 布局初筛与 SVG 渲染

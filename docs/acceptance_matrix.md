@@ -10,7 +10,7 @@
 
 样例 01 历史按量评测从原始 `.esch2` 到紧凑模型 Prompt 为 `77,437 → 2,784 chars`，缩减 `96.4%`。CLI `--compact --json` 含元信息，须另按相同单位比较字符数或字节数。
 
-14 个测试模块共 **`259/259`** 项通过，0 项 `expected failures`。其中 PCB 布局 26 项、拓扑引擎 43 项、生成与校验 44 项、网页工作台 36 项、CLI 18 项，另含引脚确认持久化 4 项、独立 HAL 适配 5 项与 L4 硬件约束 6 项。
+14 个测试模块共 **`268/268`** 项通过，0 项 `expected failures`。其中 PCB 布局 26 项、拓扑引擎 43 项、生成与校验 45 项、网页工作台 36 项、CLI 18 项，另含引脚确认持久化 8 项、独立 HAL 适配 9 项与 L4 硬件约束 6 项。
 
 ## 一、核心交付目标（G1–G5）
 
@@ -20,7 +20,7 @@
 | **G2** | `lceda-pro` CLI 实时连接、网表拓扑与假连接体检 | 20% | 成功探测 CLI、提取在线网表与 `SCH_Drc.check`，恢复精确原理图网表、识别主控引脚拓扑；检出大小写/近似拼写假连接且对对称通道 0 误报 | `eda_bridge.py`、`topology_engine.py`、`tests/test_topology_engine.py` 与 `docs/cli_verification.json`（在线 Protel2 网表 + DRC + 离线四层板全通） | ✅ 离线与在线实测全通 |
 | **G3** | 引脚头文件与自检代码生成 + 网表一致性校验 | 25% | 准确识别外设驱动极性，生成 `board_pins.h` 与 Bring-up 自检代码；核对头文件对解析网表的信号脚覆盖率并检查自检源文件的宿主编译结果；无 MCU 板优雅跳过固件生成 | `firmware_gen.py`、`verifier.py`、`tests/test_firmware_gen_and_verifier.py` 及官方四层板实测（20/20 信号引脚 `100%` 覆盖、`sdcc` 编译通过） | ✅ 核心生成与门禁已完成 |
 | **G4** | 改版语义 Diff 固件同步、统一 CLI 与编辑器实时高亮 | 20% | 过滤坐标/ticket/匿名网络噪音提取 V1→V2 引脚与 BOM 变更并生成 `.patch`；注册统一 `pinbridge` CLI 并实测调用 `SCH_SelectControl` 实时高亮 | `diff_engine.py`、`cli.py`、`tests/test_diff_engine.py`、`tests/test_cli.py` 及 `docs/cli_verification.json`（真机 `doCrossProbeSelect`/`doSelectPrimitives` 实测通过） | ✅ 引擎、CLI 与真机高亮已完成 |
-| **G5** | 多厂商全球大模型横向实测与双形态交付 | 15% | 同一套测试用例横向实测申报的多家全球模型厂商（重点对比旗舰 vs 平价模型通过率，确保 ≥ 6 家全量通过）；公开 `examples/` 样例集、完善中文 `README`、`AGENTS.md`、`SKILL.md`、零依赖工作台与演示视频 | [benchmarks/results/benchmark_report.md](../benchmarks/results/benchmark_report.md)、[benchmark_summary.json](../benchmarks/results/benchmark_summary.json) 与 `benchmarks/results/traces/*_trace.json`（实测 `6` 家厂商 / `9` 个模型首轮 Pass@1 `100%` + 自检源文件宿主 `sdcc` 编译 `100%` 通过，`examples/01` 模型 Prompt 缩减率 `96.4%`）；演示视频 [`BV1krCizAE5V`](https://www.bilibili.com/video/BV1krCizAE5V/)；`examples/` + `AGENTS.md` + `SKILL.md` + `web/` + `259/259` 单测全绿 | ✅ 已完成（6 家厂商按量跑分 + 演示视频 + 全量单测全绿） |
+| **G5** | 多厂商全球大模型横向实测与双形态交付 | 15% | 同一套测试用例横向实测申报的多家全球模型厂商（重点对比旗舰 vs 平价模型通过率，确保 ≥ 6 家全量通过）；公开 `examples/` 样例集、完善中文 `README`、`AGENTS.md`、`SKILL.md`、零依赖工作台与演示视频 | [benchmarks/results/benchmark_report.md](../benchmarks/results/benchmark_report.md)、[benchmark_summary.json](../benchmarks/results/benchmark_summary.json) 与 `benchmarks/results/traces/*_trace.json`（实测 `6` 家厂商 / `9` 个模型首轮 Pass@1 `100%` + 自检源文件宿主 `sdcc` 编译 `100%` 通过，`examples/01` 模型 Prompt 缩减率 `96.4%`）；演示视频 [`BV1krCizAE5V`](https://www.bilibili.com/video/BV1krCizAE5V/)；`examples/` + `AGENTS.md` + `SKILL.md` + `web/` + `268/268` 单测全绿 | ✅ 已完成（6 家厂商按量跑分 + 演示视频 + 全量单测全绿） |
 
 ### G1–G5 复核索引
 
@@ -30,7 +30,7 @@
 | :--- | :--- | :--- |
 | G1 | `python -m unittest discover -s tests -p "test_eprj3_parser.py"` | 19 项通过。解析与容错断言见 `tests/test_eprj3_parser.py`。 |
 | G2 | `python -m unittest discover -s tests -p "test_topology_engine.py"` | 43 项通过。离线拓扑见 `tests/test_topology_engine.py`，在线网表与 DRC 存证见 [cli_verification.json](cli_verification.json)。 |
-| G3 | `python -m unittest discover -s tests -p "test_firmware_gen_and_verifier.py"` | 44 项通过。生成与校验断言见 `tests/test_firmware_gen_and_verifier.py`，样例 `examples/01_normal_stm32_board` 的头文件预期覆盖 14/14；配套 `test_pin_overrides.py`（4 项）、`test_hal_adapters.py`（5 项）与 `test_l4_pin_constraints.py`（6 项）。 |
+| G3 | `python -m unittest discover -s tests -p "test_firmware_gen_and_verifier.py"` | 45 项通过。生成与校验断言见 `tests/test_firmware_gen_and_verifier.py`，样例 `examples/01_normal_stm32_board` 的头文件预期覆盖 14/14；配套 `test_pin_overrides.py`（8 项）、`test_hal_adapters.py`（9 项）与 `test_l4_pin_constraints.py`（6 项）。 |
 | G4 | `python -m unittest discover -s tests -p "test_cli.py"` | 18 项通过。见 `tests/test_cli.py`，V2 会话不匹配时 `live_highlight.skipped=true` 且保留离线差异。真机高亮记录见 [cli_verification.json](cli_verification.json)。 |
 | G5 | `python -m unittest discover -s tests -p "test_examples_and_benchmark.py"` | 11 项通过。样例与评测流程见 `tests/test_examples_and_benchmark.py`，6 家厂商、9 项模型的历史结果见 [benchmark_summary.json](../benchmarks/results/benchmark_summary.json)。 |
 
@@ -41,7 +41,7 @@
 | 头文件引脚覆盖 | `verification.signal_coverage=1.0` 表示 `board_pins.h` 覆盖解析网表中的全部信号脚。 |
 | 自检源文件宿主 C89 编译 | 根据 `verification_level` 区分 `compiled` 和 `static_only`。只有前者计入宿主编译通过，检查范围限于提交的源文件及其包含的头文件。 |
 | 高级驱动模板 | 单独检查专用脚操作及模板与头文件联编。四层板历史导出中，三款旗舰模型误配 `BOOT0`，DeepSeek 模板引用 `PIN_KEY_GPIO_PORT` 导致联编失败。`8f52bd2` 加固了 Prompt，未重跑这些历史表项。 |
-| 目标芯片与实板 | 路径 A、路径 B 和四层板的覆盖率与宿主编译记录均不涵盖原厂 SDK 联编、烧录或上电实测。 |
+| 目标芯片与实板 | **STM32F103C8T6 已通过 L5 目标工具链真实交叉编译与链接**（外部独立引用 `STMicroelectronics/STM32CubeF1`，`arm-none-eabi-gcc 14.2.1` `-std=c99 -O2 -Wall -Wextra` 编译 `bringup_test.c`/`hal/stm32_hal.c` 零错误零警告，产出 `firmware.elf` `19,736 B`、`firmware.bin` `6,196 B`，`text=6176`/`data=20`/`bss=1752`，`HAL_GPIO_Init`/`HAL_I2C_IsDeviceReady` 已真实链接）。其余架构覆盖率与宿主编译记录仍限于草稿/宿主范围；**L5 链接通过 ≠ L6 实物开发板烧录、上电或外设实测通过**。 |
 
 ---
 
@@ -52,7 +52,7 @@
 | **输入** | `.eprj3` 工程目录（单/多页原理图与可选 PCB），或 V1/V2 对比工程 | `tests/test_eprj3_parser.py`、`tests/test_examples_and_benchmark.py` |
 | **EDA 操作** | 离线 `.eprj3` 拓扑解析与体检；显式 `analyze --live` 联动 `lceda-pro` 在联网表、`SCH_Drc` 与画布高亮 | `docs/cli_verification.json`、`tests/test_eda_bridge.py` |
 | **输出** | 离线 CLI 正常生成 `board_pins.h`、`bringup_test.c`、`report.md`（可选 `--hal stm32` 输出物理分离的 `pinbridge_hal.h` 与 `hal/stm32_hal.c` / `hal/generic.c`）。模型增强生成另含实际调用轨迹 `llm_trace.json`。Web 工作台导出按所选功能含 `verify_trace.log`。故障阻断仅出 `report.md`。PCB 图面检查输出整板及按问题裁剪的局部 SVG 与 JSON。Diff 输出 `diff_report.md` 与可选 `board_pins.patch`。 | `tests/test_web_server.py`、`tests/test_cli.py` |
-| **验收方法** | `@pinbridge` 100% 网表逐行核验 + 本机 `sdcc`/`gcc`/`clang` 编译（无编译器则静态语法检查） | 14 个模块，`259/259` 通过 |
+| **验收方法** | `@pinbridge` 100% 网表逐行核验 + 本机 `sdcc`/`gcc`/`clang` 编译（无编译器则静态语法检查）+ STM32F103C8T6 外部 `STM32CubeF1` L5 真实交叉编译链接实证 | 14 个模块，`268/268` 通过 |
 
 在仓库根目录任选一种环境复现。
 

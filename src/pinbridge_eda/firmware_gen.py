@@ -1084,7 +1084,7 @@ def render_bringup_test_c(analysis: dict[str, Any], *, use_hal_header: bool = Fa
         ])
 
     total_stages = len(test_calls) // 5
-    lines.append("int main(void) {")
+    lines.append("int pinbridge_bringup_run(void) {" if use_hal_header else "int main(void) {")
     lines.append("    int passed = 0;")
     lines.append("    int failed = 0;")
     lines.append("    int manual_checks = 0;")
@@ -1116,6 +1116,15 @@ def render_bringup_test_c(analysis: dict[str, Any], *, use_hal_header: bool = Fa
     lines.append("    if (manual_checks > 0) { return PINBRIDGE_TEST_MANUAL; }")
     lines.append("    return (passed == total_stages) ? PINBRIDGE_TEST_PASS : PINBRIDGE_TEST_FAIL;")
     lines.append("}")
+    if use_hal_header:
+        lines.extend([
+            "",
+            "#ifndef PINBRIDGE_NO_MAIN",
+            "int main(void) {",
+            "    return pinbridge_bringup_run();",
+            "}",
+            "#endif",
+        ])
     lines.append("")
     return "\n".join(lines)
 

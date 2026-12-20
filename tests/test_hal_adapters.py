@@ -11,11 +11,12 @@ import zipfile
 from pathlib import Path
 
 from pinbridge_eda.cli import main as cli_main
-from pinbridge_eda.firmware_gen import generate_firmware_bundle
+from pinbridge_eda.firmware_gen import generate_firmware_bundle, render_bringup_test_c
 from pinbridge_eda.hal_adapters import (
     render_generic_hal_c,
     render_pinbridge_hal_h,
     render_stm32_hal_c,
+    render_stm32_makefile_example,
     write_hal_file_protected,
 )
 from pinbridge_eda.web import service
@@ -58,6 +59,51 @@ class TestHalAdapters(unittest.TestCase):
             bringup_text = (out_dir / "bringup_test.c").read_text(encoding="utf-8")
             self.assertIn('#include "pinbridge_hal.h"', bringup_text)
             self.assertIn("I2C probe FAIL [NACK]:", bringup_text)
+            header = hal_h.read_text(encoding="utf-8")
+            self.assertIn("#define PINBRIDGE_STATUS_UNSUPPORTED PINBRIDGE_ERR_NOT_IMPLEMENTED", header)
+            self.assertIn("int pinbridge_bringup_run(void);", header)
+            self.assertIn("int pinbridge_stm32_bind_i2c(", header)
+            self.assertIn("int pinbridge_bringup_run(void) {", bringup_text)
+            self.assertIn("#ifndef PINBRIDGE_NO_MAIN\nint main(void) {\n    return pinbridge_bringup_run();\n}\n#endif", bringup_text)
+
+    def test_standalone_main_is_unconditional(self) -> None:
+        source = render_bringup_test_c({"mcu": {"name": "demo", "pins": []}}, use_hal_header=False)
+        self.assertIn("int main(void) {", source)
+        self.assertNotIn("pinbridge_bringup_run", source)
+        self.assertNotIn("PINBRIDGE_NO_MAIN", source)
+
+    def test_stm32_gpio_clocks(self) -> None:
+        source = render_stm32_hal_c({"mcu": {"pins": []}})
+        for letter in "ABCDEFGHIJK":
+            port = f"GPIO{letter}"
+            enable = f"__HAL_RCC_{port}_CLK_ENABLE"
+            self.assertIn(f"#if defined({port}) && defined({enable})\n"
+                          f"    if (port == {port}) {{ {enable}(); return; }}\n#endif", source)
+        self.assertLess(source.index("pinbridge_enable_gpio_clock(entry->port);"),
+                        source.index("HAL_GPIO_Init(entry->port, &init);"))
+
+    def test_stm32_probe_statuses(self) -> None:
+        source = render_stm32_hal_c({"mcu": {"pins": []}})
+        enabled, fallback = source.split("#ifdef HAL_I2C_MODULE_ENABLED")[1].split("#else")
+        self.assertIn("int pinbridge_stm32_bind_i2c(", enabled)
+        self.assertIn("dev_addr_7bit < 0x08U || dev_addr_7bit > 0x77U", enabled)
+        self.assertIn("HAL_I2C_IsDeviceReady(entry->hi2c, (uint16_t)(entry->dev_addr_7bit << 1), 2U, 50U)", enabled)
+        self.assertIn("if (status == HAL_OK) { return PINBRIDGE_OK; }", enabled)
+        self.assertIn("if (status == HAL_ERROR) { return PINBRIDGE_ERR_NACK; }\n    return PINBRIDGE_ERR_IO;", enabled)
+        self.assertIn("if (entry == NULL || entry->hi2c == NULL) { return PINBRIDGE_STATUS_UNSUPPORTED; }", enabled)
+        for body in (fallback.split("#endif")[0], fallback.split("int pinbridge_spi_probe(int cs_pin)")[1].split("}")[0]):
+            self.assertIn("return PINBRIDGE_STATUS_UNSUPPORTED;", body)
+            self.assertNotIn("return PINBRIDGE_OK;", body)
+
+    def test_stm32_l5_makefile(self) -> None:
+        makefile = render_stm32_makefile_example({})
+        for token in ("STM32CUBE_F1_DIR ?= $(HAL_ROOT)", "-DSTM32F103xB", "-DPINBRIDGE_NO_MAIN",
+                      "firmware.elf", "firmware.bin", "arm-none-eabi-size", "\nobjects:",
+                      "startup_stm32f103xb.s", "system_stm32f1xx.c", "stm32f1xx_hal_i2c.c",
+                      "Windows 无 GNU make", "单行编译链接命令"):
+            self.assertIn(token, makefile)
+        self.assertRegex(makefile, r"(?m)^# arm-none-eabi-gcc .*main\.c .* -o build_l5/firmware\.elf$")
+        self.assertNotRegex(makefile, r"(?i)Users|AppData")
 
     def test_hal_file_protection_preserves_user_edits(self) -> None:
         """用户手工修改 hal/stm32_hal.c 后重生成不得覆盖原文件，应另存 .new。"""

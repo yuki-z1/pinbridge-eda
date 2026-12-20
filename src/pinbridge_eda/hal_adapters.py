@@ -135,6 +135,14 @@ def render_pinbridge_hal_h(analysis: dict[str, Any]) -> str:
         "#define PINBRIDGE_ERR_NACK (-2)",
         "#define PINBRIDGE_ERR_INVALID_PIN (-3)",
         "#define PINBRIDGE_ERR_NOT_IMPLEMENTED (-100)",
+        "#define PINBRIDGE_STATUS_UNSUPPORTED PINBRIDGE_ERR_NOT_IMPLEMENTED",
+        "",
+        "int pinbridge_bringup_run(void);",
+        "/* STM32: include main.h before this header to expose the binding API. */",
+        "#ifdef HAL_I2C_MODULE_ENABLED",
+        "/* Keep bus_name and hi2c alive and stable for the lifetime of the binding. */",
+        "int pinbridge_stm32_bind_i2c(const char *bus_name, I2C_HandleTypeDef *hi2c, uint16_t dev_addr_7bit);",
+        "#endif",
         "",
         "void pinbridge_log(const char *msg);",
         "int pinbridge_gpio_init(int pin_num, int is_output);",
@@ -232,9 +240,9 @@ def render_stm32_hal_c(analysis: dict[str, Any]) -> str:
             if skipped_non_stm32
             else []
         ),
+        '#include "main.h"',
         '#include "pinbridge_hal.h"',
         '#include "board_pins.h"',
-        '#include "main.h"',
         "#include <stddef.h>",
         "",
         "typedef struct {",
@@ -268,14 +276,29 @@ def render_stm32_hal_c(analysis: dict[str, Any]) -> str:
         "    (void)msg;",
         "}",
         "",
+        "static void pinbridge_enable_gpio_clock(GPIO_TypeDef *port) {",
+    ])
+    for letter in "ABCDEFGHIJK":
+        port = f"GPIO{letter}"
+        enable = f"__HAL_RCC_{port}_CLK_ENABLE"
+        lines.extend([
+            f"#if defined({port}) && defined({enable})",
+            f"    if (port == {port}) {{ {enable}(); return; }}",
+            "#endif",
+        ])
+    lines.extend([
+        "    (void)port;",
+        "}",
+        "",
         "int pinbridge_gpio_init(int pin_num, int is_output) {",
         "    const pinbridge_stm32_gpio_map_t *entry = find_gpio_entry(pin_num);",
-        "    GPIO_InitTypeDef init;",
+        "    GPIO_InitTypeDef init = {0};",
         "    if (entry == NULL) { return PINBRIDGE_ERR_INVALID_PIN; }",
         "    init.Pin = entry->pin_mask;",
         "    init.Mode = is_output ? GPIO_MODE_OUTPUT_PP : GPIO_MODE_INPUT;",
         "    init.Pull = is_output ? GPIO_NOPULL : GPIO_PULLUP;",
         "    init.Speed = GPIO_SPEED_FREQ_LOW;",
+        "    pinbridge_enable_gpio_clock(entry->port);",
         "    HAL_GPIO_Init(entry->port, &init);",
         "    return PINBRIDGE_OK;",
         "}",
@@ -293,16 +316,85 @@ def render_stm32_hal_c(analysis: dict[str, Any]) -> str:
         "    return PINBRIDGE_OK;",
         "}",
         "",
-        "int pinbridge_i2c_probe(const char *bus_name) {",
-        "    /* TODO: 接入 CubeMX 生成的 &hi2c1 并调用 HAL_I2C_IsDeviceReady 核验目标 7-bit 地址 */",
-        "    (void)bus_name;",
-        "    return PINBRIDGE_ERR_NOT_IMPLEMENTED;",
-        "}",
+        *r"""#ifdef HAL_I2C_MODULE_ENABLED
+typedef struct {
+    const char *bus_name;
+    I2C_HandleTypeDef *hi2c;
+    uint16_t dev_addr_7bit;
+} pinbridge_i2c_binding_t;
+
+#define PINBRIDGE_I2C_CAPACITY 8U
+static pinbridge_i2c_binding_t i2c_bindings[PINBRIDGE_I2C_CAPACITY];
+static size_t i2c_count;
+
+/* Return the unconsumed suffix, or NULL if the name does not start with key. */
+static const char *bus_suffix(const char *name, const char *key) {
+    while (*key != '\0') {
+        if (*name != *key) { return NULL; }
+        ++name;
+        ++key;
+    }
+    return name;
+}
+
+int pinbridge_stm32_bind_i2c(const char *bus_name, I2C_HandleTypeDef *hi2c, uint16_t dev_addr_7bit) {
+    size_t i;
+    if (bus_name == NULL || bus_name[0] == '\0' || hi2c == NULL ||
+        dev_addr_7bit < 0x08U || dev_addr_7bit > 0x77U) {
+        return PINBRIDGE_ERR_IO;
+    }
+    for (i = 0; i < i2c_count; ++i) {
+        const char *suffix = bus_suffix(bus_name, i2c_bindings[i].bus_name);
+        if (suffix != NULL && *suffix == '\0') { break; }
+    }
+    if (i == PINBRIDGE_I2C_CAPACITY) { return PINBRIDGE_ERR_IO; }
+    i2c_bindings[i].bus_name = bus_name;
+    i2c_bindings[i].hi2c = hi2c;
+    i2c_bindings[i].dev_addr_7bit = dev_addr_7bit;
+    if (i == i2c_count) { ++i2c_count; }
+    return PINBRIDGE_OK;
+}
+
+static const pinbridge_i2c_binding_t *find_i2c_binding(const char *bus_name) {
+    size_t i;
+    const pinbridge_i2c_binding_t *best = NULL;
+    const char *best_end = NULL;
+    if (bus_name == NULL) { return NULL; }
+    for (i = 0; i < i2c_count; ++i) {
+        const pinbridge_i2c_binding_t *entry = &i2c_bindings[i];
+        const char *suffix = bus_suffix(bus_name, entry->bus_name);
+        if (suffix == NULL) { continue; }
+        if (*suffix == '\0') { return entry; }
+        if ((*suffix == '_' || *suffix == '/' || *suffix == '-') &&
+            (best_end == NULL || suffix > best_end)) {
+            best = entry;
+            best_end = suffix;
+        }
+    }
+    return best;
+}
+
+int pinbridge_i2c_probe(const char *bus_name) {
+    const pinbridge_i2c_binding_t *entry = find_i2c_binding(bus_name);
+    HAL_StatusTypeDef status;
+    if (entry == NULL || entry->hi2c == NULL) { return PINBRIDGE_STATUS_UNSUPPORTED; }
+    status = HAL_I2C_IsDeviceReady(entry->hi2c, (uint16_t)(entry->dev_addr_7bit << 1), 2U, 50U);
+    if (status == HAL_OK) { return PINBRIDGE_OK; }
+    if (status == HAL_ERROR) { return PINBRIDGE_ERR_NACK; }
+    return PINBRIDGE_ERR_IO;
+}
+#else
+int pinbridge_i2c_probe(const char *bus_name) {
+    (void)bus_name;
+    return PINBRIDGE_STATUS_UNSUPPORTED;
+}
+#endif
+""".splitlines(),
         "",
         "int pinbridge_spi_probe(int cs_pin) {",
         "    /* TODO: 接入 CubeMX 生成的 &hspi1 并通过 find_gpio_entry(cs_pin) 拉低片选读取 JEDEC ID */",
         "    (void)cs_pin;",
-        "    return PINBRIDGE_ERR_NOT_IMPLEMENTED;",
+        "    return PINBRIDGE_STATUS_UNSUPPORTED;",
         "}",
         "",
         "void pinbridge_delay_ms(unsigned int ms) {",
@@ -314,27 +406,74 @@ def render_stm32_hal_c(analysis: dict[str, Any]) -> str:
 
 
 def render_stm32_makefile_example(analysis: dict[str, Any]) -> str:
-    """生成 ARM 交叉编译 L5 构建示例说明（需本机安装 arm-none-eabi-gcc 与 STM32 HAL 源码）。"""
-    proj_name = str(analysis.get("project_name") or "PinBridgeBoard")
-    return "\n".join([
-        f"# PinBridge-EDA STM32 L5 目标工具链构建示例（{proj_name}）",
-        "# 用法（在已生成 CubeMX / STM32 HAL 工程根目录中合入后执行）:",
-        "#   make -f hal/Makefile.stm32.example HAL_ROOT=/path/to/STM32CubeF1",
-        "CC := arm-none-eabi-gcc",
-        "OBJCOPY := arm-none-eabi-objcopy",
-        "CPU_FLAGS := -mcpu=cortex-m3 -mthumb",
-        "CFLAGS := $(CPU_FLAGS) -O2 -Wall -Wextra -DPINBRIDGE_HAL_PROVIDED -I. -I$(HAL_ROOT)/Drivers/STM32F1xx_HAL_Driver/Inc",
-        "SRCS := bringup_test.c hal/stm32_hal.c",
-        "BUILD_DIR := build_l5",
-        "",
-        ".PHONY: all check-toolchain",
-        "all: check-toolchain",
-        "\t@mkdir -p $(BUILD_DIR)",
-        "\t$(CC) $(CFLAGS) -c bringup_test.c -o $(BUILD_DIR)/bringup_test.o",
-        "\t$(CC) $(CFLAGS) -c hal/stm32_hal.c -o $(BUILD_DIR)/stm32_hal.o",
-        "\t@echo '已完成目标对象文件编译；接入启动文件与链接脚本后可生成 .elf 与 .bin'",
-        "",
-        "check-toolchain:",
-        "\t@which $(CC) >/dev/null 2>&1 || (echo '缺少 arm-none-eabi-gcc，请先安装 GNU Arm Embedded Toolchain'; exit 1)",
-        "",
-    ])
+    """生成 STM32F103C8T6 L5 构建模板，SDK 和应用由用户提供。"""
+    hal = "$(STM32CUBE_F1_DIR)/Drivers/STM32F1xx_HAL_Driver"
+    cmsis = "$(STM32CUBE_F1_DIR)/Drivers/CMSIS"
+    device = f"{cmsis}/Device/ST/STM32F1xx"
+    templates = f"{device}/Source/Templates"
+    drivers = (
+        "hal", "hal_cortex", "hal_rcc", "hal_rcc_ex", "hal_gpio", "hal_gpio_ex",
+        "hal_i2c", "hal_dma", "hal_pwr", "hal_flash", "hal_flash_ex",
+    )
+    sources = [
+        "bringup_test.c", "hal/stm32_hal.c", "$(APP_DIR)/main.c",
+        f"{templates}/gcc/startup_stm32f103xb.s", f"{templates}/system_stm32f1xx.c",
+        *(f"{hal}/Src/stm32f1xx_{name}.c" for name in drivers),
+    ]
+    cpu = "-mcpu=cortex-m3 -mthumb"
+    flags = (
+        "-std=c99 -DSTM32F103xB -DUSE_HAL_DRIVER -DPINBRIDGE_HAL_PROVIDED -DPINBRIDGE_NO_MAIN "
+        "-ffunction-sections -fdata-sections -O2 -Wall -Wextra "
+        f"-I. -I$(APP_DIR) -I{hal}/Inc -I{device}/Include -I{cmsis}/Include -I{cmsis}/Core/Include"
+    )
+    link = "-T$(LDSCRIPT) --specs=nano.specs --specs=nosys.specs -Wl,--gc-sections -Wl,-Map=$(BUILD_DIR)/firmware.map"
+    command = f"arm-none-eabi-gcc {cpu} {flags} {' '.join(sources)} {link} -o $(BUILD_DIR)/firmware.elf"
+    command = (command.replace("$(STM32CUBE_F1_DIR)", "STM32CubeF1")
+               .replace("$(LDSCRIPT)", "app/STM32F103C8Tx_FLASH.ld")
+               .replace("$(APP_DIR)", "app").replace("$(BUILD_DIR)", "build_l5"))
+    return f"""# PinBridge-EDA L5 STM32F103C8T6，使用 GNU make 和 POSIX shell，在导出根目录运行
+# make -f hal/Makefile.stm32.example STM32CUBE_F1_DIR=STM32CubeF1
+# app 提供 main.c、main.h、stm32f1xx_hal_conf.h 与链接脚本。FLASH 起点 0x08000000，64KB Flash / 20KB RAM，RAM 起点 0x20000000。
+# 保留向量表 KEEP(*(.isr_vector))，入口 Reset_Handler，提供启动代码需要的栈顶、数据段和 BSS 符号。
+# main.c 先包含 main.h 再包含 pinbridge_hal.h，初始化 HAL、时钟和 I2C 后注册句柄，再调用 pinbridge_bringup_run()。
+# 如 MSP 初始化在独立文件中，可传 EXTRA_SRCS=app/stm32f1xx_hal_msp.c。
+# Windows 无 GNU make 时的单行编译链接命令（先创建 build_l5，SDK 放在 STM32CubeF1，路径不含空格）
+# {command}
+
+STM32CUBE_F1_DIR ?= $(HAL_ROOT)
+APP_DIR ?= app
+LDSCRIPT ?= $(APP_DIR)/STM32F103C8Tx_FLASH.ld
+BUILD_DIR ?= build_l5
+CC := arm-none-eabi-gcc
+OBJCOPY := arm-none-eabi-objcopy
+SIZE := arm-none-eabi-size
+CPU_FLAGS := {cpu}
+CFLAGS := $(CPU_FLAGS) {flags}
+LDFLAGS := $(CPU_FLAGS) {link}
+SRCS := {" ".join(sources)} $(EXTRA_SRCS)
+
+.PHONY: all objects clean check-toolchain
+all: check-toolchain $(BUILD_DIR)/firmware.elf $(BUILD_DIR)/firmware.bin
+\t$(SIZE) $(BUILD_DIR)/firmware.elf
+
+$(BUILD_DIR):
+\tmkdir -p "$@"
+
+$(BUILD_DIR)/firmware.elf: $(SRCS) $(LDSCRIPT) board_pins.h pinbridge_hal.h $(wildcard $(APP_DIR)/*.h) | $(BUILD_DIR)
+\t$(CC) $(CFLAGS) $(SRCS) $(LDFLAGS) -o $@
+
+$(BUILD_DIR)/firmware.bin: $(BUILD_DIR)/firmware.elf
+\t$(OBJCOPY) -O binary $< $@
+
+objects: | $(BUILD_DIR)
+\t$(CC) $(CFLAGS) -c bringup_test.c -o $(BUILD_DIR)/bringup_test.o
+\t$(CC) $(CFLAGS) -c hal/stm32_hal.c -o $(BUILD_DIR)/stm32_hal.o
+
+check-toolchain:
+\t@$(CC) --version
+\t@$(OBJCOPY) --version
+\t@$(SIZE) --version
+
+clean:
+\t$(RM) $(BUILD_DIR)/bringup_test.o $(BUILD_DIR)/stm32_hal.o $(BUILD_DIR)/firmware.elf $(BUILD_DIR)/firmware.bin $(BUILD_DIR)/firmware.map
+"""
