@@ -2205,6 +2205,45 @@ toast = (msg) => notices.push(msg);
   assert.equal(exported(), newCode);
 
   const save = Api.savePinOverrides;
+  for (const reset of [false, true]) {
+    for (const timing of ['first', 'last', 'late failure']) {
+      S.analyzeData.pin_review = {rows:[row]};
+      S.pinReviewDraft = reset ? {} : {'2':{exclude_bringup:true}};
+      S.configVersion = 'v1';
+      S.generateData = {...bundle('v1'), artifacts:{bringup_test_c:oldCode}};
+      S.halTarget = 'generic';
+      const hal = switchTo('stm32');
+      $(reset ? 'btnPinReviewReset' : 'btnPinReviewSave').click();
+      await flush();
+      assert.equal(submitted.reset, reset);
+      if (!reset) assert.equal(submitted.entries[0].exclude_bringup, true);
+      const regen = pending.shift();
+      const assertCurrent = () => {
+        assert.equal(S.configVersion, 'v2');
+        assert.equal(S.halTarget, 'stm32');
+        assert.equal(sel.value, 'stm32');
+        assert.equal(S.halSwitching, false);
+        assert.ok(!$('fName').innerHTML.includes('切换 HAL 中…'));
+      };
+      assertCurrent();
+      if (timing === 'first') {
+        hal.resolve({...bundle('v1'), artifacts:{bringup_test_c:oldCode}});
+        await flush();
+        assertCurrent();
+        assert.deepEqual(collectExportableFiles(), []);
+      }
+      regen.resolve({...bundle('v2'), artifacts:{bringup_test_c:newCode}});
+      await flush();
+      if (timing === 'last') hal.resolve({...bundle('v1'), artifacts:{bringup_test_c:oldCode}});
+      if (timing === 'late failure') hal.reject(new Error('obsolete HAL failure'));
+      await flush();
+      assertCurrent();
+      assert.equal($('codeBox').dataset.raw, newCode);
+      assert.equal(exported(), newCode);
+      assert.ok(!collectExportableFiles().some(f => f.content.includes(oldCode)));
+    }
+  }
+
   for (const button of ['btnPinReviewSave', 'btnPinReviewReset']) {
     for (const stage of ['save', 'generate']) {
       for (const fail of [false, true]) {

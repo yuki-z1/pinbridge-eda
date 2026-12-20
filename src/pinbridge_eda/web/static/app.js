@@ -3271,7 +3271,7 @@
         ++S.overrideGenSeq;
         var prevHal = S.halTarget || "generic";
         S.halTarget = this.value || "generic";
-        var reqId = ++S.halSeq, reqLoadSeq = S.loadSeq, reqPath = S.projectPath;
+        var reqId = ++S.halSeq, reqLoadSeq = S.loadSeq, reqPath = S.projectPath, reqConfigVersion = S.configVersion;
         var staleMsg = "HAL 目标已变更，旧 AI 生成代码已失效，如需 AI 版本请重新生成";
         if (!S.projectPath || isIncompleteProject() || S.running) {
           S.halSwitching = false;
@@ -3285,7 +3285,7 @@
         S.halSwitching = true;
         renderCodePage();
         Api.generate(S.projectPath, S.mcuOverride, false, false).then(function (genRes) {
-          if (reqId !== S.halSeq || reqLoadSeq !== S.loadSeq || reqPath !== S.projectPath) return;
+          if (reqId !== S.halSeq || reqLoadSeq !== S.loadSeq || reqPath !== S.projectPath || reqConfigVersion !== S.configVersion) return;
           S.halSwitching = false;
           S.generateData = genRes;
           S.configVersion = genRes.config_version || "";
@@ -3305,7 +3305,7 @@
             toast(baseMsg);
           }
         }).catch(function (err) {
-          if (reqId !== S.halSeq || reqLoadSeq !== S.loadSeq || reqPath !== S.projectPath) return;
+          if (reqId !== S.halSeq || reqLoadSeq !== S.loadSeq || reqPath !== S.projectPath || reqConfigVersion !== S.configVersion) return;
           S.halSwitching = false;
           S.halTarget = prevHal;
           if ($("halTargetSel")) $("halTargetSel").value = prevHal;
@@ -3363,6 +3363,8 @@
       }
       Api.savePinOverrides(reqPath, entries, reset, S.mcuOverride).then(function (res) {
         if (!current()) return;
+        ++S.halSeq;
+        S.halSwitching = false;
         var reqConfigVersion = (res && res.config_version) || "";
         if (S.analyzeData) S.analyzeData.pin_review = res.pin_review;
         S.pinReviewDraft = {};
