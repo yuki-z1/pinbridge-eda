@@ -25,7 +25,76 @@ from pinbridge_eda.llm_client import (
     enhance_with_verification_loop,
 )
 from pinbridge_eda.topology_engine import analyze_project
-from pinbridge_eda.verifier import check_c_syntax, resolve_verification_level, verify_generated_header
+from pinbridge_eda.verifier import (
+    check_c_syntax, resolve_verification_level, verify_bringup_source_constraints, verify_generated_header,
+)
+
+
+class TestBringupConstraints(unittest.TestCase):
+    def setUp(self):
+        self.pin = {"pin_num": "7", "pin_name": "PA4", "net": "LED_UNK", "role": "LED",
+                    "software_gpio": True, "active_polarity": "ACTIVE_HIGH"}
+        self.mcu = {"name": "Synthetic", "pins": [self.pin], "designator": "U1"}
+
+    def check_template(self):
+        analysis = {"mcu": self.mcu, "project_name": "Demo"}
+        result = verify_bringup_source_constraints(render_bringup_test_c(analysis), analysis)
+        self.assertTrue(result["ok"], result)
+
+    def test_led_output(self):
+        self.check_template()
+        for polarity in ("UNKNOWN", "", "unclear", "ACTIVE_LOW"):
+            self.pin["active_polarity"] = polarity
+            self.check_template()
+            for call in ("pinbridge_gpio_init(PIN_LED_UNK_NUM, 1)",
+                         "pinbridge_gpio_write((int)(PIN_LED_UNK_NUM), 1)",
+                         "HAL_GPIO_WritePin(GPIOA, GPIO_PIN_4, 1)",
+                         "HAL_GPIO_WritePin(GPIOA, (1U << 4), 1)",
+                         "HAL_GPIO_TogglePin(PIN_LED_UNK_GPIO_PORT, PIN_LED_UNK_GPIO_MASK)"):
+                result = verify_bringup_source_constraints(call, self.mcu)
+                self.assertEqual(result["error_codes"], [] if polarity == "ACTIVE_LOW" else
+                                 ["UNKNOWN_POLARITY_LED_DRIVEN"], call)
+            for mode in ("0", "(0U)", "false", "INPUT"):
+                call = f"pinbridge_gpio_init(PIN_LED_UNK_NUM, {mode});"
+                self.assertTrue(verify_bringup_source_constraints(call, self.mcu)["ok"])
+
+    def test_esp32_input_only(self):
+        for chip in ("ESP32", "ESP32-S3", "ESP32-P4", "ESP32-C3"):
+            self.mcu["name"] = chip
+            for name in ("GPIO34", "IO35", "SENSOR_VP", "SENSOR_VN"):
+                self.pin["pin_name"] = name
+                self.check_template()
+                gpio = {"GPIO34": 34, "IO35": 35, "SENSOR_VP": 36, "SENSOR_VN": 39}[name]
+                for call in ("pinbridge_gpio_init(PIN_LED_UNK_NUM, OUTPUT)",
+                             f"gpio_set_level(GPIO_NUM_{gpio}, 1)", f"gpio_set_level({gpio}U, 1)",
+                             "pinbridge_gpio_write(7U, 1)", "gpio_set_level(PIN_LED_UNK_NUM, 1)",
+                             "HAL_GPIO_TogglePin(GPIO, PIN_LED_UNK_GPIO_MASK)"):
+                    result = verify_bringup_source_constraints(call, self.mcu)
+                    self.assertEqual(result["error_codes"], ["L4_INPUT_ONLY_PIN_OUTPUT"] if chip == "ESP32"
+                                     else [], (chip, name, call))
+                source = "pinbridge_gpio_init(7, 0); pinbridge_gpio_read(PIN_LED_UNK_NUM);"
+                self.assertTrue(verify_bringup_source_constraints(source, self.mcu)["ok"])
+
+    def test_scan_exclusions_and_header_alias(self):
+        self.pin.update(net="SPI1_CS", role="SPI", exclude_from_bringup=True)
+        header = "#define MY_CS_PACKAGE_PIN 7 /* @pinbridge pin=7 net=SPI1_CS */"
+        safe = """/* PIN_SPI1_CS_NUM */
+// pinbridge_gpio_write(7, 1);
+#define IGNORE PIN_SPI1_CS_NUM
+int pinbridge_gpio_init(int pin_num, int is_output);
+static int pinbridge_spi_probe(int cs_pin) { return -1; }
+#if 0
+pinbridge_spi_probe(MY_CS_NUM);
+#endif
+pinbridge_log("excluded PIN_SPI1_CS_NUM pinbridge_spi_probe(7)");
+"""
+        self.assertTrue(verify_bringup_source_constraints(safe, self.mcu, header_text=header)["ok"])
+        bad = safe + "return pinbridge_spi_probe(\n (unsigned int) (MY_CS_\\\nNUM));"
+        result = verify_bringup_source_constraints(bad, self.mcu, header_text=header)
+        self.assertEqual([(v["code"], v["line"]) for v in result["violations"]],
+                         [("EXCLUDED_BUS_PROBED", 10), ("EXCLUDED_PIN_USED", 11)])
+        self.mcu["pins"].append(dict(self.pin, net="OTHER", exclude_from_bringup=False))
+        self.assertTrue(verify_bringup_source_constraints("pinbridge_gpio_read(7);", self.mcu)["ok"])
 
 
 def _make_sample_board(root: Path, with_case_fault: bool = False) -> Path:

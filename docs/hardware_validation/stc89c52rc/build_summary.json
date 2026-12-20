@@ -1,0 +1,114 @@
+{
+  "validation_level": "L6_real_hardware_serial_closed_loop",
+  "date": "2026-12-20",
+  "accounting_note": "Independent of STM32F103C8T6 L5 cross-compile/link evidence. Private board design files, firmware binaries, and photos are excluded from the public repository.",
+  "mcu": {
+    "part": "STC89C52RC-40I-PDIP40",
+    "detected_model": "STC89C52RC/LE52RC",
+    "magic": "F002",
+    "bsl_version": "6.6C",
+    "package": "DIP-40",
+    "clock_mode": "12T",
+    "cpu_6t_enabled": false,
+    "nominal_frequency_mhz": 11.0592,
+    "measured_frequency_mhz": 11.088,
+    "code_flash_bytes": 8192,
+    "eeprom_bytes": 6144
+  },
+  "netlist_analysis": {
+    "ok": true,
+    "component_count": 39,
+    "net_count": 28,
+    "parse_warnings": 0,
+    "diagnostics_errors": 0,
+    "signal_pins_matched": 15,
+    "signal_pins_expected": 15,
+    "signal_coverage_pct": 100.0,
+    "user_confirmed_pins": 5,
+    "excluded_bringup_pins": [
+      "1/PWM_FAN_MCU (PNP SS8550CTA, forced HIGH off)",
+      "2/BUZZ_MCU (PNP SS8550CTA, forced HIGH off)",
+      "10/UART_RXD",
+      "11/UART_TXD"
+    ]
+  },
+  "build": {
+    "compiler": "SDCC 4.5.0",
+    "flags": "-mmcs51 --model-small --opt-code-size",
+    "packer": "packihx",
+    "warnings": 0,
+    "errors": 0,
+    "hex_bytes": 7177,
+    "flash_used_bytes": 2521,
+    "flash_total_bytes": 8192,
+    "flash_usage_pct": 30.8,
+    "flash_note": "SDCC .mem defaults to 64KB address space; actual STC89C52RC on-chip Flash is 8KB.",
+    "stack_margin_bytes": 223
+  },
+  "flash_and_restore": {
+    "tool": "stcgal 1.10",
+    "flash_exit_code": 0,
+    "flash_blocks_erased": 10,
+    "flash_written_bytes": 2521,
+    "flash_payload_padded_bytes": 2688,
+    "flash_rate_bytes_per_sec": 710.11,
+    "cpu_6t_enabled": false,
+    "original_firmware_restore": {
+      "backup_bytes": 4562,
+      "clock_mode": "12T",
+      "cpu_6t_enabled": false,
+      "restore_rc": 0
+    }
+  },
+  "serial_verification": {
+    "port": "COM6",
+    "baud": 9600,
+    "format": "8N1",
+    "boot_banner_captured": true,
+    "heartbeat_count": 5,
+    "keys_hit": 3,
+    "keys_total": 3,
+    "key_events": [
+      {
+        "key": "KEY1",
+        "pin": 12,
+        "timestamp": "12:57:57.737",
+        "result": "PRESSED -> LED=G_OFF/R_ON"
+      },
+      {
+        "key": "KEY2",
+        "pin": 13,
+        "timestamp": "12:58:02.769",
+        "result": "PRESSED -> LED=G_ON/R_OFF"
+      },
+      {
+        "key": "KEY3",
+        "pin": 14,
+        "timestamp": "12:58:07.792",
+        "result": "PRESSED -> LED=G_ON/R_OFF"
+      }
+    ],
+    "i2c_probe": {
+      "scl_pin": 21,
+      "sda_pin": 22,
+      "device": "SSD1306 OLED",
+      "probes": [
+        {
+          "addr": "0x3C",
+          "result": "ACK",
+          "timestamp": "13:00:51.159"
+        },
+        {
+          "addr": "0x3D",
+          "result": "NACK",
+          "timestamp": "13:00:51.160"
+        }
+      ]
+    }
+  },
+  "privacy_and_artifacts": {
+    "contains_photos": false,
+    "contains_eda_project": false,
+    "contains_firmware_binaries": false
+  }
+}

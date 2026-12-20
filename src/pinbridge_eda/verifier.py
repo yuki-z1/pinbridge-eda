@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from collections import Counter
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -197,6 +198,183 @@ def _inactive_lines(code_lines: list[str]) -> set[int]:
         if not active:
             inactive.add(number)
     return inactive
+
+
+_BRINGUP_TOKEN = re.compile(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\w+|<<|\S''')
+_BRINGUP_FUNCTIONS = {
+    "pinbridge_spi_probe", "pinbridge_i2c_probe", "pinbridge_gpio_init",
+    "pinbridge_gpio_read", "pinbridge_gpio_write", "HAL_GPIO_WritePin",
+    "HAL_GPIO_TogglePin", "gpio_set_level",
+}
+_PIN_SUFFIXES = ("_NUM", "_PACKAGE_PIN", "_GPIO_PORT", "_GPIO_BIT", "_GPIO_MASK")
+
+
+def _simple_c_arg(expr: str) -> str:
+    """只消去外层括号及简单类型转换，不对任意 C 表达式求值。"""
+    expr = _unwrap_c_parens(expr)
+    while match := re.match(r"^\(\s*[A-Za-z_]\w*(?:\s+\w+)*\s*\**\s*\)\s*(?=\S)", expr):
+        expr = _unwrap_c_parens(expr[match.end():])
+    return expr
+
+
+def _bringup_calls(lines: list[str]) -> Iterator[tuple[int, str, list[str]]]:
+    # 字符串作为单个 token，内部的逗号、括号与函数名均不参与调用识别。
+    tokens = [(m.group(), n) for n, line in enumerate(lines, 1) for m in _BRINGUP_TOKEN.finditer(line)]
+    for i, (name, line) in enumerate(tokens[:-1]):
+        if name not in _BRINGUP_FUNCTIONS or tokens[i + 1][0] != "(":
+            continue
+        prev = tokens[i - 1][0] if i else ""
+        # 带返回类型的函数原型或定义，包含跨行的 static int 等。
+        if prev.isidentifier() and prev not in {"return", "else", "do"}:
+            continue
+        depth = 0
+        args: list[str] = []
+        parts: list[str] = []
+        for j in range(i + 2, len(tokens)):
+            token = tokens[j][0]
+            if not depth and token in (",", ")"):
+                args.append(_simple_c_arg(" ".join(parts)))
+                parts.clear()
+                if token == ")":
+                    yield line, name, args
+                    break
+            elif token == ";":
+                break
+            else:
+                depth += int(token in "([{") - int(token in ")]}")
+                parts.append(token)
+
+
+def verify_bringup_source_constraints(
+    source_c: str,
+    topology: dict[str, Any] | None,
+    *,
+    bus_plan: dict[str, Any] | None = None,
+    header_text: str | None = None,
+) -> dict[str, Any]:
+    """按原图引脚与总线规划检查自检源码中的直接调用及排除宏。"""
+    from .firmware_gen import (
+        _all_signal_pins, _build_bringup_bus_plan, _build_pin_ident_map,
+        _extract_i2c_bus_name, _resolve_led_active_level,
+    )
+    from .l4_pin_constraints import is_pin_input_only
+
+    mcu = (topology or {}).get("mcu", topology) or {}
+    pins = _all_signal_pins(mcu)
+    plan = _build_bringup_bus_plan(pins) if bus_plan is None else bus_plan
+    prefixes = {key: {prefix} for key, prefix in _build_pin_ident_map(pins).items()}
+    if header_text:
+        header, tags, _ = _scan_c(header_text)
+        inactive = _inactive_lines(header)
+        for n, matches in tags.items():
+            define = _DEFINE_LINE_RE.match(header[n - 1])
+            if n in inactive or not define or not define[2]:
+                continue
+            macro = define[1]
+            prefix = next((macro[:-len(s)] for s in (*_PIN_SUFFIXES, "_NET") if macro.endswith(s)), macro)
+            for tag in matches:
+                key = (tag[1].strip(), tag[2].strip())
+                if key in prefixes:
+                    prefixes[key].add(prefix)
+
+    skipped_i2c = plan.get("skipped_i2c_buses", [])
+    blocked_names = {b["bus"] for b in skipped_i2c}
+    blocked_args = blocked_names | {b["label"] for b in skipped_i2c}
+    spi = plan.get("spi_buses", [])
+    skipped_spi = plan.get("skipped_spi_buses", [])
+    blocked_cs = {net for b in spi + skipped_spi for net in b.get("excluded_cs_nets", [])}
+    allow_default = any(not b["cs_nets"] for b in spi)
+    counts = Counter(str(p.get("pin_num")) for p in pins)
+    excluded_macros: set[str] = set()
+    targets = []
+    for pin in pins:
+        num, net = str(pin.get("pin_num")), str(pin["net"])
+        names = prefixes.get((num, net), set())
+        macros = {prefix + suffix for prefix in names for suffix in _PIN_SUFFIXES}
+        if pin.get("exclude_from_bringup"):
+            excluded_macros.update(macros)
+        if _extract_i2c_bus_name(net) in blocked_names and (
+            pin.get("role") == "I2C" or re.search(r"I2C|SCL|SDA", net, re.I)
+        ):
+            blocked_args.add(net)
+            blocked_args.update(prefix + "_NET" for prefix in names)
+        unknown = pin.get("role") == "LED" and _resolve_led_active_level(pin) is None
+        pin_name = str(pin.get("pin_name") or "")
+        input_only = is_pin_input_only(str(mcu.get("name") or ""), pin_name)
+        if unknown or input_only or pin.get("exclude_from_bringup") or net in blocked_cs:
+            targets.append((pin, macros, unknown, input_only))
+
+    violations: list[dict[str, Any]] = []
+
+    def report(code: str, line: int, detail: str) -> None:
+        violations.append({"code": code, "line": line, "detail": detail})
+
+    lines, _, _ = _scan_c(source_c, hide_literals=False)
+    hidden, _, _ = _scan_c(source_c, hide_literals=True)
+    inactive = _inactive_lines(lines)
+    for n, clean in enumerate(hidden, 1):
+        if n in inactive or clean.lstrip().startswith("#"):
+            lines[n - 1] = ""
+            continue
+        for word in re.findall(r"\w+", clean):
+            if word in excluded_macros:
+                report("EXCLUDED_PIN_USED", n, f"使用已排除引脚宏 {word}")
+
+    for n, fn, args in _bringup_calls(lines):
+        arg = args[0]
+        if fn == "pinbridge_i2c_probe":
+            bus = arg.strip('"')
+            # 未知字符串也会被提取器默认归为 I2C，避免误拦活跃总线的自定义宏。
+            inferred = re.search(r"I2C|SCL|SDA", bus, re.I) and _extract_i2c_bus_name(bus) in blocked_names
+            if skipped_i2c and (not plan.get("i2c_buses") or bus in blocked_args or inferred):
+                report("EXCLUDED_BUS_PROBED", n, f"禁止探测 I2C 总线 {arg}")
+            continue
+        is_spi = fn == "pinbridge_spi_probe"
+        default_cs = arg.startswith("-") and _parse_gpio_bit_literal(_simple_c_arg(arg[1:])) == 1
+        blocked_probe = bool(skipped_spi) and (not spi or (default_cs and not allow_default))
+        hal = fn.startswith("HAL_GPIO_")
+        mode = args[1] if len(args) > 1 else ""
+        driving = not is_spi and fn != "pinbridge_gpio_read"
+        if fn == "pinbridge_gpio_init" and (mode.lower() in {"false", "input"} or _parse_gpio_bit_literal(mode) == 0):
+            driving = False
+        number = _parse_gpio_bit_literal(arg)
+        for pin, macros, unknown, input_only in targets:
+            num, net = str(pin.get("pin_num")), str(pin["net"])
+            pin_name = str(pin.get("pin_name") or "")
+            literal = number is not None and counts[num] == 1 and str(number) == num
+            matched = arg in macros or literal
+            if hal:
+                port_bit = parse_gpio_port_bit(pin_name)
+                matched |= mode in macros
+                if port_bit and arg == port_bit[0]:
+                    bit = port_bit[1]
+                    mask = _parse_gpio_mask_expr(mode)[1]
+                    matched |= mode == f"GPIO_PIN_{bit}" or (mask is not None and bool(mask & (1 << bit)))
+            if fn == "gpio_set_level":
+                gpio = re.search(r"\b(?:GPIO|IO)(\d+)\b", pin_name.upper())
+                bit_num = gpio[1] if gpio else {"SENSOR_VP": "36", "SENSOR_VN": "39"}.get(pin_name.upper())
+                # ESP-IDF 的数值参数是 GPIO 编号，和封装脚号分开匹配。
+                matched = arg in macros or (bit_num is not None and (
+                    number == int(bit_num) or arg == f"GPIO_NUM_{bit_num}"
+                ))
+            if not matched:
+                continue
+            detail = f"{fn} 操作引脚 {num} ({net})"
+            if pin.get("exclude_from_bringup") and literal and fn.startswith("pinbridge_"):
+                report("EXCLUDED_PIN_USED", n, detail)
+            if is_spi and net in blocked_cs:
+                blocked_probe = True
+            if driving and unknown and fn != "gpio_set_level":
+                report("UNKNOWN_POLARITY_LED_DRIVEN", n, detail)
+            if driving and input_only:
+                report("L4_INPUT_ONLY_PIN_OUTPUT", n, detail)
+        if is_spi and blocked_probe:
+            report("EXCLUDED_BUS_PROBED", n, f"禁止探测 SPI 片选 {arg}")
+
+    violations.sort(key=lambda v: v["line"])
+    errors = [f"{v['code']}: 第 {v['line']} 行{v['detail']}" for v in violations]
+    return {"ok": not errors, "errors": errors, "violations": violations,
+            "error_codes": list(dict.fromkeys(v["code"] for v in violations))}
 
 
 def verify_generated_header(

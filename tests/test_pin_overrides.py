@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import unittest
@@ -12,7 +13,7 @@ from pinbridge_eda.firmware_gen import (
     build_verification_breakdown, generate_firmware_bundle, render_board_pins_h,
     render_bringup_test_c, summarize_bringup_topology,
 )
-from pinbridge_eda.verifier import check_c_syntax, verify_generated_header
+from pinbridge_eda.verifier import check_c_syntax, verify_bringup_source_constraints, verify_generated_header
 from pinbridge_eda.pin_overrides import (
     apply_pin_overrides_to_analysis,
     build_pin_review_rows,
@@ -169,6 +170,91 @@ class TestPinOverrides(unittest.TestCase):
             for i, net in enumerate(nets, 1)
         ]
         return analysis
+
+    def test_llm_excluded_spi_commit_and_repair(self):
+        analysis = self._bus_analysis(["SPI1_SCK", "SPI1_CS"], {"SPI1_CS"})
+        bad = """#include "board_pins.h"
+static int pinbridge_spi_probe(int cs_pin) { return -1; }
+int main(void) { return pinbridge_spi_probe(PIN_SPI1_CS_NUM); }
+"""
+        good = '#include "board_pins.h"\nint main(void) { return 0; }'
+        codes = ["EXCLUDED_PIN_USED", "EXCLUDED_BUS_PROBED"]
+        result = verify_bringup_source_constraints(bad, analysis)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error_codes"], codes)
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "pinbridge_eda.firmware_gen.analyze_project", return_value=analysis
+        ):
+            out = Path(tmp)
+            source = out / "bringup_test.c"
+            for retries, old in [(0, False), (0, True), (1, True)]:
+                if old:
+                    source.write_text("previous", encoding="utf8")
+                prompts = []
+
+                def client(messages):
+                    prompts.append(messages[-1]["content"])
+                    return {"content": "```c\n" + (bad if len(prompts) == 1 else good) + "\n```"}
+
+                bundle = generate_firmware_bundle(
+                    tmp, out, llm_client_fn=client, llm_targets=["bringup"], max_llm_retries=retries,
+                )
+                syntax = bundle["syntax_check"]
+                rounds = json.loads((out / "llm_trace.json").read_text(encoding="utf8"))["source_rounds"]
+                self.assertEqual([r["ok"] for r in rounds], [False, True] if retries else [False])
+                self.assertFalse(rounds[0]["constraint_ok"])
+                self.assertEqual(rounds[0]["errors"], rounds[0]["constraint_errors"])
+                self.assertEqual(bundle["ok"], bool(retries), syntax)
+                self.assertEqual(bundle["llm"]["source_ok"], bool(retries))
+                self.assertEqual(syntax["ok"], bool(retries))
+                if retries:
+                    for code in codes:
+                        self.assertIn(code, prompts[1])
+                    self.assertIn(good, source.read_text(encoding="utf8"))
+                else:
+                    self.assertEqual(syntax["verification_level"], "failed")
+                    self.assertEqual(syntax["constraint_check"]["error_codes"], codes)
+                    self.assertEqual(syntax["errors"], syntax["constraint_check"]["errors"])
+                    if old:
+                        self.assertEqual(source.read_text(encoding="utf8"), "previous")
+                        self.assertIn("上一次", bundle["guidance_zh"])
+                    else:
+                        self.assertFalse(source.exists())
+
+    def test_source_bus_constraints(self):
+        check = verify_bringup_source_constraints
+        board = self._bus_analysis(["I2C1_SCL", "I2C1_SDA", "I2C2_SCL", "I2C2_SDA"], {"I2C1_SCL"})
+        for arg in ('"I2C1"', '"I2C1_SCL"', 'PIN_I2C1_SDA_NET', '"I2C1_ALERT"'):
+            result = check(f"pinbridge_i2c_probe({arg});", board)
+            self.assertEqual(result["error_codes"], ["EXCLUDED_BUS_PROBED"])
+        self.assertTrue(check('pinbridge_i2c_probe("I2C2_SCL");', board)["ok"])
+        only = self._bus_analysis(["I2C1_SCL"], {"I2C1_SCL"})
+        self.assertEqual(check("pinbridge_i2c_probe(bus);", only)["error_codes"], ["EXCLUDED_BUS_PROBED"])
+        default = "pinbridge_spi_probe((int) (- 1U));"
+        for nets, excluded, allowed in [
+            (["SPI1_SCK"], set(), True),
+            (["SPI1_SCK", "SPI1_CS"], {"SPI1_CS"}, False),
+            (["SPI1_SCK", "SPI1_CS", "SPI2_SCK"], {"SPI1_CS"}, True),
+            (["SPI1_SCK", "SPI1_CS", "SPI2_CS"], {"SPI1_CS"}, False),
+        ]:
+            analysis = self._bus_analysis(nets, excluded)
+            self.assertEqual(check(default, analysis)["ok"], allowed)
+            self.assertTrue(check(render_bringup_test_c(analysis), analysis)["ok"])
+        mixed = self._bus_analysis(["SPI1_SCK", "SPI1_CS", "FLASH_CS"], {"SPI1_CS"})
+        self.assertEqual(check("pinbridge_spi_probe(2u);", mixed)["error_codes"],
+                         ["EXCLUDED_PIN_USED", "EXCLUDED_BUS_PROBED"])
+        self.assertTrue(check("pinbridge_spi_probe(3);", mixed)["ok"])
+
+    def test_template_commit_checks_constraints(self):
+        analysis = self._bus_analysis(["SPI1_SCK", "SPI1_CS"], {"SPI1_CS"})
+        bad = '#include "board_pins.h"\nint main(void) { return PIN_SPI1_CS_NUM; }'
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "pinbridge_eda.firmware_gen.analyze_project", return_value=analysis
+        ), patch("pinbridge_eda.firmware_gen.render_bringup_test_c", return_value=bad):
+            result = generate_firmware_bundle(tmp, tmp)
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["syntax_check"]["constraint_check"]["error_codes"], ["EXCLUDED_PIN_USED"])
+            self.assertFalse((Path(tmp) / "bringup_test.c").exists())
 
     def test_excluded_bus_pins_keep_header_and_compile(self):
         excluded = {"SPI1_CS", "I2C1_SCL", "I2C1_SDA"}

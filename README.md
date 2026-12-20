@@ -407,13 +407,13 @@ SYNTAX_FALLBACK: {"ok": true, "compiler": null, "compiler_checked": false, "comp
 
 ## 目录结构
 
-14 个测试模块共 **`268/268`** 项通过，0 项 `expected failures`。其中 PCB 布局 26 项、拓扑引擎 43 项、生成与校验 45 项、网页工作台 36 项、CLI 18 项，另含引脚确认持久化 8 项、独立 HAL 适配 9 项与 L4 硬件约束 6 项。
+14 个测试模块共 **`274/274`** 项通过，0 项 `expected failures`。其中 PCB 布局 26 项、拓扑引擎 43 项、生成与校验 48 项、网页工作台 36 项、CLI 18 项，另含引脚确认持久化 11 项、独立 HAL 适配 9 项与 L4 硬件约束 6 项。
 
-> **STM32 L5 目标工具链实证（非实板通电）**：`examples/01_normal_stm32_board`（`--hal stm32`）搭配仓外官方 `STMicroelectronics/STM32CubeF1` 驱动，已通过 `arm-none-eabi-gcc 14.2.1`（`-std=c99 -O2 -Wall -Wextra`）零错误零警告交叉编译与真实链接（`firmware.elf` `19,736 B`、`firmware.bin` `6,196 B`，`text=6176`/`data=20`/`bss=1752`，`HAL_GPIO_Init` 与 `HAL_I2C_IsDeviceReady` 已真实链接；**L5 链接通过 ≠ L6 实物板上电通过**，主仓未拷入 ST 官方源码）。
+> **STM32 L5 目标工具链实证（非实板通电）**：`examples/01_normal_stm32_board`（`--hal stm32`）搭配仓外官方 `STMicroelectronics/STM32CubeF1` 驱动，已通过 `arm-none-eabi-gcc 14.2.1`（`-std=c99 -O2 -Wall -Wextra`）零错误零警告交叉编译与真实链接（`firmware.elf` `19,736 B`、`firmware.bin` `6,196 B`，`text=6176`/`data=20`/`bss=1752`，`HAL_GPIO_Init` 与 `HAL_I2C_IsDeviceReady` 已真实链接；**L5 链接通过 ≠ L6 实物板上电通过**，主仓未拷入 ST 官方源码；脱敏档案：[build.log](docs/hardware_validation/stm32f103/build.log) / [validation.md](docs/hardware_validation/stm32f103/validation.md)）。
 
 ### 实板验证小结（STC89C52RC L6 脱敏闭环，与 STM32 L5 分开记账）
 
-> 本地脱敏样板实机串口存证，原私板工程不随公开仓分发；以下结果仅记在 `STC89C52RC` 样板名下，与上方 `STM32F103C8T6` L5 交叉编译链接实证严格分账。
+> 本地脱敏样板实机串口存证，原私板工程与二进制不随公开仓分发；以下结果仅记在 `STC89C52RC` 样板名下，与上方 `STM32F103C8T6` L5 交叉编译链接实证严格分账（脱敏档案：[serial.log](docs/hardware_validation/stc89c52rc/serial.log) / [build_summary.json](docs/hardware_validation/stc89c52rc/build_summary.json) / [validation.md](docs/hardware_validation/stc89c52rc/validation.md)）。
 
 | 验证环节 | 实测结果 | 关键数据 |
 | :--- | :--- | :--- |
@@ -447,6 +447,7 @@ pinbridge-eda/
 │   └── run_benchmark.py           # 分层跑分脚本（压缩率/Pass@1/自修复/trace.json）
 ├── docs/
 │   ├── assets/                    # README 网页工作台实景截图（无敏感信息）
+│   ├── hardware_validation/       # L5/L6 纯文本脱敏实证日志、JSON 与自动化边界报告（无照片/二进制）
 │   ├── cli_verification.json      # 脱敏 CLI、在线网表/DRC 与画布高亮实测存证
 │   ├── proposal.md                # 项目立项方案与技术规划
 │   ├── acceptance_matrix.md       # 目标验收表（G1-G5）

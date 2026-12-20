@@ -27,6 +27,7 @@ from pinbridge_eda.verifier import (
     check_c_syntax,
     parse_gpio_port_bit,
     resolve_verification_level,
+    verify_bringup_source_constraints,
     verify_generated_header,
 )
 
@@ -1431,7 +1432,8 @@ def _generate_bringup_with_llm(
         try:
             resp = llm_client_fn(messages)
         except Exception as exc:  # noqa: BLE001
-            rounds.append({"attempt": attempt_idx, "ok": False, "error": str(exc), "fallback": True})
+            rounds.append({"attempt": attempt_idx, "ok": False, "error": str(exc), "fallback": True,
+                           "errors": [str(exc)], "constraint_ok": False, "constraint_errors": []})
             stage.write(fallback_text)
             return fallback_text, rounds, True
 
@@ -1445,6 +1447,9 @@ def _generate_bringup_with_llm(
                     "latency_ms": resp.get("latency_ms"),
                     "ok": False,
                     "error": "模型未输出有效的 bringup_test.c 代码块",
+                    "errors": ["模型未输出有效的 bringup_test.c 代码块"],
+                    "constraint_ok": False,
+                    "constraint_errors": [],
                     "fallback": attempt_idx > max_retries,
                 }
             )
@@ -1461,27 +1466,32 @@ def _generate_bringup_with_llm(
         last_code = code
         header_file, source_file = stage.write(code)
         syn_res = check_c_syntax(header_file, source_file)
+        constraint_res = verify_bringup_source_constraints(code, analysis, header_text=header_text)
+        combined_errors = list(syn_res.get("errors") or []) + list(constraint_res.get("errors") or [])
+        passed = bool(syn_res.get("ok") and constraint_res.get("ok"))
         rounds.append(
             {
                 "attempt": attempt_idx,
                 "model": resp.get("model"),
                 "latency_ms": resp.get("latency_ms"),
-                "ok": bool(syn_res.get("ok")),
-                "errors": list(syn_res.get("errors") or []),
+                "ok": passed,
+                "errors": combined_errors,
+                "constraint_ok": constraint_res["ok"],
+                "constraint_errors": constraint_res["errors"],
                 "compiler": syn_res.get("compiler"),
             }
         )
-        if syn_res.get("ok"):
+        if passed:
             return code, rounds, False
 
         if attempt_idx <= max_retries:
-            err_lines = "\n".join(f"- {e}" for e in (syn_res.get("errors") or [])[:6])
+            err_lines = "\n".join(f"- {e}" for e in combined_errors)
             messages = [
                 *messages,
                 {"role": "assistant", "content": raw_content},
                 {
                     "role": "user",
-                    "content": f"C 语法与编译检查未通过，请严格遵循 ANSI C/SDCC 规范修正以下报错并重新输出完整 ```c 代码块：\n{err_lines}",
+                    "content": f"C 语法、编译或硬件约束检查未通过，请严格遵循 ANSI C/SDCC 规范修正以下报错并重新输出完整 ```c 代码块：\n{err_lines}",
                 },
             ]
 
@@ -1656,34 +1666,33 @@ def generate_firmware_bundle(
                 llm_summary["source_ok"] = False
                 llm_summary["source_fallback"] = False
                 llm_summary["source_skipped"] = True
-        elif llm_client_fn is not None and "bringup" in target_set:
-            source_text, source_rounds, source_fb = _generate_bringup_with_llm(
-                analysis,
-                stage,
-                header_text,
-                llm_client_fn,
-                max_retries=max_llm_retries,
-            )
-            if not source_fb:
-                source_text = prepend_llm_source_banner(
-                    source_text,
-                    llm_model_name or "configured-llm",
-                    is_markdown=False,
+        else:
+            source_fb = False
+            use_llm_source = llm_client_fn is not None and "bringup" in target_set
+            if use_llm_source:
+                source_text, source_rounds, source_fb = _generate_bringup_with_llm(
+                    analysis, stage, header_text, llm_client_fn, max_retries=max_llm_retries,
                 )
-                generated_files.append("bringup")
+                if not source_fb:
+                    source_text = prepend_llm_source_banner(
+                        source_text, llm_model_name or "configured-llm", is_markdown=False,
+                    )
+                    generated_files.append("bringup")
+                if trace_payload is not None:
+                    trace_payload["source_rounds"] = source_rounds
+            else:
+                source_text = render_bringup_test_c(analysis, use_hal_header=use_hal_hdr)
             stage_header, stage_source = stage.write(source_text)
             syntax_res = check_c_syntax(stage_header, stage_source)
-            if trace_payload is not None:
-                trace_payload["source_rounds"] = source_rounds
-            if llm_summary is not None:
+            constraint_res = verify_bringup_source_constraints(source_text, analysis, header_text=header_text)
+            syntax_res["constraint_check"] = constraint_res
+            if not constraint_res["ok"]:
+                syntax_res["errors"] = list(syntax_res.get("errors") or []) + constraint_res["errors"]
+                syntax_res["ok"] = False
+                syntax_res["verification_level"] = "failed"
+            if use_llm_source and llm_summary is not None:
                 llm_summary["source_ok"] = bool(syntax_res.get("ok")) and not source_fb
                 llm_summary["source_fallback"] = source_fb
-        else:
-            source_text = render_bringup_test_c(analysis, use_hal_header=use_hal_hdr)
-            stage_header, stage_source = stage.write(source_text)
-            if use_hal_hdr and stage.directory is not None:
-                (stage.directory / "pinbridge_hal.h").write_text(hal_header_text, encoding="utf-8")
-            syntax_res = check_c_syntax(stage_header, stage_source)
 
         verification_level = resolve_verification_level(verify_res, syntax_res)
         verification_breakdown = build_verification_breakdown(
