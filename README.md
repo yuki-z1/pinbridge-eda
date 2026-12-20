@@ -407,7 +407,7 @@ SYNTAX_FALLBACK: {"ok": true, "compiler": null, "compiler_checked": false, "comp
 
 ## 目录结构
 
-14 个测试模块共 **`281/281`** 项通过，0 项 `expected failures`。其中 PCB 布局 26 项、拓扑引擎 43 项、生成与校验 51 项、网页工作台 39 项、CLI 18 项，另含引脚确认持久化 12 项、独立 HAL 适配 9 项与 L4 硬件约束 6 项。
+14 个测试模块共 **`282/282`** 项通过，0 项 `expected failures`。其中 PCB 布局 26 项、拓扑引擎 43 项、生成与校验 52 项、网页工作台 39 项、CLI 18 项，另含引脚确认持久化 12 项、独立 HAL 适配 9 项与 L4 硬件约束 6 项。
 
 > **STM32 L5 目标工具链实证（非实板通电）**：`examples/01_normal_stm32_board`（`--hal stm32`）搭配仓外官方 `STMicroelectronics/STM32CubeF1` 驱动，3 个应用源文件（`bringup_test.c`、`hal/stm32_hal.c`、`l5_app/main.c`）在 `arm-none-eabi-gcc 14.2.1`（`-std=c99 -O2 -Wall -Wextra`）下零错误零警告编译通过，目标平台链接成功产出 `firmware.elf`（`19,736 B`）与 `firmware.bin`（`6,196 B`，`text=6176`/`data=20`/`bss=1752`，`HAL_GPIO_Init` 与 `HAL_I2C_IsDeviceReady` 已真实链接），保留 5 条标准 newlib 桩函数（`_close`/`_lseek`/`_read`/`_write`）与 `RWX LOAD` 段的已知链接器警告（完整记录于 [build.log](docs/hardware_validation/stm32f103/build.log) / [validation.md](docs/hardware_validation/stm32f103/validation.md)；**L5 链接通过 ≠ L6 实物板上电通过**，主仓未拷入 ST 官方源码）。
 

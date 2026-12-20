@@ -402,8 +402,9 @@ def verify_bringup_source_constraints(
         if fn == "pinbridge_gpio_init" and (mode.lower() in {"false", "input"} or _parse_gpio_bit_literal(mode) == 0):
             driving = False
         elif fn == "gpio_set_direction":
-            mode_up = mode.upper()
-            if "INPUT" in mode_up or "DISABLE" in mode_up or _parse_gpio_bit_literal(mode) == 0:
+            mode_up = re.sub(r"\s+", "", mode.upper()).strip("()")
+            mode_num = _parse_gpio_bit_literal(mode)
+            if mode_up in {"GPIO_MODE_INPUT", "GPIO_MODE_DISABLE"} or mode_num in {0, 1}:
                 driving = False
         elif fn == "HAL_GPIO_Init" and hal_mode_expr and "INPUT" in hal_mode_expr.upper():
             driving = False

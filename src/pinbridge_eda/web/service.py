@@ -1409,7 +1409,7 @@ def _safe_zip_part(raw: str, fallback: str) -> str:
 
 
 def build_export_zip(payload: dict[str, Any]) -> tuple[str, bytes]:
-    """将当前视图下已生成的文件在内存中打包为 ZIP 字节流返回，并拦截过期的 AI 产物。"""
+    """将当前视图下已生成的文件在内存中打包为 ZIP 字节流返回，并拦截过期的生成产物。"""
     raw_files = payload.get("files")
     if not isinstance(raw_files, list) or not raw_files:
         raise ValueError("当前视图下没有可打包的已生成文件")
@@ -1420,7 +1420,11 @@ def build_export_zip(payload: dict[str, Any]) -> tuple[str, bytes]:
     ]
     project_path_raw = str(payload.get("project_path") or "").strip()
     req_cfg_ver = str(payload.get("config_version") or "").strip()
-    if (ai_items or payload.get("include_ai") is True) and (project_path_raw or req_cfg_ver):
+    check_ai = bool(ai_items) or payload.get("include_ai") is True
+    versions = {str(item.get("config_version") or "").strip() for item in raw_files if isinstance(item, dict)}
+    versions.add(req_cfg_ver)
+    versions.discard("")
+    if (check_ai and (project_path_raw or req_cfg_ver)) or (project_path_raw and versions):
         stale_msg = "引脚配置或 HAL 目标已变更，旧 AI 生成代码已失效，请重新生成或改导出本机确定性代码"
         if not project_path_raw:
             raise StaleAiArtifactError(stale_msg)
@@ -1436,16 +1440,15 @@ def build_export_zip(payload: dict[str, Any]) -> tuple[str, bytes]:
                 rev=int(entry.get("revision") or 0),
             )
             cached_ai_ver = str(entry.get("ai_config_version") or "")
-            if not cached_ai_ver or cached_ai_ver != current_ver:
-                raise StaleAiArtifactError(stale_msg)
-            if req_cfg_ver and req_cfg_ver != current_ver:
+            if versions - {current_ver} and not check_ai:
+                raise StaleAiArtifactError(
+                    "配置已变更，旧本地代码已失效，请重新生成后再导出", code="STALE_LOCAL_ARTIFACTS"
+                )
+            if check_ai and (cached_ai_ver != current_ver or versions - {current_ver}):
                 raise StaleAiArtifactError(stale_msg)
             cached_llm = entry.get("llm_artifacts") or {}
             cached_adv = entry.get("advanced_features") or {}
             for item in ai_items:
-                item_ver = str(item.get("config_version") or "").strip()
-                if item_ver and item_ver != current_ver:
-                    raise StaleAiArtifactError(stale_msg)
                 fid = str(item.get("file_id") or "").strip()
                 fname = Path(str(item.get("filename") or "").replace("\\", "/")).name
                 content = str(item.get("content") if item.get("content") is not None else "")

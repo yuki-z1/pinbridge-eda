@@ -1990,6 +1990,8 @@ assert.equal(getPcbVisionBannerState(board).tone, 'warn');
         self.assertGreater(len(pr.get("rows") or []), 0)
         target_row = next(r for r in pr["rows"] if r["role"] in {"LED", "BUTTON"})
 
+        status, old = self._post_json("/api/generate", {"project_path": str(ex01)})
+        self.assertEqual(status, 200)
         sc, sres = self._post_json(
             "/api/pin-overrides",
             {
@@ -2011,11 +2013,24 @@ assert.equal(getPcbVisionBannerState(board).tone, 'warn');
         self.assertTrue(updated_row["user_overridden"])
         self.assertTrue(updated_row["exclude_bringup"])
 
+        item = {"filename": "bringup_test.c", "content": old["artifacts"]["bringup_test_c"], "is_llm": False}
+        export = {"project_path": str(ex01), "files": [item]}
+        for source in (export, item):
+            source["config_version"] = old["config_version"]
+            status, body = self._post_json("/api/export-zip", export)
+            self.assertEqual(status, 409)
+            self.assertEqual(body["code"], "STALE_LOCAL_ARTIFACTS")
+            del source["config_version"]
+
         gc, gres = self._post_json("/api/generate", {"project_path": str(ex01)})
         self.assertEqual(gc, 200)
         self.assertTrue(gres["ok"])
         self.assertEqual(gres["pin_overrides_summary"]["excluded_count"], 1)
         self.assertIn("已按用户确认排除自检引脚", gres["artifacts"]["bringup_test_c"])
+
+        item.update(content=gres["artifacts"]["bringup_test_c"], config_version=gres["config_version"])
+        export["config_version"] = gres["config_version"]
+        self.assertEqual(self._post_raw("/api/export-zip", export)[0], 200)
 
         rc, rres = self._post_json("/api/pin-overrides", {"project_path": str(ex01), "reset": True})
         self.assertEqual(rc, 200)
@@ -2167,6 +2182,55 @@ toast = (msg) => notices.push(msg);
   assert.equal(sel.value, 'generic');
   assert.equal(S.halSwitching, false);
   assert.equal(notices.at(-1), 'failed');
+
+  S.analyzeData.pin_review = {rows:[row]};
+  S.pinReviewDraft = {'2':{exclude_bringup:true}};
+  S.generateData = bundle(oldCode);
+  assert.equal(exported(), oldCode);
+  $('btnPinReviewSave').click();
+  await flush();
+  assert.equal(submitted.entries[0].exclude_bringup, true);
+  assert.equal(S.generateData, null);
+  assert.deepEqual(collectExportableFiles(), []);
+  pending.shift().reject(new Error('generation failed'));
+  await flush();
+  assert.equal(S.generateData, null);
+  assert.deepEqual(collectExportableFiles(), []);
+  assert.equal(S.llmStatusKind, 'bad');
+  assert.ok(notices.at(-1).includes('旧代码已作废'));
+  $('btnPinReviewSave').click();
+  await flush();
+  pending.shift().resolve(bundle(newCode));
+  await flush();
+  assert.equal(exported(), newCode);
+
+  const save = Api.savePinOverrides;
+  for (const button of ['btnPinReviewSave', 'btnPinReviewReset']) {
+    for (const stage of ['save', 'generate']) {
+      for (const fail of [false, true]) {
+        S.projectPath = 'A';
+        Api.savePinOverrides = stage === 'save' ? Api.generate : save;
+        $(button).click();
+        await flush();
+        const late = pending.shift();
+        ++S.loadSeq;
+        S.projectPath = 'B';
+        const b = S.generateData = bundle('B');
+        S.configVersion = 'B';
+        S.llmStatusText = 'B ready';
+        notices.length = 0;
+        if (fail) late.reject(new Error('A failed'));
+        else late.resolve(bundle('A'));
+        await flush();
+        assert.equal(pending.length, 0);
+        assert.equal(S.generateData, b);
+        assert.equal(exported(), 'B');
+        assert.equal(S.configVersion, 'B');
+        assert.equal(S.llmStatusText, 'B ready');
+        assert.deepEqual(notices, []);
+      }
+    }
+  }
 })().catch(err => { console.error(err); process.exitCode = 1; });
 """
         result = subprocess.run(

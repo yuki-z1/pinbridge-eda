@@ -175,6 +175,7 @@
     pinReviewDraft: {},
     halTarget: "generic",
     halSeq: 0,
+    overrideGenSeq: 0,
     halSwitching: false,
     pcbViewMode: "overview",
     pcbSelectedIssueIdx: null,
@@ -2879,6 +2880,7 @@
     if (!path) return Promise.resolve();
     var reqId = ++S.loadSeq;
     ++S.halSeq;
+    ++S.overrideGenSeq;
     S.halSwitching = false;
     function current() { return reqId === S.loadSeq && path === S.projectPath; }
     S.running = false;
@@ -3010,6 +3012,7 @@
       S.analyzeData = pair[0];
       resetPcbView();
       S.generateData = pair[1];
+      S.configVersion = (pair[1] && pair[1].config_version) || "";
       S.recentProjects = pair[0].recent_projects || S.recentProjects;
       S.lastCheck = nowStr();
       S.ranOnce = true;
@@ -3265,6 +3268,7 @@
 
     if ($("halTargetSel")) {
       $("halTargetSel").addEventListener("change", function () {
+        ++S.overrideGenSeq;
         var prevHal = S.halTarget || "generic";
         S.halTarget = this.value || "generic";
         var reqId = ++S.halSeq, reqLoadSeq = S.loadSeq, reqPath = S.projectPath;
@@ -3351,55 +3355,59 @@
         }
       });
     }
+    function applyPinOverridesAndRegenerate(entries, reset) {
+      if (!S.projectPath) return;
+      var reqSeq = ++S.overrideGenSeq, reqLoadSeq = S.loadSeq, reqPath = S.projectPath;
+      function current() {
+        return reqSeq === S.overrideGenSeq && reqLoadSeq === S.loadSeq && reqPath === S.projectPath;
+      }
+      Api.savePinOverrides(reqPath, entries, reset, S.mcuOverride).then(function (res) {
+        if (!current()) return;
+        var reqConfigVersion = (res && res.config_version) || "";
+        if (S.analyzeData) S.analyzeData.pin_review = res.pin_review;
+        S.pinReviewDraft = {};
+        S.configVersion = reqConfigVersion;
+        S.generateData = null;
+        S.renderedFile = null;
+        var staleMsg = (reset ? "引脚配置已重置" : "引脚配置已变更") + "，旧 AI 生成代码已失效，如需 AI 版本请重新生成";
+        var invalidated = invalidateLlmArtifacts(staleMsg);
+        renderCheckPage();
+        renderCodePage();
+        return Api.generate(reqPath, S.mcuOverride, false, false).then(function (genRes) {
+          if (!current() || reqConfigVersion !== S.configVersion) return;
+          S.generateData = genRes;
+          S.configVersion = genRes.config_version || reqConfigVersion || "";
+          S.renderedFile = null;
+          renderCheckPage();
+          renderCodePage();
+          var msg = (reset ? "已恢复自动识别" : "已保存引脚确认") + "并重新生成代码";
+          if (invalidated || res.ai_cache_invalidated || genRes.ai_cache_invalidated) {
+            toast(msg + "；旧 AI 生成代码已失效，如需 AI 版本请重新生成", "warn");
+          } else {
+            toast(msg);
+          }
+        }).catch(function () {
+          if (!current() || reqConfigVersion !== S.configVersion) return;
+          S.generateData = null;
+          S.llmStatusKind = "bad";
+          S.llmStatusText = "引脚配置已更新但代码重新生成失败，旧代码已作废，请重试生成后再导出";
+          renderCheckPage();
+          renderCodePage();
+          toast(S.llmStatusText, "bad");
+        });
+      }).catch(function (err) {
+        if (!current()) return;
+        toast(err.message || (reset ? "重置引脚确认失败" : "保存引脚确认失败"), "bad");
+      });
+    }
     if ($("btnPinReviewSave")) {
       $("btnPinReviewSave").addEventListener("click", function () {
-        if (!S.projectPath) return;
-        var entries = collectPinReviewEntries();
-        Api.savePinOverrides(S.projectPath, entries, false, S.mcuOverride).then(function (res) {
-          if (S.analyzeData) S.analyzeData.pin_review = res.pin_review;
-          S.pinReviewDraft = {};
-          var staleMsg = "引脚配置已变更，旧 AI 生成代码已失效，如需 AI 版本请重新生成";
-          var invalidated = invalidateLlmArtifacts(staleMsg);
-          return Api.generate(S.projectPath, S.mcuOverride, false, false).then(function (genRes) {
-            S.generateData = genRes;
-            S.configVersion = genRes.config_version || res.config_version || "";
-            S.renderedFile = null;
-            renderCheckPage();
-            renderCodePage();
-            if (invalidated || res.ai_cache_invalidated || genRes.ai_cache_invalidated) {
-              toast("已保存引脚确认并重新生成代码；旧 AI 生成代码已失效，如需 AI 版本请重新生成", "warn");
-            } else {
-              toast("已保存引脚确认并重新生成代码");
-            }
-          });
-        }).catch(function (err) {
-          toast(err.message || "保存引脚确认失败", "bad");
-        });
+        applyPinOverridesAndRegenerate(collectPinReviewEntries(), false);
       });
     }
     if ($("btnPinReviewReset")) {
       $("btnPinReviewReset").addEventListener("click", function () {
-        if (!S.projectPath) return;
-        Api.savePinOverrides(S.projectPath, [], true, S.mcuOverride).then(function (res) {
-          if (S.analyzeData) S.analyzeData.pin_review = res.pin_review;
-          S.pinReviewDraft = {};
-          var staleMsg = "引脚配置已重置，旧 AI 生成代码已失效，如需 AI 版本请重新生成";
-          var invalidated = invalidateLlmArtifacts(staleMsg);
-          return Api.generate(S.projectPath, S.mcuOverride, false, false).then(function (genRes) {
-            S.generateData = genRes;
-            S.configVersion = genRes.config_version || res.config_version || "";
-            S.renderedFile = null;
-            renderCheckPage();
-            renderCodePage();
-            if (invalidated || res.ai_cache_invalidated || genRes.ai_cache_invalidated) {
-              toast("已恢复自动识别并重新生成代码；旧 AI 生成代码已失效，如需 AI 版本请重新生成", "warn");
-            } else {
-              toast("已恢复自动识别并重新生成代码");
-            }
-          });
-        }).catch(function (err) {
-          toast(err.message || "重置引脚确认失败", "bad");
-        });
+        applyPinOverridesAndRegenerate([], true);
       });
     }
     $("btnPcbPanelToggle").addEventListener("click", function () {

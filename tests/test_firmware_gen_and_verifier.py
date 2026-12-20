@@ -75,6 +75,17 @@ class TestBringupConstraints(unittest.TestCase):
                 call = f"pinbridge_gpio_init(PIN_LED_UNK_NUM, {mode});"
                 self.assertTrue(verify_bringup_source_constraints(call, self.mcu)["ok"])
 
+    def test_esp32_gpio34_direction(self):
+        self.mcu["name"] = "ESP32"
+        self.pin["pin_name"] = "GPIO34"
+        safe = ("GPIO_MODE_INPUT", "GPIO_MODE_DISABLE", "0", "1")
+        for mode in safe + ("GPIO_MODE_OUTPUT", "GPIO_MODE_OUTPUT_OD", "GPIO_MODE_INPUT_OUTPUT",
+                            "GPIO_MODE_INPUT_OUTPUT_OD"):
+            with self.subTest(mode=mode):
+                call = f"gpio_set_direction(GPIO_NUM_34, {mode});"
+                result = verify_bringup_source_constraints(call, self.mcu)
+                self.assertEqual(result["error_codes"], [] if mode in safe else ["L4_INPUT_ONLY_PIN_OUTPUT"])
+
     def test_esp32_input_only(self):
         for chip in ("ESP32", "ESP32-S3", "ESP32-P4", "ESP32-C3"):
             self.mcu["name"] = chip
