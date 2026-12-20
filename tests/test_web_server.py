@@ -594,6 +594,14 @@ assert.equal(getPcbVisionBannerState(board).tone, 'warn');
 """
         subprocess.run([node, "-"], input=script, encoding="utf-8", check=True, timeout=10)
 
+    def test_inline_icon_and_favicon_fallback(self) -> None:
+        self.assertIn(b'rel="icon"', self._get("/")[2])
+        with urllib.request.urlopen(f"{self.base_url}/favicon.ico", timeout=10) as resp:
+            self.assertEqual(resp.status, 204)
+            self.assertEqual(resp.headers["Content-Length"], "0")
+            self.assertEqual(resp.headers["Cache-Control"], "no-store")
+            self.assertEqual(resp.read(), b"")
+
     def test_static_assets_and_decoupling_hygiene(self) -> None:
         for route, expected_mime in [
             ("/", "text/html"),
@@ -2033,7 +2041,7 @@ const document = {
   addEventListener(){}, querySelectorAll(){return [];},
   getElementById(id) {
     return nodes[id] ||= {
-      value: '',
+      value: '', dataset: {}, closest(){return null;}, style: {},
       addEventListener(k, fn){ this[k] = fn; },
       querySelectorAll(){ return []; },
       classList: { toggle(){}, add(){}, remove(){} },
@@ -2047,6 +2055,7 @@ const oldCode = 'return pinbridge_spi_probe(PIN_SPI1_CS_NUM);';
 const newCode = '/* SPI1 skipped */';
 const row = {pin_num:'2', role:'SPI', net:'SPI1_CS', active_polarity:'UNKNOWN'};
 const exported = () => collectExportableFiles().find(f=>f.id==='bringup')?.content;
+const renderActualCodePage = renderCodePage;
 renderCheckPage = renderCodePage = () => {};
 toast = (msg) => notices.push(msg);
 
@@ -2116,6 +2125,48 @@ toast = (msg) => notices.push(msg);
   assert.equal(S.fileViewMode.bringup, 'local');
   assert.equal(exported(), newCode);
   assert.equal(S.llmGenerateData.artifacts.verify_trace_raw, 'new failed log');
+
+  renderCodePage = renderActualCodePage;
+  S.analyzeData.analysis.project_health = {has_schematics:true};
+  renderCompilerHint = renderExportToolbar = () => {};
+  S.file = 'bringup';
+  S.halTarget = 'generic';
+  const sel = $('halTargetSel');
+  const pending = [];
+  Api.generate = () => new Promise((resolve, reject) => pending.push({resolve, reject}));
+  const switchTo = target => { sel.value = target; sel.change(); return pending.shift(); };
+  const flush = () => new Promise(r => setImmediate(r));
+  const bundle = name => ({ok:true, config_version:name, artifacts:{bringup_test_c:name}});
+  const slow = switchTo('stm32');
+  assert.equal(S.halSwitching, true);
+  assert.ok(!sel.disabled);
+  assert.ok($('fName').innerHTML.includes('切换 HAL 中…'));
+  switchTo('generic').resolve(bundle('generic'));
+  await flush();
+  slow.resolve(bundle('stm32'));
+  await flush();
+  assert.equal(S.halSwitching, false);
+  assert.equal(S.generateData.artifacts.bringup_test_c, 'generic');
+  assert.equal(S.configVersion, 'generic');
+  assert.equal($('codeBox').dataset.raw, 'generic');
+  assert.ok(!$('fName').innerHTML.includes('切换 HAL 中…'));
+
+  const oldProject = switchTo('stm32');
+  ++S.loadSeq;
+  S.projectPath = 'another';
+  S.halSwitching = false;
+  S.halTarget = 'generic';
+  S.generateData = bundle('another');
+  oldProject.resolve(bundle('obsolete'));
+  await flush();
+  assert.equal(S.generateData.config_version, 'another');
+
+  switchTo('stm32').reject(new Error('failed'));
+  await flush();
+  assert.equal(S.halTarget, 'generic');
+  assert.equal(sel.value, 'generic');
+  assert.equal(S.halSwitching, false);
+  assert.equal(notices.at(-1), 'failed');
 })().catch(err => { console.error(err); process.exitCode = 1; });
 """
         result = subprocess.run(

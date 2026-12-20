@@ -875,6 +875,11 @@ def render_bringup_test_c(analysis: dict[str, Any], *, use_hal_header: bool = Fa
 
     bringup_pins = [p for p in all_signal_pins if not p.get("exclude_from_bringup")]
     gpio_targets = _bringup_gpio_targets(bringup_pins)
+    has_led = any(p.get("role") == "LED" for p in gpio_targets)
+    has_button = any(p.get("role") == "BUTTON" for p in gpio_targets)
+    manual_target_label = "LED/KEY" if has_led and has_button else (
+        "LED" if has_led else "KEY" if has_button else "manual-check stages"
+    )
 
     def comment(text: str) -> str:
         safe = " ".join(text.splitlines()).replace("/*", "/ *").replace("*/", "* /")
@@ -1004,7 +1009,7 @@ def render_bringup_test_c(analysis: dict[str, Any], *, use_hal_header: bool = Fa
                         lines.append("            checked += 1;")
                         lines.append("        }")
                         lines.append("    }")
-        lines.append("    pinbridge_log(\"GPIO/KEY bring-up checked [MANUAL_CHECK: verify LED/KEY physically]\");")
+        lines.append(f'    pinbridge_log("GPIO/KEY bring-up checked [MANUAL_CHECK: verify {manual_target_label} physically]");')
         lines.append("    if (failed > 0) { return PINBRIDGE_TEST_FAIL; }")
         lines.append("    if (unsupported > 0) { return PINBRIDGE_TEST_UNSUPPORTED; }")
         lines.append("    if (checked > 0 || manual_pending > 0) { return PINBRIDGE_STATUS_MANUAL_CHECK; }")
@@ -1104,7 +1109,7 @@ def render_bringup_test_c(analysis: dict[str, Any], *, use_hal_header: bool = Fa
     lines.append("    } else if (unsupported > 0) {")
     lines.append("        pinbridge_log(\"Bring-up result: UNSUPPORTED (HAL driver not implemented)\");")
     lines.append("    } else if (manual_checks > 0) {")
-    lines.append("        pinbridge_log(\"Bring-up result: MANUAL (visual/physical confirmation required for LED/KEY)\");")
+    lines.append(f'        pinbridge_log("Bring-up result: MANUAL (visual/physical confirmation required for {manual_target_label})");')
     lines.append("    } else if (total_stages <= 0) {")
     lines.append("        pinbridge_log(\"Bring-up result: NOT_RUN (no runnable test stage)\");")
     lines.append("    } else if (passed == total_stages) {")

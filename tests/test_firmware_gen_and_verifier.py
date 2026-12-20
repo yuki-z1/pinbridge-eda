@@ -37,6 +37,22 @@ class TestBringupConstraints(unittest.TestCase):
         self.mcu = {"name": "Synthetic", "pins": [self.pin], "designator": "U1",
                     "footprint": "", "connected_pins": 1, "total_pins": 48}
 
+    def test_manual_labels_follow_remaining_gpio_roles(self):
+        analysis = analyze_project(Path(__file__).resolve().parents[1] / "examples" / "01_normal_stm32_board")
+        for excluded, label in [
+            ({"LED"}, "KEY"), ({"BUTTON"}, "LED"),
+            ({"LED", "BUTTON"}, "manual-check stages"), (set(), "LED/KEY"),
+        ]:
+            with self.subTest(excluded=excluded):
+                for pin in analysis["mcu"]["pins"]:
+                    pin["exclude_from_bringup"] = pin.get("role") in excluded
+                source = render_bringup_test_c(analysis)
+                if label != "manual-check stages":
+                    self.assertIn(f"GPIO/KEY bring-up checked [MANUAL_CHECK: verify {label} physically]", source)
+                self.assertIn(f"Bring-up result: MANUAL (visual/physical confirmation required for {label})", source)
+                if excluded:
+                    self.assertNotIn("LED/KEY", source)
+
     def check_template(self):
         analysis = {"mcu": self.mcu, "project_name": "Demo"}
         result = verify_bringup_source_constraints(render_bringup_test_c(analysis), analysis)

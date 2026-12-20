@@ -141,6 +141,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         route = parsed.path
         try:
+            if route == "/favicon.ico":
+                self.send_response(HTTPStatus.NO_CONTENT)
+                self.send_header("Content-Length", "0")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return
             if route == "/api/status":
                 self._send_json(HTTPStatus.OK, service.get_status())
             elif route == "/api/models":

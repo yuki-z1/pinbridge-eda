@@ -174,6 +174,8 @@
     pinReviewFilter: "pending",
     pinReviewDraft: {},
     halTarget: "generic",
+    halSeq: 0,
+    halSwitching: false,
     pcbViewMode: "overview",
     pcbSelectedIssueIdx: null,
     pcbZoom: 1,
@@ -1905,6 +1907,7 @@
     renderCompilerHint();
     renderExportToolbar();
     var halSel = $("halTargetSel");
+    var halBadge = S.halSwitching ? '<span class="src-badge local">切换 HAL 中…</span>' : "";
     if (halSel && halSel.value !== (S.halTarget || "generic")) {
       halSel.value = S.halTarget || "generic";
     }
@@ -1977,6 +1980,7 @@
         ? ('<span class="src-badge llm">模型生成 · ' + esc(cached.model || (act && act.model) || "LLM") + "</span>")
         : '<span class="src-badge llm">需模型生成</span>';
       $("fName").innerHTML = '<span class="n-title">' + esc(advItem.title) + '</span><span class="n-file">' + esc(advItem.name) + "</span>" + advSrcBadge;
+      if (halBadge) $("fName").innerHTML += halBadge;
       $("fName").dataset.filename = advItem.name;
       $("fDesc").textContent = advItem.desc;
 
@@ -2067,6 +2071,7 @@
       ? ('<span class="src-badge llm">模型生成 · ' + esc(getBundleModelName(gen, S.file) || "LLM") + "</span>")
       : '<span class="src-badge local">本机数据</span>';
     $("fName").innerHTML = '<span class="n-title">' + esc(cur.title) + '</span><span class="n-file">' + esc(cur.name) + "</span>" + curBadge;
+    if (halBadge) $("fName").innerHTML += halBadge;
     $("fName").dataset.filename = cur.name;
     $("fDesc").textContent = cur.desc;
     var art = (gen && gen.artifacts) || {};
@@ -2873,6 +2878,8 @@
   function loadProject(path, mcu) {
     if (!path) return Promise.resolve();
     var reqId = ++S.loadSeq;
+    ++S.halSeq;
+    S.halSwitching = false;
     function current() { return reqId === S.loadSeq && path === S.projectPath; }
     S.running = false;
     $("runBar").classList.remove("on");
@@ -3258,9 +3265,12 @@
 
     if ($("halTargetSel")) {
       $("halTargetSel").addEventListener("change", function () {
+        var prevHal = S.halTarget || "generic";
         S.halTarget = this.value || "generic";
+        var reqId = ++S.halSeq, reqLoadSeq = S.loadSeq, reqPath = S.projectPath;
         var staleMsg = "HAL 目标已变更，旧 AI 生成代码已失效，如需 AI 版本请重新生成";
         if (!S.projectPath || isIncompleteProject() || S.running) {
+          S.halSwitching = false;
           if (invalidateLlmArtifacts(staleMsg)) {
             renderCodePage();
             toast(staleMsg, "warn");
@@ -3268,7 +3278,11 @@
           return;
         }
         var invalidated = invalidateLlmArtifacts(staleMsg);
+        S.halSwitching = true;
+        renderCodePage();
         Api.generate(S.projectPath, S.mcuOverride, false, false).then(function (genRes) {
+          if (reqId !== S.halSeq || reqLoadSeq !== S.loadSeq || reqPath !== S.projectPath) return;
+          S.halSwitching = false;
           S.generateData = genRes;
           S.configVersion = genRes.config_version || "";
           var activeList = getActiveCoreFiles();
@@ -3287,6 +3301,10 @@
             toast(baseMsg);
           }
         }).catch(function (err) {
+          if (reqId !== S.halSeq || reqLoadSeq !== S.loadSeq || reqPath !== S.projectPath) return;
+          S.halSwitching = false;
+          S.halTarget = prevHal;
+          if ($("halTargetSel")) $("halTargetSel").value = prevHal;
           renderCodePage();
           toast(err.message || "切换 HAL 目标失败", "bad");
         });
