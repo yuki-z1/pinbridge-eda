@@ -41,7 +41,7 @@
 | 头文件引脚覆盖 | `verification.signal_coverage=1.0` 表示 `board_pins.h` 覆盖解析网表中的全部信号脚。 |
 | 自检源文件宿主 C89 编译 | 根据 `verification_level` 区分 `compiled` 和 `static_only`。只有前者计入宿主编译通过，检查范围限于提交的源文件及其包含的头文件。 |
 | 高级驱动模板 | 单独检查专用脚操作及模板与头文件联编。四层板历史导出中，三款旗舰模型误配 `BOOT0`，DeepSeek 模板引用 `PIN_KEY_GPIO_PORT` 导致联编失败。`8f52bd2` 加固了 Prompt，未重跑这些历史表项。 |
-| 目标芯片与实板 | **STM32F103C8T6 已通过 L5 目标工具链真实交叉编译与链接**（外部独立引用 `STMicroelectronics/STM32CubeF1`，`arm-none-eabi-gcc 14.2.1` `-std=c99 -O2 -Wall -Wextra` 编译 `bringup_test.c`/`hal/stm32_hal.c` 零错误零警告，产出 `firmware.elf` `19,736 B`、`firmware.bin` `6,196 B`，`text=6176`/`data=20`/`bss=1752`，`HAL_GPIO_Init`/`HAL_I2C_IsDeviceReady` 已真实链接）。其余架构覆盖率与宿主编译记录仍限于草稿/宿主范围；**L5 链接通过 ≠ L6 实物开发板烧录、上电或外设实测通过**。 |
+| 目标芯片与实板 | **分账记账**：① **`STM32F103C8T6` L5 目标工具链真实交叉编译链接通过（非实板）**：外部独立引用 `STMicroelectronics/STM32CubeF1`，`arm-none-eabi-gcc 14.2.1`（`-std=c99 -O2 -Wall -Wextra`）零错误零警告产出 `firmware.elf` `19,736 B`、`firmware.bin` `6,196 B`（`text=6176`/`data=20`/`bss=1752`，`HAL_GPIO_Init`/`HAL_I2C_IsDeviceReady` 已真实链接）。② **`STC89C52RC` L6 本地脱敏样板实机串口闭环通过**（原私板工程不随公开仓分发）：详见第三节小结。其余架构仍限于草稿/宿主范围。 |
 
 ---
 
@@ -112,6 +112,28 @@ PYTHONPATH=src python3 -m unittest discover -s tests -p "test_*.py" -v
 - 样本含 5 个公开样例、2 个参考工程和 27 个仓外入口。故障样例正常返回 2 条诊断错误，计入可解析工程。多板包按默认板分析，与上表显式选板的口径分开。
 - 分子取 `sch/` 下全部 `.esch2`，或包内全部 `.epru` 与 `.json` 解压字节。分母保留标准输出的缩进、路径字段和末尾 LF。两组原文范围不同。
 - Windows、Python 3.15.2，计时含解析、序列化、内存输出与首次导入。每套等权，P90 取排序后从零起算的第 28.8 位线性插值。耗时分位反映工程间差异。
+
+### L6 实板验证小结（STC89C52RC，本地脱敏样板，与 STM32 L5 分账）
+
+> 本地脱敏样板实机串口存证，原私板工程不随公开仓分发；与 `STM32F103C8T6` L5 交叉编译链接实证分开记账，不混为 STM32 实物板上电。
+
+| 验证环节 | 实测结果 | 关键数据 |
+| :--- | :--- | :--- |
+| 网表解析与人工确认 | `ok=true`、`0` 告警 | `STC89C52RC`（DIP-40），`39` 器件 / `28` 网络，`15/15`（`100.0%`）信号脚覆盖；人工排除 `PWM_FAN_MCU` / `BUZZ_MCU`（PNP 上电强制置高关断）与 `UART` |
+| 固件编译打包 | `SDCC 4.5.0` 零警告 | `pinbridge_stc51_bringup.hex`（`7,177 B`，实片 Flash **`2,521 / 8,192 B`、`30.8%`**；注：SDCC `.mem` 默认按 64KB 寻址空间统计，实片为 8KB Flash，栈余量 `223 B`） |
+| 冷启动烧录 | `stcgal 1.10` `exit=0` | `STC89C52RC/LE52RC`（`11.088 MHz`，`cpu_6t_enabled=False` 严守 `12T`），写入 `2,521 B` |
+| 串口按键与 I2C 探测 | `COM6` `9600 8N1` 实测 | `KEY1(pin12)` / `KEY2(pin13)` / `KEY3(pin14)` **`3/3` 命中**；`SSD1306` I2C **`0x3C -> ACK` / `0x3D -> NACK`** |
+| 原固件恢复 | `stcgal 1.10` `exit=0` | 测毕无损刷回原固件（`4,562 B`，`12T`，`RESTORE_RC=0`） |
+
+```text
+[13:00:50.882] [BOOT] PinBridge-EDA L6 STC89C52RC Demo
+[13:00:51.159] [EXCLUDE] 1/PWM_FAN_MCU=OFF(HIGH), 2/BUZZ_MCU=OFF(HIGH), 10/UART_RXD, 11/UART_TXD
+[13:00:51.159] [I2C] addr=0x3C (SCL=pin21, SDA=pin22) -> ACK
+[13:00:51.160] [I2C] addr=0x3D (SCL=pin21, SDA=pin22) -> NACK
+[12:57:57.737] [KEY] #1 KEY1 (pin12) PRESSED -> LED=G_OFF/R_ON
+[12:58:02.769] [KEY] #2 KEY2 (pin13) PRESSED -> LED=G_ON/R_OFF
+[12:58:07.792] [KEY] #3 KEY3 (pin14) PRESSED -> LED=G_ON/R_OFF
+```
 
 ---
 

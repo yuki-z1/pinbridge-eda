@@ -411,6 +411,28 @@ SYNTAX_FALLBACK: {"ok": true, "compiler": null, "compiler_checked": false, "comp
 
 > **STM32 L5 目标工具链实证（非实板通电）**：`examples/01_normal_stm32_board`（`--hal stm32`）搭配仓外官方 `STMicroelectronics/STM32CubeF1` 驱动，已通过 `arm-none-eabi-gcc 14.2.1`（`-std=c99 -O2 -Wall -Wextra`）零错误零警告交叉编译与真实链接（`firmware.elf` `19,736 B`、`firmware.bin` `6,196 B`，`text=6176`/`data=20`/`bss=1752`，`HAL_GPIO_Init` 与 `HAL_I2C_IsDeviceReady` 已真实链接；**L5 链接通过 ≠ L6 实物板上电通过**，主仓未拷入 ST 官方源码）。
 
+### 实板验证小结（STC89C52RC L6 脱敏闭环，与 STM32 L5 分开记账）
+
+> 本地脱敏样板实机串口存证，原私板工程不随公开仓分发；以下结果仅记在 `STC89C52RC` 样板名下，与上方 `STM32F103C8T6` L5 交叉编译链接实证严格分账。
+
+| 验证环节 | 实测结果 | 关键数据 |
+| :--- | :--- | :--- |
+| 网表解析与人工确认 | `ok=true`、`0` 告警 | `STC89C52RC`（DIP-40），`39` 器件 / `28` 网络，`15/15`（`100.0%`）信号脚覆盖；人工排除 `PWM_FAN_MCU` / `BUZZ_MCU`（PNP 上电强制置高关断）与 `UART` |
+| 固件编译打包 | `SDCC 4.5.0` 零警告 | `pinbridge_stc51_bringup.hex`（`7,177 B`，实片 Flash **`2,521 / 8,192 B`、`30.8%`**；注：SDCC `.mem` 默认按 64KB 寻址空间统计，实片为 8KB Flash，栈余量 `223 B`） |
+| 冷启动烧录 | `stcgal 1.10` `exit=0` | `STC89C52RC/LE52RC`（`11.088 MHz`，`cpu_6t_enabled=False` 严守 `12T`），写入 `2,521 B` |
+| 串口按键与 I2C 探测 | `COM6` `9600 8N1` 实测 | `KEY1(pin12)` / `KEY2(pin13)` / `KEY3(pin14)` **`3/3` 命中**；`SSD1306` I2C **`0x3C -> ACK` / `0x3D -> NACK`** |
+| 原固件恢复 | `stcgal 1.10` `exit=0` | 测毕无损刷回原固件（`4,562 B`，`12T`，`RESTORE_RC=0`） |
+
+```text
+[13:00:50.882] [BOOT] PinBridge-EDA L6 STC89C52RC Demo
+[13:00:51.159] [EXCLUDE] 1/PWM_FAN_MCU=OFF(HIGH), 2/BUZZ_MCU=OFF(HIGH), 10/UART_RXD, 11/UART_TXD
+[13:00:51.159] [I2C] addr=0x3C (SCL=pin21, SDA=pin22) -> ACK
+[13:00:51.160] [I2C] addr=0x3D (SCL=pin21, SDA=pin22) -> NACK
+[12:57:57.737] [KEY] #1 KEY1 (pin12) PRESSED -> LED=G_OFF/R_ON
+[12:58:02.769] [KEY] #2 KEY2 (pin13) PRESSED -> LED=G_ON/R_OFF
+[12:58:07.792] [KEY] #3 KEY3 (pin14) PRESSED -> LED=G_ON/R_OFF
+```
+
 ```text
 pinbridge-eda/
 ├── AGENTS.md                      # Agent / Harness 入口速查（白名单/黑名单与跨目录调用）
