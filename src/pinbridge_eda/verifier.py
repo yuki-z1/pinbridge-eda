@@ -199,7 +199,9 @@ def _inactive_lines(code_lines: list[str]) -> set[int]:
     return inactive
 
 
-def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None) -> dict[str, Any]:
+def verify_generated_header(
+    header_text: str, mcu_pinmap: dict[str, Any] | None, *, require_gpio_macros: bool = False
+) -> dict[str, Any]:
     """反向核验生成的 board_pins.h：校验守护宏、重复宏名以及每条引脚/网络映射与网表真值的一致性。"""
     errors: list[str] = []
 
@@ -211,7 +213,7 @@ def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None)
             "signal_coverage": 0.0,
             "coverage_applicable": False,
             "coverage_display": "缺少主控引脚数据，无可核验信号脚",
-            "gpio_mapping": {"checked": 0, "errors": 0, "skipped_unmapped": 0},
+            "gpio_mapping": {"checked": 0, "errors": 0, "incomplete": 0, "omitted": 0, "skipped_unmapped": 0},
             "errors": ["缺少主控 MCU 引脚拓扑数据，无法执行一致性校验"],
         }
 
@@ -362,17 +364,22 @@ def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None)
     # 4. 交叉校验同前缀派生 GPIO 宏（PORT / BIT / MASK 与移位位宽安全、专用脚禁定义）
     gpio_checked = 0
     gpio_errors = 0
+    gpio_incomplete = 0
+    gpio_omitted = 0
     gpio_skipped_unmapped = 0
+    has_any_bound_gpio_macro = any(
+        gpio_port_macros.get(p) or gpio_bit_macros.get(p) or gpio_mask_macros.get(p)
+        for p in prefix_bindings
+    )
     for bind_prefix, truth_pin in prefix_bindings.items():
         port_info = gpio_port_macros.get(bind_prefix)
         bit_info = gpio_bit_macros.get(bind_prefix)
         mask_info = gpio_mask_macros.get(bind_prefix)
-        if not (port_info or bit_info or mask_info):
-            continue
+        fields = (("_GPIO_PORT", port_info), ("_GPIO_BIT", bit_info), ("_GPIO_MASK", mask_info))
         pin_name = str(truth_pin.get("pin_name") or "")
         if truth_pin.get("software_gpio") is False:
             had_err = False
-            for suffix, info in (("_GPIO_PORT", port_info), ("_GPIO_BIT", bit_info), ("_GPIO_MASK", mask_info)):
+            for suffix, info in fields:
                 if info:
                     ln, _ = info
                     errors.append(
@@ -386,8 +393,18 @@ def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None)
         exp = parse_gpio_port_bit(pin_name)
         if exp is not None:
             exp_port, exp_bit = exp
-            gpio_checked += 1
-            pin_had_err = False
+            missing = [suffix for suffix, info in fields if not info]
+            if len(missing) == 3:
+                gpio_omitted += 1
+                if not (require_gpio_macros or has_any_bound_gpio_macro):
+                    continue
+                detail = "缺失完整 GPIO 派生宏三元组（_GPIO_PORT / _GPIO_BIT / _GPIO_MASK）"
+            elif missing:
+                detail = f"缺少 {', '.join(missing)}（GPIO 派生宏须成套定义 _GPIO_PORT / _GPIO_BIT / _GPIO_MASK）"
+            pin_had_err = bool(missing)
+            if missing:
+                gpio_incomplete += 1
+                errors.append(f"INCOMPLETE_GPIO_MAPPING: {bind_prefix} {detail}")
             if port_info:
                 ln, raw_port = port_info
                 _, actual_port = _normalize_macro_pin_literal(raw_port, False)
@@ -419,7 +436,9 @@ def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None)
                     pin_had_err = True
             if pin_had_err:
                 gpio_errors += 1
-        else:
+            else:
+                gpio_checked += 1
+        elif port_info or bit_info or mask_info:
             gpio_skipped_unmapped += 1
             if bit_info and mask_info:
                 bit_val = _parse_gpio_bit_literal(bit_info[1])
@@ -461,6 +480,8 @@ def verify_generated_header(header_text: str, mcu_pinmap: dict[str, Any] | None)
         "coverage_display": coverage_display,
         "gpio_mapping": {
             "checked": gpio_checked,
+            "incomplete": gpio_incomplete,
+            "omitted": gpio_omitted,
             "errors": gpio_errors,
             "skipped_unmapped": gpio_skipped_unmapped,
         },

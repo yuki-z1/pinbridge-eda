@@ -8,7 +8,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from pinbridge_eda.firmware_gen import generate_firmware_bundle, render_bringup_test_c
+from pinbridge_eda.firmware_gen import (
+    build_verification_breakdown, generate_firmware_bundle, render_board_pins_h,
+    render_bringup_test_c, summarize_bringup_topology,
+)
+from pinbridge_eda.verifier import check_c_syntax, verify_generated_header
 from pinbridge_eda.pin_overrides import (
     apply_pin_overrides_to_analysis,
     build_pin_review_rows,
@@ -155,6 +159,129 @@ class TestPinOverrides(unittest.TestCase):
             self.assertIn("已按用户确认排除自检引脚", bringup_c)
             self.assertIn(f"{btn_or_led['pin_num']}/{btn_or_led['net']}", bringup_c)
 
+    @staticmethod
+    def _bus_analysis(nets, excluded):
+        analysis = _sample_analysis()
+        analysis["mcu"].update(name="Synthetic", footprint="", connected_pins=len(nets), total_pins=len(nets))
+        analysis["mcu"]["pins"] = [
+            {"pin_num": str(i), "pin_name": f"PA{i}", "net": net, "software_gpio": True,
+             "role": "I2C" if net.startswith("I2C") else "SPI", "exclude_from_bringup": net in excluded}
+            for i, net in enumerate(nets, 1)
+        ]
+        return analysis
+
+    def test_excluded_bus_pins_keep_header_and_compile(self):
+        excluded = {"SPI1_CS", "I2C1_SCL", "I2C1_SDA"}
+        analysis = self._bus_analysis(["SPI1_SCK", *sorted(excluded)], excluded)
+        header = render_board_pins_h(analysis)
+        source = render_bringup_test_c(analysis)
+        result = verify_generated_header(header, analysis["mcu"])
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["signal_coverage"], 1.0)
+        for net in excluded:
+            self.assertIn(f"PIN_{net}_NUM", header)
+            self.assertIn(net, source)
+        self.assertNotIn("pinbridge_i2c_probe", source)
+        self.assertNotIn("pinbridge_spi_probe", source)
+        self.assertIn("全部片选脚已被用户排除自检，禁止回退默认探测", source)
+        mode = build_verification_breakdown(analysis)["bringup_mode_summary"]
+        for kind in ("I2C", "SPI"):
+            self.assertIn(f"已按用户排除规则跳过全部 {kind} 总线探测", str(mode["skipped_stages"]))
+        with tempfile.TemporaryDirectory() as tmp:
+            h, c = Path(tmp) / "board_pins.h", Path(tmp) / "bringup_test.c"
+            h.write_text(header, encoding="utf8")
+            c.write_text(source, encoding="utf8")
+            syntax = check_c_syntax(h, c)
+            self.assertEqual(syntax["errors"], [], syntax)
+            if syntax["compiler"]:
+                self.assertTrue(syntax["compiler_checked"])
+
+    def test_i2c_exclusion_is_per_bus(self):
+        nets = ["I2C1_SCL", "I2C1_SDA", "I2C2_SCL", "I2C2_SDA"]
+        nets.append("I2C1_ALERT")
+        for net in ("I2C1_SCL", "I2C1_SDA", "I2C1_ALERT"):
+            analysis = self._bus_analysis(nets, {net})
+            summary = summarize_bringup_topology(analysis)
+            self.assertEqual(summary["skipped_i2c_buses"][0]["excluded_nets"], [net])
+            self.assertEqual(summary["generated_test_count"], 1)
+            source = render_bringup_test_c(analysis)
+            self.assertNotIn('pinbridge_i2c_probe("I2C1', source)
+            self.assertIn('pinbridge_i2c_probe("I2C2_SCL")', source)
+
+    def test_spi_shared_signals_orphan_cs_and_no_fallback(self):
+        nets = ["SPI1_SCK", "SPI1_MOSI", "SPI1_MISO", "SPI1_CS", "FLASH_CS"]
+        for excluded in ({"FLASH_CS"}, {"SPI1_CS"}, set(nets[3:]), *({n} for n in nets[:3])):
+            with self.subTest(excluded=excluded):
+                analysis = self._bus_analysis(nets, excluded)
+                source = render_bringup_test_c(analysis)
+                summary = summarize_bringup_topology(analysis)
+                active = set(nets[3:]) - excluded if excluded.isdisjoint(nets[:3]) else set()
+                self.assertEqual(summary["generated_test_count"], len(active))
+                self.assertEqual(bool(summary["skipped_spi_buses"]), not active)
+                self.assertNotIn("pinbridge_spi_probe(-1)", source)
+                for net in nets[3:]:
+                    self.assertEqual(f"pinbridge_spi_probe(PIN_{net}_NUM)" in source, net in active)
+        analysis = self._bus_analysis(nets, {"FLASH_CS"})
+        analysis["mcu"]["pins"][3]["software_gpio"] = False
+        self.assertNotIn("pinbridge_spi_probe", render_bringup_test_c(analysis))
+        other = self._bus_analysis(nets + ["SPI1_AUX"], {"SPI1_AUX"})
+        self.assertNotIn("pinbridge_spi_probe", render_bringup_test_c(other))
+        no_cs = self._bus_analysis(nets[:3], set())
+        self.assertIn("pinbridge_spi_probe(-1)", render_bringup_test_c(no_cs))
+
+    def test_saved_overrides_reach_prompt_builders_web_and_cli(self):
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import Mock
+        from pinbridge_eda import cli, llm_client
+        from pinbridge_eda.web import service
+
+        project = str(ROOT / "examples" / "01_normal_stm32_board")
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"PINBRIDGE_HOME": home}):
+            base = service.analyze_project(project)
+            pin = next(p for p in base["mcu"]["pins"] if p["role"] in {"LED", "BUTTON"} and p.get("net"))
+            service.save_project_pin_overrides(project, entries=[{
+                "pin_num": pin["pin_num"], "role": pin["role"], "active_polarity": "ACTIVE_LOW",
+                "confirmed": True, "exclude_bringup": True,
+            }])
+            record = storage.load_pin_overrides(normalize_project_key(base["project_root"]))
+            analysis, _ = apply_pin_overrides_to_analysis(base, record)
+            header = render_board_pins_h(analysis)
+            source = render_bringup_test_c(analysis)
+
+            def check(messages):
+                user = messages[1]["content"]
+                self.assertIn('"user_confirmed": true', user)
+                self.assertIn('"exclude_from_bringup": true', user)
+                self.assertIn('"active_polarity": "ACTIVE_LOW"', user)
+
+            bringup = llm_client.build_bringup_source_prompt(analysis, header)
+            self.assertIn("禁止回退默认探测", bringup[0]["content"])
+            self.assertIn("MANUAL_CHECK", bringup[0]["content"])
+            check(bringup)
+            check(llm_client.build_engineering_report_prompt(analysis, [], {}, {}))
+            check(llm_client.build_advanced_feature_prompt("peripheral_driver", analysis, board_pins_h=header))
+            store = {"active": {"id": "mock"}, "configured": [{"id": "mock", "name": "mock"}]}
+            client = Mock(return_value={"content": source})
+            with patch.object(service, "load_models_store", return_value=store), patch.object(
+                service, "make_openai_client", return_value=client
+            ):
+                self.assertTrue(service.run_advanced_feature(project, "peripheral_driver")["ok"])
+                check(client.call_args.args[0])
+            args = cli.build_parser().parse_args([
+                "generate", project, "--out", str(Path(home) / "out"), "--provider", "mock", "--json",
+            ])
+            client = Mock(return_value={"content": header})
+            with patch.object(cli, "make_openai_client", return_value=client), redirect_stdout(io.StringIO()):
+                self.assertEqual(cli._cmd_generate(args), 0)
+            header_call, = client.call_args_list
+            compact = header_call.args[0][1]["content"]
+            self.assertIn('"user_confirmed": true', compact)
+            self.assertIn('"software_gpio": true', compact)
+            generated = (Path(home) / "out" / "bringup_test.c").read_text(encoding="utf8")
+            self.assertIn(f"{pin['pin_num']}/{pin['net']}", generated)
+            self.assertIn("已按用户确认排除自检引脚", generated)
+
     def test_storage_isolated_outside_project_dir(self) -> None:
         """持久化记录仅写入 PINBRIDGE_HOME 缓存目录，不污染原工程。"""
         with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as proj:
@@ -172,7 +299,6 @@ class TestPinOverrides(unittest.TestCase):
     def test_exclude_all_gpio_hides_stage_and_subdir_key_matches(self) -> None:
         """排除全部 LED/BUTTON 后 stages 不再误报 gpio_and_keys；传入子目录时仍命中同一份记录。"""
         import shutil
-        from pinbridge_eda.firmware_gen import build_verification_breakdown, summarize_bringup_topology
         from pinbridge_eda.web import service
 
         # 1) 排除全部 LED/BUTTON 后 stages 与 bringup_mode_summary 一致跳过 gpio_and_keys

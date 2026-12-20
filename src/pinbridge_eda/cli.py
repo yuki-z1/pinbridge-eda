@@ -33,8 +33,10 @@ from pinbridge_eda.llm_client import (
     is_subscription_endpoint,
     make_openai_client,
 )
+from pinbridge_eda.pin_overrides import normalize_project_key
 from pinbridge_eda.topology_engine import analyze_project
 from pinbridge_eda.verifier import check_c_syntax, resolve_verification_level, verify_generated_header
+from pinbridge_eda.web.storage import load_pin_overrides
 
 
 def _split_csv(raw: str | None) -> list[str]:
@@ -368,6 +370,7 @@ def _cmd_generate(args: argparse.Namespace) -> int:
     result = generate_firmware_bundle(
         proj_path,
         args.out,
+        pin_overrides=lambda root: load_pin_overrides(normalize_project_key(root)),
         allow_warnings=args.allow_warnings,
         llm_client_fn=llm_client_fn,
         max_llm_retries=args.max_retries,

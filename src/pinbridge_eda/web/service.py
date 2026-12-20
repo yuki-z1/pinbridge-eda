@@ -63,6 +63,7 @@ from pinbridge_eda.llm_client import (
 )
 from pinbridge_eda.topology_engine import analyze_project
 from pinbridge_eda.pin_overrides import (
+    apply_pin_overrides_to_analysis,
     build_pin_review_rows,
     normalize_project_key,
     sanitize_override_entries,
@@ -1260,6 +1261,9 @@ def run_advanced_feature(
         mcu_designator=mcu_designator or None,
         include_layout_preview=True,
     )
+    overrides = load_pin_overrides(normalize_project_key(analysis.get("project_root") or validated))
+    if overrides:
+        analysis, _ = apply_pin_overrides_to_analysis(analysis, overrides)
     health = analysis.get("project_health") or {}
     if health.get("is_orphan_index") or not health.get("has_schematics"):
         raise ValueError("当前工程缺少配套原理图文件，请先打开完整工程文件夹后再使用高级功能")

@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 
 from pinbridge_eda.cli import main as cli_main
 from pinbridge_eda.firmware_gen import (
+    build_verification_breakdown,
     generate_firmware_bundle,
     render_board_pins_h,
     render_bringup_test_c,
@@ -1462,6 +1463,40 @@ ACTIVE
             self.assertEqual((out_dir / "board_pins.h").read_bytes(), orig_hdr)
             self.assertEqual((out_dir / "bringup_test.c").read_bytes(), orig_src)
 
+    def test_gpio_triplet_missing_and_legacy_headers(self) -> None:
+        mcu = {"pins": [
+            {"pin_num": "1", "pin_name": "PA0", "net": "LED1", "role": "LED"},
+            {"pin_num": "2", "pin_name": "PB1", "net": "LED2", "role": "LED"},
+        ]}
+        analysis = {"mcu": mcu}
+        nums = "".join(f"#define PIN_LED{i}_NUM {i} /* @pinbridge pin={i} net=LED{i} */\n" for i in (1, 2))
+
+        def header(extra):
+            return f"#ifndef LED_H\n#define LED_H\n{nums}{extra}#endif\n"
+
+        ports = '#define PIN_LED1_GPIO_PORT "GPIOA"\n#define PIN_LED2_GPIO_PORT "GPIOB"\n'
+        one = ports.splitlines()[0] + "\n#define PIN_LED1_GPIO_BIT 0U\n#define PIN_LED1_GPIO_MASK (1U << 0)\n"
+        for extra, strict, checked, incomplete, omitted, status in (
+            (ports, False, 0, 2, 0, "fail"),
+            (one, False, 1, 1, 1, "fail"),
+            ("", False, 0, 0, 2, "not_executed"),
+            ("", True, 0, 2, 2, "fail"),
+        ):
+            with self.subTest(extra=extra, strict=strict):
+                result = verify_generated_header(header(extra), mcu, require_gpio_macros=strict)
+                self.assertEqual(result["ok"], not incomplete)
+                self.assertEqual(sum("INCOMPLETE_GPIO_MAPPING" in e for e in result["errors"]), incomplete)
+                self.assertEqual(result["gpio_mapping"], {
+                    "checked": checked, "errors": incomplete, "incomplete": incomplete,
+                    "omitted": omitted, "skipped_unmapped": 0,
+                })
+                mapping = build_verification_breakdown(analysis, result)["gpio_mapping"]
+                self.assertEqual(mapping["status"], status)
+                self.assertIn(f"省略未核验 {omitted}", mapping["display"])
+        bad = verify_generated_header(header(ports.replace("GPIOA", "GPIOC")), mcu)
+        self.assertTrue(any("GPIO_PORT_MISMATCH" in e for e in bad["errors"]))
+        self.assertEqual(bad["gpio_mapping"]["errors"], 2)
+
     def test_verifier_gpio_derived_macros_cross_check(self) -> None:
         """P0-5：交叉校验 *_GPIO_PORT / *_GPIO_BIT / *_GPIO_MASK、移位位宽与专用脚禁定义。"""
         mcu_pinmap = {
@@ -1486,7 +1521,7 @@ ACTIVE
         )
         ok_res = verify_generated_header(good_hdr, mcu_pinmap)
         self.assertTrue(ok_res["ok"], ok_res)
-        self.assertEqual(ok_res["gpio_mapping"], {"checked": 2, "errors": 0, "skipped_unmapped": 0})
+        self.assertEqual(ok_res["gpio_mapping"], {"checked": 2, "errors": 0, "incomplete": 0, "omitted": 0, "skipped_unmapped": 0})
 
         bad_port = verify_generated_header(good_hdr.replace('"GPIOA"', '"GPIOB"'), mcu_pinmap)
         self.assertFalse(bad_port["ok"])
@@ -1571,7 +1606,7 @@ ACTIVE
             "signal_coverage": 1.0,
             "coverage_applicable": True,
             "coverage_display": "100.0% (3/3)",
-            "gpio_mapping": {"checked": 3, "errors": 0, "skipped_unmapped": 0},
+            "gpio_mapping": {"checked": 3, "errors": 0, "incomplete": 0, "omitted": 0, "skipped_unmapped": 0},
         }
         syntax_res = {"ok": True, "compiler_checked": True, "compiler": "sdcc"}
         bd = build_verification_breakdown(analysis, verify_res=verify_res, syntax_res=syntax_res)

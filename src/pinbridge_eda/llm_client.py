@@ -871,6 +871,8 @@ def build_compact_topology_prompt(analysis: dict[str, Any]) -> list[dict[str, st
             "pin_name": p["pin_name"],
             "net": p["net"],
             "role": p["role"],
+            **({"software_gpio": p["software_gpio"]} if "software_gpio" in p else {}),
+            **({"user_confirmed": True} if p.get("user_confirmed") is True else {}),
             "peers": [f"{x['designator']}({x['name']})" for x in (p.get("peers") or [])[:3]],
         }
         for p in (mcu.get("pins") or [])
@@ -964,6 +966,9 @@ def build_bringup_source_prompt(analysis: dict[str, Any], board_pins_h: str) -> 
             "pin_name": p.get("pin_name"),
             "net": p.get("net"),
             "role": p.get("role"),
+            "active_polarity": p.get("active_polarity"),
+            "exclude_from_bringup": bool(p.get("exclude_from_bringup")),
+            "user_confirmed": bool(p.get("user_confirmed")),
             "software_gpio": p.get("software_gpio"),
             "polarity_summary": p.get("polarity_summary"),
             "drive_hints": p.get("drive_hints"),
@@ -990,7 +995,11 @@ def build_bringup_source_prompt(analysis: dict[str, Any], board_pins_h: str) -> 
         "3. 使用 `#ifndef PINBRIDGE_HAL_PROVIDED` 隔离底层 HAL 桩函数；未对接真实硬件时所有桩默认返回 `-100`（仅 `#ifdef PINBRIDGE_SIMULATION_ONLY` 可模拟）；"
         "目视 LED/手动按键等无法自动闭环自证的阶段返回 `PINBRIDGE_STATUS_MANUAL_CHECK (2)`，严禁伪报 PASS；并必须包含 `int main(void)` 入口。\n"
         "4. 凡 `software_gpio` 为 `false` 的专用硬件脚（晶振/SWD/USB/NRST/BOOT0 等），严禁调用任何 GPIO 读写或配置函数。\n"
-        "5. 只输出单个 ```c 代码块，不要附加长篇解释。"
+        "5. exclude_from_bringup: true 的引脚仅可在注释说明，严禁 GPIO/I2C/SPI 探测。"
+        "I2C 任一 SCL/SDA 或其他信号被排除时跳过整条总线。SPI 共享信号或全部 CS 被排除时"
+        "跳过整条总线，禁止回退默认探测。部分 CS 被排除时仅探测剩余可用片选。\n"
+        "6. active_polarity 为 UNKNOWN 的 LED 禁止主动输出驱动，标记 MANUAL_CHECK。\n"
+        "7. 只输出单个 ```c 代码块，不要附加长篇解释。"
     )
     user_msg = (
         "已核验通过的 `board_pins.h`：\n```c\n"
@@ -1020,6 +1029,9 @@ def build_engineering_report_prompt(
             "pin_name": p.get("pin_name"),
             "net": p.get("net"),
             "role": p.get("role"),
+            "active_polarity": p.get("active_polarity"),
+            "exclude_from_bringup": bool(p.get("exclude_from_bringup")),
+            "user_confirmed": bool(p.get("user_confirmed")),
             "polarity_summary": p.get("polarity_summary"),
             "peers": [f"{x.get('designator')}({x.get('name')})" for x in (p.get("peers") or [])[:3]],
         }
@@ -1111,6 +1123,9 @@ def build_advanced_feature_prompt(
             "pin_name": p.get("pin_name"),
             "net": p.get("net"),
             "role": p.get("role"),
+            "active_polarity": p.get("active_polarity"),
+            "exclude_from_bringup": bool(p.get("exclude_from_bringup")),
+            "user_confirmed": bool(p.get("user_confirmed")),
             "software_gpio": p.get("software_gpio"),
             "peers": [
                 f"{x.get('designator')}({x.get('name')})"
@@ -1199,6 +1214,9 @@ def build_advanced_feature_prompt(
                         "net": p.get("net"),
                         "software_gpio": p.get("software_gpio"),
                         "polarity": p.get("polarity_summary"),
+                        "active_polarity": p["active_polarity"],
+                        "exclude_from_bringup": p["exclude_from_bringup"],
+                        "user_confirmed": p["user_confirmed"],
                         "peers": p.get("peers")[:2] if p.get("peers") else [],
                     }
                 )
