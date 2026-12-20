@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import atexit
 import difflib
+import hashlib
 import io
 import json
 import os
@@ -846,6 +847,121 @@ def _resolve_override_key(validated: Path) -> str:
     return normalize_project_key(validated)
 
 
+class StaleAiArtifactError(ValueError):
+    """导出的 AI 生成产物已因引脚确认、HAL 切换或二次生成失败而失效。"""
+
+    def __init__(self, message: str, *, code: str = "STALE_AI_ARTIFACTS"):
+        super().__init__(message)
+        self.code = code
+        self.ai_cache_invalidated = True
+
+
+_PROJECT_AI_CACHE_LOCK = threading.RLock()
+_PROJECT_AI_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
+
+
+def _cache_bucket_key(proj_key: str) -> tuple[str, str]:
+    return (str(get_data_dir().resolve()), str(proj_key or ""))
+
+
+def _overrides_fingerprint(proj_key: str) -> str:
+    record = load_pin_overrides(proj_key)
+    raw = json.dumps(record or {}, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _compute_config_version(
+    proj_key: str,
+    *,
+    hal_target: str = "generic",
+    mcu_designator: str | None = None,
+    rev: int = 0,
+) -> str:
+    hal_norm = (hal_target or "generic").strip().lower()
+    mcu_norm = str(mcu_designator or "").strip().upper()
+    ov_fp = _overrides_fingerprint(proj_key)
+    payload = f"{proj_key}|{hal_norm}|{mcu_norm}|{ov_fp}|{rev}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _get_or_init_ai_cache_locked(proj_key: str) -> dict[str, Any]:
+    bkey = _cache_bucket_key(proj_key)
+    entry = _PROJECT_AI_CACHE.get(bkey)
+    if entry is None:
+        entry = {
+            "revision": 0,
+            "last_hal_target": None,
+            "last_mcu_designator": None,
+            "last_overrides_fp": None,
+            "ai_config_version": "",
+            "last_invalidation_reason": "",
+            "llm_artifacts": {},
+            "llm_verify_trace": None,
+            "advanced_features": {},
+        }
+        _PROJECT_AI_CACHE[bkey] = entry
+    return entry
+
+
+def _entry_has_cached_ai(entry: dict[str, Any]) -> bool:
+    return bool(
+        entry.get("llm_artifacts")
+        or entry.get("llm_verify_trace")
+        or entry.get("advanced_features")
+        or entry.get("ai_config_version")
+    )
+
+
+def invalidate_project_ai_cache(
+    proj_key: str,
+    *,
+    reason: str = "",
+    hal_target: str | None = None,
+    mcu_designator: str | None = None,
+) -> dict[str, Any]:
+    """彻底作废指定工程在服务端的过期 AI 生成源码、校验日志与高级功能缓存。"""
+    with _PROJECT_AI_CACHE_LOCK:
+        entry = _get_or_init_ai_cache_locked(proj_key)
+        had_ai = _entry_has_cached_ai(entry)
+        entry["revision"] = int(entry.get("revision") or 0) + 1
+        entry["llm_artifacts"] = {}
+        entry["llm_verify_trace"] = None
+        entry["advanced_features"] = {}
+        entry["ai_config_version"] = ""
+        entry["last_invalidation_reason"] = reason
+        if hal_target is not None:
+            entry["last_hal_target"] = (hal_target or "generic").strip().lower()
+        if mcu_designator is not None:
+            entry["last_mcu_designator"] = str(mcu_designator or "").strip().upper()
+        entry["last_overrides_fp"] = _overrides_fingerprint(proj_key)
+        cfg_ver = _compute_config_version(
+            proj_key,
+            hal_target=str(entry.get("last_hal_target") or "generic"),
+            mcu_designator=entry.get("last_mcu_designator"),
+            rev=entry["revision"],
+        )
+    return {
+        "ai_cache_invalidated": True,
+        "had_cached_ai": had_ai,
+        "reason": reason,
+        "config_version": cfg_ver,
+    }
+
+
+def clear_project_ai_cache() -> None:
+    with _PROJECT_AI_CACHE_LOCK:
+        _PROJECT_AI_CACHE.clear()
+
+
+def _resolve_cache_project_key(project_path: str, mcu_designator: str | None = None) -> str:
+    validated = validate_project_path(project_path)
+    try:
+        analysis = analyze_project(validated, mcu_designator=mcu_designator or None)
+        return normalize_project_key(analysis.get("project_root") or validated)
+    except Exception:  # noqa: BLE001
+        return _resolve_override_key(validated)
+
+
 def save_project_pin_overrides(
     project_path: str,
     entries: list[dict[str, Any]] | None = None,
@@ -853,7 +969,7 @@ def save_project_pin_overrides(
     reset: bool = False,
     mcu_designator: str | None = None,
 ) -> dict[str, Any]:
-    """保存或重置指定工程的工程外引脚人工确认记录，并返回最新确认表视图。"""
+    """保存或重置指定工程的工程外引脚人工确认记录，作废过期 AI 缓存并返回最新确认表视图。"""
     validated = validate_project_path(project_path)
     analysis = analyze_project(validated, mcu_designator=mcu_designator or None)
     proj_key = normalize_project_key(analysis.get("project_root") or validated)
@@ -867,10 +983,18 @@ def save_project_pin_overrides(
         else:
             clear_pin_overrides(proj_key)
             saved = None
+    invalidation = invalidate_project_ai_cache(
+        proj_key,
+        reason="pin_overrides_reset" if reset else "pin_overrides_saved",
+        mcu_designator=mcu_designator,
+    )
     return {
         "ok": True,
         "reset": bool(reset),
         "pin_review": build_pin_review_rows(analysis, saved),
+        "ai_cache_invalidated": True,
+        "ai_invalidation_reason": invalidation["reason"],
+        "config_version": invalidation["config_version"],
     }
 
 
@@ -1148,6 +1272,97 @@ def run_generate(
         duration_sec=duration_sec,
     )
 
+    hal_norm = (hal_target or "generic").strip().lower()
+    mcu_norm = str(mcu_designator or "").strip().upper()
+    proj_key = normalize_project_key(analysis.get("project_root") or validated)
+    ov_fp = _overrides_fingerprint(proj_key)
+    ai_cache_invalidated = False
+    _target_artifact_map = {
+        "pins": ("header", "board_pins.h"),
+        "bringup": ("source", "bringup_test.c"),
+        "report": ("report", "report.md"),
+    }
+
+    with _PROJECT_AI_CACHE_LOCK:
+        cache_entry = _get_or_init_ai_cache_locked(proj_key)
+        prev_hal = cache_entry.get("last_hal_target")
+        prev_mcu = cache_entry.get("last_mcu_designator")
+        prev_ov = cache_entry.get("last_overrides_fp")
+        config_changed = (
+            (prev_hal is not None and prev_hal != hal_norm)
+            or (prev_mcu is not None and prev_mcu != mcu_norm)
+            or (prev_ov is not None and prev_ov != ov_fp)
+        )
+        if config_changed:
+            if _entry_has_cached_ai(cache_entry):
+                ai_cache_invalidated = True
+            cache_entry["revision"] = int(cache_entry.get("revision") or 0) + 1
+            cache_entry["llm_artifacts"] = {}
+            cache_entry["llm_verify_trace"] = None
+            cache_entry["advanced_features"] = {}
+            cache_entry["ai_config_version"] = ""
+            cache_entry["last_invalidation_reason"] = (
+                "hal_target_changed" if (prev_hal is not None and prev_hal != hal_norm) else "config_changed"
+            )
+        elif not use_llm and _entry_has_cached_ai(cache_entry):
+            # 显式重跑确定性生成且配置版本仍存在时，不混入旧 AI 产物，保持失效标记清晰
+            ai_cache_invalidated = True
+            cache_entry["revision"] = int(cache_entry.get("revision") or 0) + 1
+            cache_entry["llm_artifacts"] = {}
+            cache_entry["llm_verify_trace"] = None
+            cache_entry["advanced_features"] = {}
+            cache_entry["ai_config_version"] = ""
+            cache_entry["last_invalidation_reason"] = "local_regenerated"
+        cache_entry["last_hal_target"] = hal_norm
+        cache_entry["last_mcu_designator"] = mcu_norm
+        cache_entry["last_overrides_fp"] = ov_fp
+        cfg_ver = _compute_config_version(
+            proj_key,
+            hal_target=hal_norm,
+            mcu_designator=mcu_designator,
+            rev=int(cache_entry.get("revision") or 0),
+        )
+        if use_llm:
+            req_targets = list(llm_targets) if llm_targets else ["pins", "bringup", "report"]
+            llm_meta = bundle.get("llm") or {}
+            actual_gen = set(llm_meta.get("generated_files") or [])
+            ok_map = {
+                "pins": bool(llm_meta.get("header_ok", bundle.get("ok"))),
+                "bringup": bool(llm_meta.get("source_ok", bundle.get("ok"))),
+                "report": bool(llm_meta.get("report_ok", bundle.get("ok"))),
+            }
+            if bundle.get("blocked") or not bundle.get("ok"):
+                # 失败时清理本次请求目标的旧源码与旧校验日志，防止“旧源码配新日志”
+                for tid in req_targets:
+                    pair = _target_artifact_map.get(tid)
+                    if pair:
+                        cache_entry["llm_artifacts"].pop(tid, None)
+                        cache_entry["llm_artifacts"].pop(pair[1], None)
+                cache_entry["llm_verify_trace"] = None
+                cache_entry["llm_artifacts"].pop("trace", None)
+                cache_entry["llm_artifacts"].pop("verify_trace.log", None)
+                if not cache_entry["llm_artifacts"]:
+                    cache_entry["ai_config_version"] = ""
+            else:
+                if cache_entry.get("ai_config_version") != cfg_ver:
+                    cache_entry["llm_artifacts"] = {}
+                for tid in req_targets:
+                    pair = _target_artifact_map.get(tid)
+                    if not pair:
+                        continue
+                    file_key, fname = pair
+                    content = _read_opt(file_key)
+                    if tid in actual_gen and ok_map.get(tid) and content:
+                        cache_entry["llm_artifacts"][tid] = content
+                        cache_entry["llm_artifacts"][fname] = content
+                    else:
+                        cache_entry["llm_artifacts"].pop(tid, None)
+                        cache_entry["llm_artifacts"].pop(fname, None)
+                cache_entry["llm_verify_trace"] = trace_raw
+                cache_entry["llm_artifacts"]["trace"] = trace_raw
+                cache_entry["llm_artifacts"]["verify_trace.log"] = trace_raw
+                cache_entry["ai_config_version"] = cfg_ver
+
     return {
         "ok": bool(bundle.get("ok")),
         "blocked": bool(bundle.get("blocked")),
@@ -1165,6 +1380,8 @@ def run_generate(
         "pin_overrides_summary": bundle.get("pin_overrides_summary"),
         "hal_target": bundle.get("hal_target", "generic"),
         "preserved_user_hal_files": bundle.get("preserved_user_hal_files") or [],
+        "config_version": cfg_ver,
+        "ai_cache_invalidated": ai_cache_invalidated,
         "llm": bundle.get("llm"),
         "duration_sec": duration_sec,
         "active_model": active_model_used,
@@ -1192,10 +1409,57 @@ def _safe_zip_part(raw: str, fallback: str) -> str:
 
 
 def build_export_zip(payload: dict[str, Any]) -> tuple[str, bytes]:
-    """将当前视图下已生成的文件在内存中打包为 ZIP 字节流返回。"""
+    """将当前视图下已生成的文件在内存中打包为 ZIP 字节流返回，并拦截过期的 AI 产物。"""
     raw_files = payload.get("files")
     if not isinstance(raw_files, list) or not raw_files:
         raise ValueError("当前视图下没有可打包的已生成文件")
+
+    ai_items = [
+        item for item in raw_files
+        if isinstance(item, dict) and item.get("is_llm") is True
+    ]
+    project_path_raw = str(payload.get("project_path") or "").strip()
+    req_cfg_ver = str(payload.get("config_version") or "").strip()
+    if (ai_items or payload.get("include_ai") is True) and (project_path_raw or req_cfg_ver):
+        stale_msg = "引脚配置或 HAL 目标已变更，旧 AI 生成代码已失效，请重新生成或改导出本机确定性代码"
+        if not project_path_raw:
+            raise StaleAiArtifactError(stale_msg)
+        mcu_des = payload.get("mcu_designator") or None
+        hal_norm = (str(payload.get("hal_target") or "generic")).strip().lower()
+        proj_key = _resolve_cache_project_key(project_path_raw, mcu_designator=mcu_des)
+        with _PROJECT_AI_CACHE_LOCK:
+            entry = _get_or_init_ai_cache_locked(proj_key)
+            current_ver = _compute_config_version(
+                proj_key,
+                hal_target=hal_norm,
+                mcu_designator=mcu_des,
+                rev=int(entry.get("revision") or 0),
+            )
+            cached_ai_ver = str(entry.get("ai_config_version") or "")
+            if not cached_ai_ver or cached_ai_ver != current_ver:
+                raise StaleAiArtifactError(stale_msg)
+            if req_cfg_ver and req_cfg_ver != current_ver:
+                raise StaleAiArtifactError(stale_msg)
+            cached_llm = entry.get("llm_artifacts") or {}
+            cached_adv = entry.get("advanced_features") or {}
+            for item in ai_items:
+                item_ver = str(item.get("config_version") or "").strip()
+                if item_ver and item_ver != current_ver:
+                    raise StaleAiArtifactError(stale_msg)
+                fid = str(item.get("file_id") or "").strip()
+                fname = Path(str(item.get("filename") or "").replace("\\", "/")).name
+                content = str(item.get("content") if item.get("content") is not None else "")
+                if fid.startswith("adv:"):
+                    feat_key = fid.split(":", 1)[1]
+                    cached_obj = cached_adv.get(feat_key)
+                    if not cached_obj or cached_obj.get("config_version") != current_ver:
+                        raise StaleAiArtifactError(stale_msg)
+                    if content and cached_obj.get("content") != content:
+                        raise StaleAiArtifactError(stale_msg)
+                else:
+                    expected = cached_llm.get(fid) if fid in cached_llm else cached_llm.get(fname)
+                    if expected is None or (content and expected != content):
+                        raise StaleAiArtifactError(stale_msg)
 
     board_part = _safe_zip_part(str(payload.get("board_name") or ""), "PinBridgeBoard")
     view_part = _safe_zip_part(str(payload.get("view_label") or ""), "本机提取")
@@ -1307,6 +1571,23 @@ def run_advanced_feature(
         is_markdown=(feat["content_type"] != "c"),
     )
     duration_sec = round(time.monotonic() - t0, 1)
+    proj_key = normalize_project_key(analysis.get("project_root") or validated)
+    with _PROJECT_AI_CACHE_LOCK:
+        entry = _get_or_init_ai_cache_locked(proj_key)
+        hal_cur = str(entry.get("last_hal_target") or "generic")
+        cfg_ver = _compute_config_version(
+            proj_key,
+            hal_target=hal_cur,
+            mcu_designator=mcu_designator,
+            rev=int(entry.get("revision") or 0),
+        )
+        entry.setdefault("advanced_features", {})[feature_id] = {
+            "content": content,
+            "model": resolved_model,
+            "config_version": cfg_ver,
+        }
+        if not entry.get("ai_config_version"):
+            entry["ai_config_version"] = cfg_ver
 
     return {
         "ok": True,
@@ -1320,6 +1601,7 @@ def run_advanced_feature(
         "provider_name": str(chosen.get("name") or ""),
         "latency_ms": resp.get("latency_ms"),
         "duration_sec": duration_sec,
+        "config_version": cfg_ver,
         "disclaimer": "需接入大模型 · 结果仅供参考，通电与打样前请人工复核",
     }
 

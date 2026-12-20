@@ -240,6 +240,16 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, res)
             else:
                 self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"未知接口: {route}"})
+        except service.StaleAiArtifactError as exc:
+            self._send_json(
+                HTTPStatus.CONFLICT,
+                {
+                    "ok": False,
+                    "code": exc.code,
+                    "ai_cache_invalidated": True,
+                    "error": str(exc),
+                },
+            )
         except Epro2FormatError as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "code": exc.code, "error": str(exc)})
         except (ValueError, FileNotFoundError) as exc:

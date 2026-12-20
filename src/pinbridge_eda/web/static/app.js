@@ -135,6 +135,8 @@
     analyzeData: null,
     generateData: null,
     llmGenerateData: null,
+    configVersion: "",
+    llmConfigVersion: "",
     fileViewMode: { pins: "local", bringup: "local", report: "local", trace: "local" },
     locatePart: null,
     locateId: null,
@@ -1428,29 +1430,103 @@
     return "PinBridgeBoard";
   }
 
+  function invalidateLlmArtifacts(reasonText) {
+    var projPrefix = (S.projectPath || "") + "::";
+    var advKeys = Object.keys(S.advCache || {}).filter(function (k) {
+      return k.indexOf(projPrefix) === 0;
+    });
+    var hasModeLlm = Object.keys(S.fileViewMode || {}).some(function (k) {
+      return S.fileViewMode[k] === "llm";
+    });
+    var hasRunningAdv = Object.keys(S.advTasks || {}).some(function (k) {
+      return k.indexOf(projPrefix) === 0 && S.advTasks[k] && S.advTasks[k].running;
+    });
+    var hadStale = !!(
+      S.llmGenerateData ||
+      Object.keys(S.llmGeneratedKeys || {}).length ||
+      hasModeLlm ||
+      advKeys.length ||
+      S.llmRunning ||
+      hasRunningAdv
+    );
+    if (S.llmAbortCtrl) {
+      try { S.llmAbortCtrl.abort(); } catch (e) {}
+      S.llmAbortCtrl = null;
+    }
+    stopLlmTimer();
+    S.llmRunning = false;
+    Object.keys(S.advTasks || {}).forEach(function (k) {
+      if (k.indexOf(projPrefix) !== 0) return;
+      var tk = S.advTasks[k];
+      if (tk && tk.abortCtrl) {
+        try { tk.abortCtrl.abort(); } catch (e) {}
+      }
+      delete S.advTasks[k];
+    });
+    if (!hasAnyRunningAdvTask()) stopAdvTimer();
+    advKeys.forEach(function (k) {
+      delete S.advCache[k];
+    });
+    S.llmGenerateData = null;
+    S.llmGeneratedKeys = {};
+    S.llmConfigVersion = "";
+    S.fileViewMode = { pins: "local", bringup: "local", report: "local", trace: "local" };
+    S.llmLastDuration = null;
+    S.llmMenuOpen = false;
+    S.packSelectedMap = {};
+    if (ADV_FEATURES.some(function (a) { return a.id === S.file; })) {
+      S.file = "pins";
+    }
+    if (hadStale) {
+      S.llmStatusKind = "warn";
+      S.llmStatusText = reasonText || "引脚配置/HAL 已变更，旧 AI 生成代码已失效，如需 AI 版本请重新生成";
+    } else {
+      S.llmStatusKind = "";
+      S.llmStatusText = "";
+    }
+    return hadStale;
+  }
+
   function mergeLlmGenerateResult(genRes, requestedTargets, fallbackModel) {
     var prev = S.llmGenerateData || {};
     var artifacts = Object.assign({}, prev.artifacts);
     var sources = Object.assign({}, prev.fileSources);
     var next = genRes.artifacts || {};
+    var llmMeta = genRes.llm || null;
+    var okMap = {
+      pins: !(genRes.ok === false && (!llmMeta || llmMeta.header_ok === false)),
+      bringup: !(genRes.ok === false && (!llmMeta || llmMeta.source_ok === false)),
+      report: !(genRes.ok === false && (!llmMeta || llmMeta.report_ok === false))
+    };
     var source = {
       model: getBundleModelName(genRes) || fallbackModel || "模型生成",
       batch: (prev.batch || 0) + 1
     };
+    var succeeded = [];
     LLM_CORE_TARGETS.forEach(function (t) {
-      if (requestedTargets.indexOf(t.id) === -1 || !next[t.key]) return;
-      artifacts[t.key] = next[t.key];
-      sources[t.id] = source;
-      S.llmGeneratedKeys[t.id] = true;
+      if (requestedTargets.indexOf(t.id) === -1) return;
+      if (next[t.key] && okMap[t.id]) {
+        artifacts[t.key] = next[t.key];
+        sources[t.id] = source;
+        S.llmGeneratedKeys[t.id] = true;
+        succeeded.push(t.id);
+      } else {
+        delete artifacts[t.key];
+        delete sources[t.id];
+        delete S.llmGeneratedKeys[t.id];
+        if (S.fileViewMode) S.fileViewMode[t.id] = "local";
+      }
     });
     if (next.verify_trace_raw || next.verify_trace) {
       artifacts.verify_trace = next.verify_trace || [];
       artifacts.verify_trace_raw = next.verify_trace_raw || "";
       sources.trace = source;
     }
+    S.llmConfigVersion = genRes.config_version || S.configVersion || "";
     S.llmGenerateData = Object.assign({}, genRes, {
       artifacts: artifacts, fileSources: sources, batch: source.batch
     });
+    return succeeded;
   }
 
   function getBundleModelName(bundle, fileId) {
@@ -1505,6 +1581,7 @@
           isLlm: usingLlm,
           sourceModel: mod,
           sourceBatch: usingLlm && bundle.fileSources ? (bundle.fileSources[f.id] || {}).batch : null,
+          configVersion: usingLlm ? (S.llmConfigVersion || bundle.config_version || "") : (S.configVersion || bundle.config_version || ""),
           badgeText: usingLlm ? ("模型" + (mod ? (" · " + shortModelLabel(mod)) : "")) : "本机数据"
         });
       }
@@ -1521,6 +1598,7 @@
           content: cached.content,
           isLlm: true,
           sourceModel: amod,
+          configVersion: cached.config_version || S.configVersion || "",
           badgeText: "模型" + (amod ? (" · " + shortModelLabel(amod)) : "")
         });
       }
@@ -2823,6 +2901,8 @@
     $("btnSync").disabled = false;
     S.llmGenerateData = null;
     S.llmGeneratedKeys = {};
+    S.configVersion = "";
+    S.llmConfigVersion = "";
     S.fileViewMode = { pins: "local", bringup: "local", report: "local", trace: "local" };
     S.llmLastDuration = null;
     S.llmStatusText = "";
@@ -2869,6 +2949,7 @@
       return Api.generate(path, mcu, false, false).then(function (genRes) {
         if (!current()) return false;
         S.generateData = genRes;
+        S.configVersion = genRes.config_version || "";
         S.ranOnce = true;
         S.projectLoading = false;
         S.checkDone = true;
@@ -3178,9 +3259,18 @@
     if ($("halTargetSel")) {
       $("halTargetSel").addEventListener("change", function () {
         S.halTarget = this.value || "generic";
-        if (!S.projectPath || isIncompleteProject() || S.running) return;
+        var staleMsg = "HAL 目标已变更，旧 AI 生成代码已失效，如需 AI 版本请重新生成";
+        if (!S.projectPath || isIncompleteProject() || S.running) {
+          if (invalidateLlmArtifacts(staleMsg)) {
+            renderCodePage();
+            toast(staleMsg, "warn");
+          }
+          return;
+        }
+        var invalidated = invalidateLlmArtifacts(staleMsg);
         Api.generate(S.projectPath, S.mcuOverride, false, false).then(function (genRes) {
           S.generateData = genRes;
+          S.configVersion = genRes.config_version || "";
           var activeList = getActiveCoreFiles();
           if (!activeList.some(function (f) { return f.id === S.file; })) {
             S.file = "pins";
@@ -3188,12 +3278,16 @@
           S.renderedFile = null;
           renderCheckPage();
           renderCodePage();
+          var baseMsg = S.halTarget === "stm32" ? "已生成 STM32 HAL 适配层骨架" : "已切换回通用 HAL 模板";
           if (genRes.preserved_user_hal_files && genRes.preserved_user_hal_files.length) {
             toast("已保留手工修改的 HAL 文件，新模板另存为: " + genRes.preserved_user_hal_files.join(", "), "warn");
+          } else if (invalidated || genRes.ai_cache_invalidated) {
+            toast(baseMsg + "；旧 AI 生成代码已失效，如需 AI 版本请重新生成", "warn");
           } else {
-            toast(S.halTarget === "stm32" ? "已生成 STM32 HAL 适配层骨架" : "已切换回通用 HAL 模板");
+            toast(baseMsg);
           }
         }).catch(function (err) {
+          renderCodePage();
           toast(err.message || "切换 HAL 目标失败", "bad");
         });
       });
@@ -3246,12 +3340,19 @@
         Api.savePinOverrides(S.projectPath, entries, false, S.mcuOverride).then(function (res) {
           if (S.analyzeData) S.analyzeData.pin_review = res.pin_review;
           S.pinReviewDraft = {};
+          var staleMsg = "引脚配置已变更，旧 AI 生成代码已失效，如需 AI 版本请重新生成";
+          var invalidated = invalidateLlmArtifacts(staleMsg);
           return Api.generate(S.projectPath, S.mcuOverride, false, false).then(function (genRes) {
             S.generateData = genRes;
+            S.configVersion = genRes.config_version || res.config_version || "";
             S.renderedFile = null;
             renderCheckPage();
             renderCodePage();
-            toast("已保存引脚确认并重新生成代码");
+            if (invalidated || res.ai_cache_invalidated || genRes.ai_cache_invalidated) {
+              toast("已保存引脚确认并重新生成代码；旧 AI 生成代码已失效，如需 AI 版本请重新生成", "warn");
+            } else {
+              toast("已保存引脚确认并重新生成代码");
+            }
           });
         }).catch(function (err) {
           toast(err.message || "保存引脚确认失败", "bad");
@@ -3264,12 +3365,19 @@
         Api.savePinOverrides(S.projectPath, [], true, S.mcuOverride).then(function (res) {
           if (S.analyzeData) S.analyzeData.pin_review = res.pin_review;
           S.pinReviewDraft = {};
+          var staleMsg = "引脚配置已重置，旧 AI 生成代码已失效，如需 AI 版本请重新生成";
+          var invalidated = invalidateLlmArtifacts(staleMsg);
           return Api.generate(S.projectPath, S.mcuOverride, false, false).then(function (genRes) {
             S.generateData = genRes;
+            S.configVersion = genRes.config_version || res.config_version || "";
             S.renderedFile = null;
             renderCheckPage();
             renderCodePage();
-            toast("已恢复自动识别并重新生成代码");
+            if (invalidated || res.ai_cache_invalidated || genRes.ai_cache_invalidated) {
+              toast("已恢复自动识别并重新生成代码；旧 AI 生成代码已失效，如需 AI 版本请重新生成", "warn");
+            } else {
+              toast("已恢复自动识别并重新生成代码");
+            }
           });
         }).catch(function (err) {
           toast(err.message || "重置引脚确认失败", "bad");
@@ -3698,30 +3806,32 @@
         if (genRes.blocked) {
           S.llmGenerateData = genRes;
           S.llmGeneratedKeys = { report: true };
-          S.fileViewMode.report = "llm";
+          S.llmConfigVersion = genRes.config_version || "";
+          S.fileViewMode = { pins: "local", bringup: "local", report: "llm", trace: "local" };
           S.file = "report";
           S.llmStatusKind = "bad";
           S.llmStatusText = "模型生成未继续（耗时 " + elapsed + "s）：当前工程存在安全阻断，请查看诊断报告";
           toast("当前工程存在安全阻断，请先看「电路体检」修复问题", "bad");
         } else {
-          var actualGen = (genRes.llm && Array.isArray(genRes.llm.generated_files) && genRes.llm.generated_files.length)
-            ? genRes.llm.generated_files
-            : targets;
-          mergeLlmGenerateResult(genRes, actualGen, modelLabel);
-          actualGen.forEach(function (tid) {
+          var succeeded = mergeLlmGenerateResult(genRes, targets, modelLabel);
+          succeeded.forEach(function (tid) {
             S.fileViewMode[tid] = "llm";
           });
           S.fileViewMode.trace = "llm";
-          if (actualGen.indexOf(S.file) === -1) {
-            S.file = actualGen[0];
+          if (succeeded.length) {
+            if (succeeded.indexOf(S.file) === -1) {
+              S.file = succeeded[0];
+            }
+          } else {
+            S.file = "trace";
           }
           if (genRes.ok) {
             S.llmStatusKind = "ok";
-            S.llmStatusText = actualGen.length + " 项模型结果已生成，耗时 " + elapsed + "s · 未选文件保持本机默认";
-            toast(actualGen.length + " 项模型结果生成完成，耗时 " + elapsed + "s");
+            S.llmStatusText = succeeded.length + " 项模型结果已生成，耗时 " + elapsed + "s · 未选文件保持本机默认";
+            toast(succeeded.length + " 项模型结果生成完成，耗时 " + elapsed + "s");
           } else {
             S.llmStatusKind = "warn";
-            S.llmStatusText = "模型已返回（耗时 " + elapsed + "s），部分核对或语法校验未通过，可查看日志";
+            S.llmStatusText = "模型已返回（耗时 " + elapsed + "s），部分核对或语法校验未通过，失败项已切回本机结果，可查看日志";
             toast("模型已返回（耗时 " + elapsed + "s），部分校验未通过", "warn");
           }
         }
@@ -3850,8 +3960,18 @@
       Api.exportZip({
         board_name: boardName,
         view_label: viewLabel,
+        project_path: S.projectPath || "",
+        mcu_designator: S.mcuOverride || null,
+        hal_target: S.halTarget || "generic",
+        config_version: selectedItems.some(function (it) { return !!it.isLlm; }) ? (S.llmConfigVersion || S.configVersion || "") : (S.configVersion || ""),
         files: selectedItems.map(function (it) {
-          return { filename: it.filename, content: it.content };
+          return {
+            file_id: it.id,
+            filename: it.filename,
+            content: it.content,
+            is_llm: !!it.isLlm,
+            config_version: it.configVersion || ""
+          };
         })
       }).then(function (blob) {
         downloadBlob(zipName, blob);

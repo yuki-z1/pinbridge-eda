@@ -203,10 +203,53 @@ def _inactive_lines(code_lines: list[str]) -> set[int]:
 _BRINGUP_TOKEN = re.compile(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\w+|<<|\S''')
 _BRINGUP_FUNCTIONS = {
     "pinbridge_spi_probe", "pinbridge_i2c_probe", "pinbridge_gpio_init",
-    "pinbridge_gpio_read", "pinbridge_gpio_write", "HAL_GPIO_WritePin",
-    "HAL_GPIO_TogglePin", "gpio_set_level",
+    "pinbridge_gpio_read", "pinbridge_gpio_write",
+    "HAL_GPIO_WritePin", "HAL_GPIO_ReadPin", "HAL_GPIO_TogglePin",
+    "HAL_GPIO_Init", "HAL_GPIO_DeInit", "HAL_GPIO_LockPin",
+    "gpio_set_level", "gpio_get_level", "gpio_set_direction", "gpio_reset_pin",
 }
 _PIN_SUFFIXES = ("_NUM", "_PACKAGE_PIN", "_GPIO_PORT", "_GPIO_BIT", "_GPIO_MASK")
+
+
+def _extract_hal_init_fields(lines: list[str], call_line: int, init_arg: str) -> tuple[str, str]:
+    """在 HAL_GPIO_Init 调用前最近代码块中提取结构体变量 .Pin 与 .Mode 赋值右值。"""
+    var_name = _simple_c_arg(init_arg).lstrip("&").strip()
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", var_name):
+        return "", ""
+    pin_rhs = ""
+    mode_rhs = ""
+    pattern = re.compile(
+        rf"\b{re.escape(var_name)}\s*(?:\.|->)\s*(Pin|Mode)\s*=\s*([^;]+)",
+    )
+    start_idx = max(0, call_line - 21)
+    for raw in reversed(lines[start_idx:call_line]):
+        for match in pattern.finditer(raw):
+            field, rhs = match.group(1), match.group(2).strip()
+            if field == "Pin" and not pin_rhs:
+                pin_rhs = rhs
+            elif field == "Mode" and not mode_rhs:
+                mode_rhs = rhs
+        if pin_rhs and mode_rhs:
+            break
+    return pin_rhs, mode_rhs
+
+
+def _hal_mask_matches_pin(pin_name: str, port_arg: str, mask_expr: str, macros: set[str]) -> bool:
+    """判断 STM32 HAL 端口+位掩码表达式（支持 | 组合）是否命中目标引脚。"""
+    parts = [_simple_c_arg(p) for p in str(mask_expr or "").split("|") if p.strip()]
+    if any(p in macros for p in parts):
+        return True
+    port_bit = parse_gpio_port_bit(pin_name)
+    if not port_bit or port_arg != port_bit[0]:
+        return False
+    bit = port_bit[1]
+    for part in parts:
+        if part == f"GPIO_PIN_{bit}":
+            return True
+        mask = _parse_gpio_mask_expr(part)[1]
+        if mask is not None and bool(mask & (1 << bit)):
+            return True
+    return False
 
 
 def _simple_c_arg(expr: str) -> str:
@@ -255,7 +298,8 @@ def verify_bringup_source_constraints(
     """按原图引脚与总线规划检查自检源码中的直接调用及排除宏。"""
     from .firmware_gen import (
         _all_signal_pins, _build_bringup_bus_plan, _build_pin_ident_map,
-        _extract_i2c_bus_name, _resolve_led_active_level,
+        _extract_i2c_bus_name, _extract_spi_bus_name, _match_signal_keyword,
+        _resolve_led_active_level,
     )
     from .l4_pin_constraints import is_pin_input_only
 
@@ -282,6 +326,8 @@ def verify_bringup_source_constraints(
     blocked_args = blocked_names | {b["label"] for b in skipped_i2c}
     spi = plan.get("spi_buses", [])
     skipped_spi = plan.get("skipped_spi_buses", [])
+    allowed_spi_cs = {net for b in spi for net in b.get("cs_nets", [])}
+    skipped_spi_buses = {b["bus"] for b in skipped_spi}
     blocked_cs = {net for b in spi + skipped_spi for net in b.get("excluded_cs_nets", [])}
     allow_default = any(not b["cs_nets"] for b in spi)
     counts = Counter(str(p.get("pin_num")) for p in pins)
@@ -298,6 +344,17 @@ def verify_bringup_source_constraints(
         ):
             blocked_args.add(net)
             blocked_args.update(prefix + "_NET" for prefix in names)
+        if pin.get("role") == "SPI" or _match_signal_keyword(
+            net, ("SCLK", "SCK", "MOSI", "MISO", "SPI", "NSS", "CS", "CSN")
+        ):
+            if _extract_spi_bus_name(net) in skipped_spi_buses and net not in allowed_spi_cs:
+                blocked_cs.add(net)
+            elif (
+                skipped_spi
+                and _match_signal_keyword(net, ("CS", "NSS", "CSN"))
+                and net not in allowed_spi_cs
+            ):
+                blocked_cs.add(net)
         unknown = pin.get("role") == "LED" and _resolve_led_active_level(pin) is None
         pin_name = str(pin.get("pin_name") or "")
         input_only = is_pin_input_only(str(mcu.get("name") or ""), pin_name)
@@ -333,10 +390,26 @@ def verify_bringup_source_constraints(
         default_cs = arg.startswith("-") and _parse_gpio_bit_literal(_simple_c_arg(arg[1:])) == 1
         blocked_probe = bool(skipped_spi) and (not spi or (default_cs and not allow_default))
         hal = fn.startswith("HAL_GPIO_")
+        esp_gpio_fn = fn in {"gpio_set_level", "gpio_get_level", "gpio_set_direction", "gpio_reset_pin"}
         mode = args[1] if len(args) > 1 else ""
-        driving = not is_spi and fn != "pinbridge_gpio_read"
+        hal_pin_expr, hal_mode_expr = ("", "")
+        if fn == "HAL_GPIO_Init":
+            hal_pin_expr, hal_mode_expr = _extract_hal_init_fields(lines, n, mode)
+        driving = not is_spi and fn not in {
+            "pinbridge_gpio_read", "HAL_GPIO_ReadPin", "HAL_GPIO_DeInit",
+            "HAL_GPIO_LockPin", "gpio_get_level", "gpio_reset_pin",
+        }
         if fn == "pinbridge_gpio_init" and (mode.lower() in {"false", "input"} or _parse_gpio_bit_literal(mode) == 0):
             driving = False
+        elif fn == "gpio_set_direction":
+            mode_up = mode.upper()
+            if "INPUT" in mode_up or "DISABLE" in mode_up or _parse_gpio_bit_literal(mode) == 0:
+                driving = False
+        elif fn == "HAL_GPIO_Init" and hal_mode_expr and "INPUT" in hal_mode_expr.upper():
+            driving = False
+        has_excluded_macro_arg = any(
+            word in excluded_macros for a in args for word in re.findall(r"\w+", a)
+        )
         number = _parse_gpio_bit_literal(arg)
         for pin, macros, unknown, input_only in targets:
             num, net = str(pin.get("pin_num")), str(pin["net"])
@@ -344,13 +417,9 @@ def verify_bringup_source_constraints(
             literal = number is not None and counts[num] == 1 and str(number) == num
             matched = arg in macros or literal
             if hal:
-                port_bit = parse_gpio_port_bit(pin_name)
-                matched |= mode in macros
-                if port_bit and arg == port_bit[0]:
-                    bit = port_bit[1]
-                    mask = _parse_gpio_mask_expr(mode)[1]
-                    matched |= mode == f"GPIO_PIN_{bit}" or (mask is not None and bool(mask & (1 << bit)))
-            if fn == "gpio_set_level":
+                mask_candidate = hal_pin_expr if fn == "HAL_GPIO_Init" and hal_pin_expr else mode
+                matched |= _hal_mask_matches_pin(pin_name, arg, mask_candidate, macros)
+            if esp_gpio_fn:
                 gpio = re.search(r"\b(?:GPIO|IO)(\d+)\b", pin_name.upper())
                 bit_num = gpio[1] if gpio else {"SENSOR_VP": "36", "SENSOR_VN": "39"}.get(pin_name.upper())
                 # ESP-IDF 的数值参数是 GPIO 编号，和封装脚号分开匹配。
@@ -360,11 +429,11 @@ def verify_bringup_source_constraints(
             if not matched:
                 continue
             detail = f"{fn} 操作引脚 {num} ({net})"
-            if pin.get("exclude_from_bringup") and literal and fn.startswith("pinbridge_"):
+            if pin.get("exclude_from_bringup") and not has_excluded_macro_arg:
                 report("EXCLUDED_PIN_USED", n, detail)
             if is_spi and net in blocked_cs:
                 blocked_probe = True
-            if driving and unknown and fn != "gpio_set_level":
+            if driving and unknown:
                 report("UNKNOWN_POLARITY_LED_DRIVEN", n, detail)
             if driving and input_only:
                 report("L4_INPUT_ONLY_PIN_OUTPUT", n, detail)

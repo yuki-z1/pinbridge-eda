@@ -256,6 +256,35 @@ int main(void) { return pinbridge_spi_probe(PIN_SPI1_CS_NUM); }
             self.assertEqual(result["syntax_check"]["constraint_check"]["error_codes"], ["EXCLUDED_PIN_USED"])
             self.assertFalse((Path(tmp) / "bringup_test.c").exists())
 
+    def test_multi_spi_shared_signal_blocks_only_own_cs(self):
+        nets = ["SPI1_SCK", "SPI1_CS", "SPI2_SCK", "SPI2_CS"]
+        cases = [
+            ("SPI1_CS", "SPI1_CS", False, "EXCLUDED_BUS_PROBED"),
+            ("SPI1_SCK", "SPI1_CS", False, "EXCLUDED_BUS_PROBED"),
+            ("SPI1_SCK", "SPI2_CS", True, None),
+        ]
+        for excluded, target, allowed, expected_code in cases:
+            with self.subTest(excluded=excluded, target=target):
+                analysis = self._bus_analysis(nets, {excluded})
+                call = f"pinbridge_spi_probe(PIN_{target}_NUM)"
+                source = '#include "board_pins.h"\nextern int pinbridge_spi_probe(int);\nint main(void) { ' + call + '; return 0; }\n'
+                with tempfile.TemporaryDirectory() as tmp, patch(
+                    "pinbridge_eda.firmware_gen.analyze_project", return_value=analysis
+                ):
+                    bundle = generate_firmware_bundle(
+                        tmp,
+                        tmp,
+                        llm_client_fn=lambda _msgs, s=source: {"content": "```c\n" + s + "```"},
+                        llm_targets=["bringup"],
+                        max_llm_retries=0,
+                    )
+                    constraint = bundle["syntax_check"]["constraint_check"]
+                    out_file = Path(tmp) / "bringup_test.c"
+                    written = out_file.exists() and call in out_file.read_text(encoding="utf-8")
+                    self.assertEqual((constraint["ok"], bundle["ok"], written), (allowed, allowed, allowed))
+                    if expected_code:
+                        self.assertIn(expected_code, constraint["error_codes"])
+
     def test_excluded_bus_pins_keep_header_and_compile(self):
         excluded = {"SPI1_CS", "I2C1_SCL", "I2C1_SDA"}
         analysis = self._bus_analysis(["SPI1_SCK", *sorted(excluded)], excluded)

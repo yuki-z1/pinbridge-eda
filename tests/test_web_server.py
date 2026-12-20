@@ -2016,6 +2016,296 @@ assert.equal(getPcbVisionBannerState(board).tone, 'warn');
         after_files = sorted(str(p.relative_to(ex01)) for p in ex01.rglob("*"))
         self.assertEqual(before_files, after_files)
 
+    def test_pin_override_and_hal_change_invalidate_stale_ai_in_node(self) -> None:
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node unavailable")
+        js = self._get("/app.js")[2].decode("utf-8")
+        self.assertIn("  init();", js)
+        checks = r"""
+const assert = require('node:assert/strict');
+const nodes = {};
+const notices = [];
+const document = {
+  addEventListener(){}, querySelectorAll(){return [];},
+  getElementById(id) {
+    return nodes[id] ||= {
+      value: '',
+      addEventListener(k, fn){ this[k] = fn; },
+      querySelectorAll(){ return []; },
+      classList: { toggle(){}, add(){}, remove(){} },
+      setAttribute(k, v){ this[k] = v; },
+      removeAttribute(k){ delete this[k]; }
+    };
+  }
+};
+const window = {addEventListener(){}};
+const oldCode = 'return pinbridge_spi_probe(PIN_SPI1_CS_NUM);';
+const newCode = '/* SPI1 skipped */';
+const row = {pin_num:'2', role:'SPI', net:'SPI1_CS', active_polarity:'UNKNOWN'};
+const exported = () => collectExportableFiles().find(f=>f.id==='bringup')?.content;
+renderCheckPage = renderCodePage = () => {};
+toast = (msg) => notices.push(msg);
+
+(async () => {
+  S.projectPath = 'sample';
+  S.analyzeData = {analysis:{project_name:'demo'}, pin_review:{rows:[row]}};
+  S.generateData = {ok:true, config_version:'v1', artifacts:{bringup_test_c:'/* old local */'}};
+  S.pinReviewDraft = {'2':{exclude_bringup:true}};
+  S.advCache['sample::::power_safety'] = {content:'old adv', model:'mock', config_version:'v1'};
+  let submitted;
+  Api.savePinOverrides = async (path, entries, reset) => {
+    submitted = {entries, reset};
+    return {pin_review:{rows:entries}, ai_cache_invalidated:true, config_version:'v2'};
+  };
+  Api.generate = async () => ({ok:true, config_version:'v2', ai_cache_invalidated:true, artifacts:{bringup_test_c:newCode}});
+  bindEvents();
+
+  // 1) 保存引脚排除：作废旧 AI 代码、清高级缓存、切回确定性代码导出并提示
+  mergeLlmGenerateResult({ok:true, config_version:'v1', artifacts:{bringup_test_c:oldCode}}, ['bringup'], 'mock');
+  S.fileViewMode.bringup = 'llm';
+  assert.equal(exported(), oldCode);
+  $('btnPinReviewSave').click();
+  await new Promise(r => setImmediate(r));
+  assert.equal(submitted.entries[0].exclude_bringup, true);
+  assert.equal(S.generateData.artifacts.bringup_test_c, newCode);
+  assert.equal(S.llmGenerateData, null);
+  assert.equal(S.fileViewMode.bringup, 'local');
+  assert.equal(exported(), newCode);
+  assert.equal(Object.keys(S.advCache).length, 0);
+  assert.ok(notices.some(m => m.includes('失效')));
+
+  // 2) 重置引脚确认：同样作废旧 AI 代码并切回确定性代码
+  notices.length = 0;
+  mergeLlmGenerateResult({ok:true, config_version:'v2', artifacts:{bringup_test_c:oldCode}}, ['bringup'], 'mock');
+  S.fileViewMode.bringup = 'llm';
+  $('btnPinReviewReset').click();
+  await new Promise(r => setImmediate(r));
+  assert.equal(submitted.reset, true);
+  assert.equal(S.llmGenerateData, null);
+  assert.equal(S.fileViewMode.bringup, 'local');
+  assert.equal(exported(), newCode);
+  assert.ok(notices.some(m => m.includes('失效')));
+
+  // 3) 切换 HAL 目标：作废旧 AI 代码并切回确定性代码
+  notices.length = 0;
+  mergeLlmGenerateResult({ok:true, config_version:'v2', artifacts:{bringup_test_c:oldCode}}, ['bringup'], 'mock');
+  S.fileViewMode.bringup = 'llm';
+  $('halTargetSel').value = 'stm32';
+  $('halTargetSel').change();
+  await new Promise(r => setImmediate(r));
+  assert.equal(S.halTarget, 'stm32');
+  assert.equal(S.llmGenerateData, null);
+  assert.equal(S.fileViewMode.bringup, 'local');
+  assert.equal(exported(), newCode);
+  assert.ok(notices.some(m => m.includes('失效')));
+
+  // 4) 二次 AI 生成失败：清除失败目标旧源码，不留“旧源码配新校验日志”
+  mergeLlmGenerateResult({ok:true, config_version:'v3', artifacts:{bringup_test_c:'/* valid ai */', verify_trace_raw:'old log'}}, ['bringup'], 'mock');
+  S.fileViewMode.bringup = 'llm';
+  assert.equal(exported(), '/* valid ai */');
+  mergeLlmGenerateResult({
+    ok:false, config_version:'v3',
+    llm:{source_ok:false, generated_files:[]},
+    artifacts:{bringup_test_c:'/* bad ai */', verify_trace_raw:'new failed log'}
+  }, ['bringup'], 'mock');
+  assert.equal(S.llmGeneratedKeys.bringup, undefined);
+  assert.equal(S.fileViewMode.bringup, 'local');
+  assert.equal(exported(), newCode);
+  assert.equal(S.llmGenerateData.artifacts.verify_trace_raw, 'new failed log');
+})().catch(err => { console.error(err); process.exitCode = 1; });
+"""
+        result = subprocess.run(
+            [node, "-"], input=js.replace("  init();", checks, 1),
+            encoding="utf-8", capture_output=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_backend_invalidates_stale_ai_and_blocks_stale_export_zip(self) -> None:
+        from pinbridge_eda.firmware_gen import render_board_pins_h
+        from pinbridge_eda.topology_engine import analyze_project
+
+        ex01 = ROOT / "examples" / "01_normal_stm32_board"
+        analysis = analyze_project(ex01)
+        valid_header = render_board_pins_h(analysis)
+        valid_bringup = '#include "board_pins.h"\nint main(void) { return 0; }\n'
+        target_pin = next(p for p in analysis["mcu"]["pins"] if p.get("net") and p.get("role") in {"LED", "BUTTON"})
+
+        # 配置 mock 模型
+        sc, _ = self._post_json(
+            "/api/models",
+            {
+                "action": "save",
+                "kind": "preset",
+                "preset": "deepseek",
+                "api_key": "sk-stale-ai-test-001",
+                "models": ["deepseek-chat"],
+                "selected_model": "deepseek-chat",
+            },
+        )
+        self.assertEqual(sc, 200)
+
+        def _fake_ok_client(messages):
+            if "bringup_test.c" in messages[0]["content"]:
+                return {"content": "```c\n" + valid_bringup + "```", "model": "deepseek-chat", "latency_ms": 10}
+            return {"content": "```c\n" + valid_header + "```", "model": "deepseek-chat", "latency_ms": 10}
+
+        # 1) 先生成有效 AI bringup 代码，此时导出带 is_llm=True 应返回 200
+        with patch("pinbridge_eda.web.service.make_openai_client", return_value=_fake_ok_client):
+            gc, g_ai = self._post_json(
+                "/api/generate",
+                {"project_path": str(ex01), "use_llm": True, "llm_targets": ["bringup"]},
+            )
+        self.assertEqual(gc, 200, g_ai)
+        self.assertTrue(g_ai["ok"])
+        ai_ver = g_ai["config_version"]
+        ai_src = g_ai["artifacts"]["bringup_test_c"]
+        ok_status, _hdrs, ok_zip = self._post_raw(
+            "/api/export-zip",
+            {
+                "board_name": "01",
+                "view_label": "deepseek-chat",
+                "project_path": str(ex01),
+                "hal_target": "generic",
+                "config_version": ai_ver,
+                "files": [
+                    {
+                        "file_id": "bringup",
+                        "filename": "bringup_test.c",
+                        "content": ai_src,
+                        "is_llm": True,
+                        "config_version": ai_ver,
+                    }
+                ],
+            },
+        )
+        self.assertEqual(ok_status, 200)
+        self.assertGreater(len(ok_zip), 0)
+
+        # 2) 保存引脚排除 -> 服务端缓存立刻失效，导出旧 AI 代码必须被 HTTP 409 拒绝
+        pc, p_res = self._post_json(
+            "/api/pin-overrides",
+            {
+                "project_path": str(ex01),
+                "entries": [
+                    {
+                        "pin_num": target_pin["pin_num"],
+                        "role": target_pin["role"],
+                        "active_polarity": "ACTIVE_LOW",
+                        "exclude_bringup": True,
+                        "confirmed": True,
+                    }
+                ],
+            },
+        )
+        self.assertEqual(pc, 200)
+        self.assertTrue(p_res["ai_cache_invalidated"])
+        stale_code, stale_body = self._post_json(
+            "/api/export-zip",
+            {
+                "board_name": "01",
+                "view_label": "deepseek-chat",
+                "project_path": str(ex01),
+                "hal_target": "generic",
+                "config_version": ai_ver,
+                "files": [
+                    {
+                        "file_id": "bringup",
+                        "filename": "bringup_test.c",
+                        "content": ai_src,
+                        "is_llm": True,
+                        "config_version": ai_ver,
+                    }
+                ],
+            },
+        )
+        self.assertEqual(stale_code, 409)
+        self.assertEqual(stale_body["code"], "STALE_AI_ARTIFACTS")
+        self.assertTrue(stale_body["ai_cache_invalidated"])
+
+        # 3) 重置确认 + 重新生成 AI + 切换 HAL -> 旧 AI 再次被 HTTP 409 拒绝
+        rc, r_res = self._post_json("/api/pin-overrides", {"project_path": str(ex01), "reset": True})
+        self.assertEqual(rc, 200)
+        self.assertTrue(r_res["ai_cache_invalidated"])
+        with patch("pinbridge_eda.web.service.make_openai_client", return_value=_fake_ok_client):
+            gc2, g_ai2 = self._post_json(
+                "/api/generate",
+                {"project_path": str(ex01), "use_llm": True, "llm_targets": ["bringup"], "hal_target": "generic"},
+            )
+        self.assertEqual(gc2, 200)
+        self.assertTrue(g_ai2["ok"])
+        gc_hal, g_hal = self._post_json(
+            "/api/generate",
+            {"project_path": str(ex01), "use_llm": False, "hal_target": "stm32"},
+        )
+        self.assertEqual(gc_hal, 200)
+        self.assertTrue(g_hal["ai_cache_invalidated"])
+        stale_hal_code, stale_hal_body = self._post_json(
+            "/api/export-zip",
+            {
+                "board_name": "01",
+                "view_label": "deepseek-chat",
+                "project_path": str(ex01),
+                "hal_target": "stm32",
+                "config_version": g_ai2["config_version"],
+                "files": [
+                    {
+                        "file_id": "bringup",
+                        "filename": "bringup_test.c",
+                        "content": g_ai2["artifacts"]["bringup_test_c"],
+                        "is_llm": True,
+                        "config_version": g_ai2["config_version"],
+                    }
+                ],
+            },
+        )
+        self.assertEqual(stale_hal_code, 409)
+        self.assertEqual(stale_hal_body["code"], "STALE_AI_ARTIFACTS")
+
+        # 4) 二次 AI 生成失败：清除对应缓存目标，拒绝导出旧 AI 源码
+        with patch("pinbridge_eda.web.service.make_openai_client", return_value=_fake_ok_client):
+            gc3, g_ai3 = self._post_json(
+                "/api/generate",
+                {"project_path": str(ex01), "use_llm": True, "llm_targets": ["bringup"], "hal_target": "generic"},
+            )
+        self.assertEqual(gc3, 200)
+        self.assertTrue(g_ai3["ok"])
+        bad_pin_code = '#include "board_pins.h"\nint main(void) { /* syntax error }\n'
+        with patch(
+            "pinbridge_eda.web.service.make_openai_client",
+            return_value=lambda _m: {"content": "```c\n" + bad_pin_code + "```", "model": "deepseek-chat"},
+        ):
+            gf, g_fail = self._post_json(
+                "/api/generate",
+                {"project_path": str(ex01), "use_llm": True, "llm_targets": ["bringup"], "hal_target": "generic"},
+            )
+        self.assertEqual(gf, 200)
+        self.assertFalse(g_fail["ok"])
+        stale_fail_code, stale_fail_body = self._post_json(
+            "/api/export-zip",
+            {
+                "board_name": "01",
+                "view_label": "deepseek-chat",
+                "project_path": str(ex01),
+                "hal_target": "generic",
+                "config_version": g_ai3["config_version"],
+                "files": [
+                    {
+                        "file_id": "bringup",
+                        "filename": "bringup_test.c",
+                        "content": g_ai3["artifacts"]["bringup_test_c"],
+                        "is_llm": True,
+                        "config_version": g_ai3["config_version"],
+                    }
+                ],
+            },
+        )
+        self.assertEqual(stale_fail_code, 409)
+        self.assertEqual(stale_fail_body["code"], "STALE_AI_ARTIFACTS")
+
 
 if __name__ == "__main__":
     unittest.main()

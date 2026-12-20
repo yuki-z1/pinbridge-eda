@@ -34,7 +34,8 @@ class TestBringupConstraints(unittest.TestCase):
     def setUp(self):
         self.pin = {"pin_num": "7", "pin_name": "PA4", "net": "LED_UNK", "role": "LED",
                     "software_gpio": True, "active_polarity": "ACTIVE_HIGH"}
-        self.mcu = {"name": "Synthetic", "pins": [self.pin], "designator": "U1"}
+        self.mcu = {"name": "Synthetic", "pins": [self.pin], "designator": "U1",
+                    "footprint": "", "connected_pins": 1, "total_pins": 48}
 
     def check_template(self):
         analysis = {"mcu": self.mcu, "project_name": "Demo"}
@@ -95,6 +96,81 @@ pinbridge_log("excluded PIN_SPI1_CS_NUM pinbridge_spi_probe(7)");
                          [("EXCLUDED_BUS_PROBED", 10), ("EXCLUDED_PIN_USED", 11)])
         self.mcu["pins"].append(dict(self.pin, net="OTHER", exclude_from_bringup=False))
         self.assertTrue(verify_bringup_source_constraints("pinbridge_gpio_read(7);", self.mcu)["ok"])
+
+    def test_stm32_hal_excluded_and_enabled_pin(self):
+        self.mcu["name"] = "STM32F103C8T6"
+        self.pin.update(pin_num="14", pin_name="PA4", net="CTRL_LED", role="LED",
+                        active_polarity="ACTIVE_LOW", exclude_from_bringup=True)
+        decl = (
+            "extern void HAL_GPIO_WritePin(int, int, int);\n"
+            "extern int HAL_GPIO_ReadPin(int, int);\n"
+            "extern void HAL_GPIO_TogglePin(int, int);\n"
+            "extern void HAL_GPIO_Init(int, void *);\n"
+            "#define GPIOA 1\n#define GPIO_PIN_4 16\n#define GPIO_PIN_5 32\n#define GPIO_PIN_SET 1\n"
+        )
+        blocked_calls = [
+            "HAL_GPIO_WritePin(GPIOA, GPIO_PIN_4, GPIO_PIN_SET);",
+            "HAL_GPIO_WritePin(GPIOA, GPIO_PIN_4 | GPIO_PIN_5, GPIO_PIN_SET);",
+            "HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_4);",
+            "HAL_GPIO_TogglePin(GPIOA, GPIO_PIN_4);",
+            "init.Pin = GPIO_PIN_4 | GPIO_PIN_5;\ninit.Mode = GPIO_MODE_OUTPUT_PP;\nHAL_GPIO_Init(GPIOA, &init);",
+        ]
+        for call in blocked_calls:
+            with self.subTest(call=call):
+                res = verify_bringup_source_constraints(decl + call, self.mcu)
+                self.assertFalse(res["ok"], res)
+                self.assertIn("EXCLUDED_PIN_USED", res["error_codes"])
+        # 未排除时允许正常 HAL 操作
+        self.pin["exclude_from_bringup"] = False
+        for call in blocked_calls:
+            res = verify_bringup_source_constraints(decl + call, self.mcu)
+            self.assertTrue(res["ok"], res)
+        # 端到端验证排除后拒绝写入正式文件
+        self.pin["exclude_from_bringup"] = True
+        src = '#include "board_pins.h"\n' + decl + "int main(void) { HAL_GPIO_WritePin(GPIOA, GPIO_PIN_4, GPIO_PIN_SET); return 0; }\n"
+        analysis = {"project_name": "Stm32HalReview", "mcu": self.mcu}
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "pinbridge_eda.firmware_gen.analyze_project", return_value=analysis
+        ):
+            bundle = generate_firmware_bundle(
+                tmp, tmp, llm_client_fn=lambda _m: {"content": "```c\n" + src + "```"},
+                llm_targets=["bringup"], max_llm_retries=0,
+            )
+            self.assertFalse(bundle["ok"])
+            self.assertIn("EXCLUDED_PIN_USED", bundle["syntax_check"]["constraint_check"]["error_codes"])
+            self.assertFalse((Path(tmp) / "bringup_test.c").exists())
+
+    def test_esp32_unknown_led_gpio_set_level_blocked(self):
+        self.mcu["name"] = "ESP32"
+        self.pin.update(pin_num="14", pin_name="GPIO5", net="CTRL_LED", role="LED",
+                        active_polarity="UNKNOWN", exclude_from_bringup=False)
+        decl = "extern int gpio_set_level(int, int);\nextern int gpio_set_direction(int, int);\n#define GPIO_NUM_5 5\n"
+        # 未知极性 LED 禁止 gpio_set_level 输出
+        bad = verify_bringup_source_constraints(decl + "gpio_set_level(GPIO_NUM_5, 1);", self.mcu)
+        self.assertFalse(bad["ok"], bad)
+        self.assertIn("UNKNOWN_POLARITY_LED_DRIVEN", bad["error_codes"])
+        # 输入方向不误报
+        safe_in = verify_bringup_source_constraints(decl + "gpio_set_direction(GPIO_NUM_5, GPIO_MODE_INPUT);", self.mcu)
+        self.assertTrue(safe_in["ok"], safe_in)
+        # 端到端拒绝写入正式文件
+        src_bad = '#include "board_pins.h"\n' + decl + "int main(void) { gpio_set_level(GPIO_NUM_5, 1); return 0; }\n"
+        analysis = {"project_name": "Esp32LedReview", "mcu": self.mcu}
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "pinbridge_eda.firmware_gen.analyze_project", return_value=analysis
+        ):
+            bundle = generate_firmware_bundle(
+                tmp, tmp, llm_client_fn=lambda _m: {"content": "```c\n" + src_bad + "```"},
+                llm_targets=["bringup"], max_llm_retries=0,
+            )
+            self.assertFalse(bundle["ok"])
+            self.assertIn("UNKNOWN_POLARITY_LED_DRIVEN", bundle["syntax_check"]["constraint_check"]["error_codes"])
+            self.assertFalse((Path(tmp) / "bringup_test.c").exists())
+        # 已确认极性 LED 与非 LED 普通引脚允许 gpio_set_level
+        for role, pol in (("LED", "ACTIVE_HIGH"), ("GPIO", "UNKNOWN")):
+            with self.subTest(role=role, pol=pol):
+                self.pin.update(role=role, active_polarity=pol)
+                ok_res = verify_bringup_source_constraints(decl + "gpio_set_level(GPIO_NUM_5, 1);", self.mcu)
+                self.assertTrue(ok_res["ok"], ok_res)
 
 
 def _make_sample_board(root: Path, with_case_fault: bool = False) -> Path:
