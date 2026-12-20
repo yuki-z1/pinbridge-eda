@@ -1,0 +1,35 @@
+=== TOOLCHAIN ===
+arm-none-eabi-gcc.exe (Arm GNU Toolchain 14.2.Rel1 (Build arm-14.52)) 14.2.1 20241119
+=== [1/4] COMPILE PINBRIDGE & APP (-Wall -Wextra) ===
+COMPILE bringup_test.c: exit=0
+COMPILE stm32_hal.c: exit=0
+COMPILE main.c: exit=0
+=== [2/4] COMPILE STM32CUBEF1 STARTUP & HAL DRIVERS ===
+SDK_OBJECTS_COMPILED=13
+=== [3/4] LINK ELF & GENERATE BIN ===
+LINK firmware.elf: exit=0
+  <TOOLCHAIN>/arm-none-eabi/bin/ld.exe: <TOOLCHAIN>/arm-none-eabi/lib/thumb/v7-m/nofp/libc_nano.a(libc_a-closer.o): note: the message above does not take linker garbage collection into account
+  <TOOLCHAIN>/arm-none-eabi/bin/ld.exe: <TOOLCHAIN>/arm-none-eabi/lib/thumb/v7-m/nofp/libc_nano.a(libc_a-lseekr.o): note: the message above does not take linker garbage collection into account
+  <TOOLCHAIN>/arm-none-eabi/bin/ld.exe: <TOOLCHAIN>/arm-none-eabi/lib/thumb/v7-m/nofp/libc_nano.a(libc_a-closer.o): in function `_close_r':
+  closer.c:(.text._close_r+0xc): warning: _close is not implemented and will always fail
+  <TOOLCHAIN>/arm-none-eabi/bin/ld.exe: <TOOLCHAIN>/arm-none-eabi/lib/thumb/v7-m/nofp/libc_nano.a(libc_a-lseekr.o): in function `_lseek_r':
+  lseekr.c:(.text._lseek_r+0x10): warning: _lseek is not implemented and will always fail
+  <TOOLCHAIN>/arm-none-eabi/bin/ld.exe: <TOOLCHAIN>/arm-none-eabi/lib/thumb/v7-m/nofp/libc_nano.a(libc_a-readr.o): in function `_read_r':
+  readr.c:(.text._read_r+0x10): warning: _read is not implemented and will always fail
+  <TOOLCHAIN>/arm-none-eabi/bin/ld.exe: <TOOLCHAIN>/arm-none-eabi/lib/thumb/v7-m/nofp/libc_nano.a(libc_a-readr.o): note: the message above does not take linker garbage collection into account
+  <TOOLCHAIN>/arm-none-eabi/bin/ld.exe: <TOOLCHAIN>/arm-none-eabi/lib/thumb/v7-m/nofp/libc_nano.a(libc_a-writer.o): in function `_write_r':
+  writer.c:(.text._write_r+0x10): warning: _write is not implemented and will always fail
+  <TOOLCHAIN>/arm-none-eabi/bin/ld.exe: <TOOLCHAIN>/arm-none-eabi/lib/thumb/v7-m/nofp/libc_nano.a(libc_a-writer.o): note: the message above does not take linker garbage collection into account
+  <TOOLCHAIN>/arm-none-eabi/bin/ld.exe: warning: <BUILD_DIR>/firmware.elf has a LOAD segment with RWX permissions
+ELF_BYTES=19736 BIN_BYTES=6196
+=== [4/4] SIZE & KEY SYMBOLS ===
+   text	   data	    bss	    dec	    hex	filename
+   6176	     20	   1752	   7948	   1f0c	<BUILD_DIR>/firmware.elf
+SYM_OK: 08000704 W Reset_Handler
+SYM_OK: 08000670 T main
+SYM_OK: 08000198 T pinbridge_bringup_run
+SYM_OK: 08000360 T pinbridge_gpio_init
+SYM_OK: 080005ac T pinbridge_i2c_probe
+SYM_OK: 080004f0 T pinbridge_stm32_bind_i2c
+SYM_OK: 08000e68 T HAL_GPIO_Init
+SYM_OK: 080012d8 T HAL_I2C_IsDeviceReady

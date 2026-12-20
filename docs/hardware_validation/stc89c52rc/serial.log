@@ -1,0 +1,72 @@
+=== PinBridge-EDA L6 STC89C52RC Hardware Evidence (Sanitized) ===
+
+--- [1] stcgal Handshake & Flash Log (12T, no 6T) ---
+Waiting for MCU, please cycle power: done
+Target model:
+Name: STC89C52RC/LE52RC
+Magic: F002
+Code flash: 8.0 KB
+EEPROM flash: 6.0 KB
+Target frequency: 11.088 MHz
+Target BSL version: 6.6C
+Target options:
+cpu_6t_enabled=False
+bsl_pindetect_enabled=False
+eeprom_erase_enabled=False
+clock_gain=high
+ale_enabled=True
+xram_enabled=True
+watchdog_por_enabled=False
+Loading flash: 2521 bytes (Intel HEX)
+Switching to 9600 baud: checking setting testing done
+Erasing 10 blocks: done
+Writing flash:   0%|          | 0/2560 [00:00<?, ? Bytes/s]
+Writing flash:  10%|█         | 256/2560 [00:00<00:01, 1285.08 Bytes/s]
+Writing flash:  20%|██        | 512/2560 [00:00<00:02, 806.33 Bytes/s]
+Writing flash:  25%|██▌       | 640/2560 [00:00<00:02, 748.94 Bytes/s]
+Writing flash:  30%|███       | 768/2560 [00:00<00:02, 713.25 Bytes/s]
+Writing flash:  35%|███▌      | 896/2560 [00:01<00:02, 691.24 Bytes/s]
+Writing flash:  40%|████      | 1024/2560 [00:01<00:02, 675.59 Bytes/s]
+Writing flash:  45%|████▌     | 1152/2560 [00:01<00:01, 664.20 Bytes/s]
+Writing flash:  50%|█████     | 1280/2560 [00:01<00:01, 657.06 Bytes/s]
+Writing flash:  55%|█████▌    | 1408/2560 [00:01<00:01, 653.36 Bytes/s]
+Writing flash:  60%|██████    | 1536/2560 [00:02<00:01, 648.57 Bytes/s]
+Writing flash:  65%|██████▌   | 1664/2560 [00:02<00:01, 646.55 Bytes/s]
+Writing flash:  70%|███████   | 1792/2560 [00:02<00:01, 644.71 Bytes/s]
+Writing flash:  75%|███████▌  | 1920/2560 [00:02<00:00, 643.08 Bytes/s]
+Writing flash:  80%|████████  | 2048/2560 [00:02<00:00, 642.61 Bytes/s]
+Writing flash:  85%|████████▌ | 2176/2560 [00:03<00:00, 642.86 Bytes/s]
+Writing flash:  90%|█████████ | 2304/2560 [00:03<00:00, 641.86 Bytes/s]
+Writing flash:  95%|█████████▌| 2432/2560 [00:03<00:00, 641.64 Bytes/s]
+Writing flash: 100%|██████████| 2560/2560 [00:03<00:00, 649.87 Bytes/s]
+Writing flash: 2688 Bytes [00:03, 710.11 Bytes/s]
+Setting options: done
+Disconnected!
+
+--- [2] COM6 9600 8N1 Serial Capture #1 (25s window: HB + KEY1..KEY3) ---
+[12:57:48.171] OPEN COM6 9600 8N1 (duration=25.0s)
+[12:57:50.205] [HB] #2 alive LED=G_ON/R_OFF
+[12:57:57.737] [HB] #3 alive LED=G_ON/R_OFF
+[12:57:57.737] [KEY] #1 KEY1 (pin12) PRESSED -> LED=G_OFF/R_ON
+[12:58:02.769] [KEY] #2 KEY2 (pin13) PRESSED -> LED=G_ON/R_OFF
+[12:58:05.048] [HB] #4 alive LED=G_ON/R_OFF
+[12:58:07.792] [KEY] #3 KEY3 (pin14) PRESSED -> LED=G_ON/R_OFF
+[12:58:12.486] [HB] #5 alive LED=G_OFF/R_ON
+[12:58:13.338] CLOSE COM6 elapsed=25.17s
+
+--- [3] COM6 9600 8N1 Serial Capture #2 (18s cold-boot window: BOOT + I2C 0x3C/0x3D) ---
+[13:00:41.232] OPEN COM6 9600 8N1 (boot_i2c window=18.0s)
+[13:00:50.881] 
+[13:00:50.881] ========================================
+[13:00:50.882] [BOOT] PinBridge-EDA L6 STC89C52RC Demo
+[13:00:50.882] [BOOT] MCU=STC89C52RC-40I-PDIP40 (12T @ 11.0592MHz, 9600 8N1)
+[13:00:50.882] [VERIFY] board_pins.h netlist coverage: 15/15 (100.0%) PASS
+[13:00:51.159] [EXCLUDE] 1/PWM_FAN_MCU=OFF(HIGH), 2/BUZZ_MCU=OFF(HIGH), 10/UART_RXD, 11/UART_TXD
+[13:00:51.159] [LED] LED1(green)=pin3 ACTIVE_LOW, LED2(red)=pin4 ACTIVE_LOW
+[13:00:51.159] [KEY] KEY1=pin12 KEY2=pin13 KEY3=pin14 (ACTIVE_LOW)
+[13:00:51.159] [I2C] addr=0x3C (SCL=pin21, SDA=pin22) -> ACK
+[13:00:51.160] [I2C] addr=0x3D (SCL=pin21, SDA=pin22) -> NACK
+[13:00:51.441] [READY] LED blinking; polling KEY1..KEY3...
+[13:00:51.441] ========================================
+[13:00:53.294] [HB] #1 alive LED=G_ON/R_OFF
+[13:00:59.228] CLOSE COM6 elapsed=18.00s

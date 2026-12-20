@@ -26,6 +26,7 @@ outputs/
 reports/
 logs/
 *.log
+!docs/hardware_validation/**/*.log
 tmp/
 .cache/
 
