@@ -1,8 +1,9 @@
 {
-  "generated_at": "2026-12-12T11:02:58.706952+00:00",
+  "generated_at": "2026-12-25T13:22:56.066793+00:00",
   "dry_run": false,
   "target_project": "NormalStm32Board",
   "target_raw_esch_chars": 77437,
+  "project_fingerprint": "a3a260bf16b70f56",
   "baseline": {
     "01_normal_stm32_board": {
       "ok": true,
@@ -12,14 +13,14 @@
       "compiler": "sdcc",
       "compiler_checked": true,
       "raw_esch_chars": 77437,
-      "compact_prompt_chars": 2784,
-      "compression_reduction_pct": 96.4
+      "compact_prompt_chars": 3742,
+      "compression_reduction_pct": 95.2
     },
     "02_faulty_diagnostics_board": {
       "ok": true,
       "blocked": true,
       "parse_warnings": 1,
-      "diagnostic_issues": 9,
+      "diagnostic_issues": 10,
       "blocking_reasons": [
         "存在 1 条 .eprj3 文件解析告警（疑似损坏或截断记录）",
         "NET_CASE_MISMATCH: 检测到网络名大小写不一致（高危假连接）：VCC_3V3, Vcc_3V3",
@@ -39,13 +40,17 @@
       "evaluated": 6,
       "pass_at_1": 6,
       "passed_final": 6,
-      "c_syntax_ok": 6
+      "c_syntax_ok": 6,
+      "compiled_ok": 6,
+      "static_only": 0
     },
     "economy": {
       "evaluated": 3,
       "pass_at_1": 3,
       "passed_final": 3,
-      "c_syntax_ok": 3
+      "c_syntax_ok": 3,
+      "compiled_ok": 3,
+      "static_only": 0
     }
   },
   "evaluated_vendors": [
@@ -83,10 +88,10 @@
       "c_syntax_ok": true,
       "compiler": "sdcc",
       "compiler_checked": true,
-      "latency_ms": 12597.5,
-      "total_tokens": 2253,
-      "prompt_chars": 2784,
-      "compression_reduction_pct": 96.4,
+      "latency_ms": 10428.9,
+      "total_tokens": 2883,
+      "prompt_chars": 3742,
+      "compression_reduction_pct": 95.2,
       "trace_file": "traces/aliyun_qwen_flagship_trace.json"
     },
     {
@@ -105,10 +110,10 @@
       "c_syntax_ok": true,
       "compiler": "sdcc",
       "compiler_checked": true,
-      "latency_ms": 9579.3,
-      "total_tokens": 2164,
-      "prompt_chars": 2784,
-      "compression_reduction_pct": 96.4,
+      "latency_ms": 11358.3,
+      "total_tokens": 2690,
+      "prompt_chars": 3742,
+      "compression_reduction_pct": 95.2,
       "trace_file": "traces/aliyun_qwen_economy_trace.json"
     },
     {
@@ -127,10 +132,10 @@
       "c_syntax_ok": true,
       "compiler": "sdcc",
       "compiler_checked": true,
-      "latency_ms": 29007.2,
-      "total_tokens": 2758,
-      "prompt_chars": 2784,
-      "compression_reduction_pct": 96.4,
+      "latency_ms": 32542.5,
+      "total_tokens": 3372,
+      "prompt_chars": 3742,
+      "compression_reduction_pct": 95.2,
       "trace_file": "traces/moonshot_kimi_flagship_trace.json"
     },
     {
@@ -149,10 +154,10 @@
       "c_syntax_ok": true,
       "compiler": "sdcc",
       "compiler_checked": true,
-      "latency_ms": 39283.4,
-      "total_tokens": 3356,
-      "prompt_chars": 2784,
-      "compression_reduction_pct": 96.4,
+      "latency_ms": 33347.1,
+      "total_tokens": 4279,
+      "prompt_chars": 3742,
+      "compression_reduction_pct": 95.2,
       "trace_file": "traces/zhipu_glm_flagship_trace.json"
     },
     {
@@ -171,10 +176,10 @@
       "c_syntax_ok": true,
       "compiler": "sdcc",
       "compiler_checked": true,
-      "latency_ms": 46112.3,
-      "total_tokens": 4298,
-      "prompt_chars": 2784,
-      "compression_reduction_pct": 96.4,
+      "latency_ms": 15297.2,
+      "total_tokens": 2918,
+      "prompt_chars": 3742,
+      "compression_reduction_pct": 95.2,
       "trace_file": "traces/minimax_m4_flagship_trace.json"
     },
     {
@@ -193,10 +198,10 @@
       "c_syntax_ok": true,
       "compiler": "sdcc",
       "compiler_checked": true,
-      "latency_ms": 32192.2,
-      "total_tokens": 2125,
-      "prompt_chars": 2784,
-      "compression_reduction_pct": 96.4,
+      "latency_ms": 19093.0,
+      "total_tokens": 2221,
+      "prompt_chars": 3742,
+      "compression_reduction_pct": 95.2,
       "trace_file": "traces/deepseek_v4_flagship_trace.json"
     },
     {
@@ -215,10 +220,10 @@
       "c_syntax_ok": true,
       "compiler": "sdcc",
       "compiler_checked": true,
-      "latency_ms": 5156.2,
-      "total_tokens": 1908,
-      "prompt_chars": 2784,
-      "compression_reduction_pct": 96.4,
+      "latency_ms": 5281.7,
+      "total_tokens": 2534,
+      "prompt_chars": 3742,
+      "compression_reduction_pct": 95.2,
       "trace_file": "traces/deepseek_v41_economy_trace.json"
     },
     {
@@ -237,10 +242,10 @@
       "c_syntax_ok": true,
       "compiler": "sdcc",
       "compiler_checked": true,
-      "latency_ms": 14206.9,
-      "total_tokens": 3066,
-      "prompt_chars": 2784,
-      "compression_reduction_pct": 96.4,
+      "latency_ms": 23274.2,
+      "total_tokens": 3994,
+      "prompt_chars": 3742,
+      "compression_reduction_pct": 95.2,
       "trace_file": "traces/google_gemini_flagship_trace.json"
     },
     {
@@ -259,10 +264,10 @@
       "c_syntax_ok": true,
       "compiler": "sdcc",
       "compiler_checked": true,
-      "latency_ms": 6379.0,
-      "total_tokens": 2673,
-      "prompt_chars": 2784,
-      "compression_reduction_pct": 96.4,
+      "latency_ms": 7837.4,
+      "total_tokens": 3672,
+      "prompt_chars": 3742,
+      "compression_reduction_pct": 95.2,
       "trace_file": "traces/google_gemini_economy_trace.json"
     }
   ]

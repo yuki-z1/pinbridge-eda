@@ -6,7 +6,7 @@
 
 在指定测试工程中，已测模型生成的引脚头文件达到 100% 信号脚覆盖，自检代码通过所列宿主 C 编译器检查；仍需目标 SDK 编译、驱动集成及真实硬件验证。
 
-仓库提供 4 套公开样例，其中 01–03 进入 Benchmark 离线基线，04 独立演示 PCB 2D 渲染与排版初筛。样例 01 历史按量评测从原始 `.esch2` 到紧凑模型 Prompt 为 `77,437 → 2,784 chars`，缩减 `96.4%`。CLI `--compact --json` 含元信息，须另按相同单位比较字符数或字节数。
+仓库提供 4 套公开样例，其中 01–03 进入 Benchmark 离线基线，04 独立演示 PCB 2D 渲染与排版初筛。样例 01 当前 V3 强门禁按量评测从原始 `.esch2` 到紧凑模型 Prompt 为 `77,437 → 3,742 chars`，缩减 `95.2%`（2026-12-12 历史基线 `2,784 chars / 96.4%` 已归档至 [results/archive_20261212_pre_v3_report.md](results/archive_20261212_pre_v3_report.md)）。CLI `--compact --json` 含元信息，须另按相同单位比较字符数或字节数。
 
 **保护历史存证**　`benchmarks/results/` 是已发布的历史存证目录。请在仓库根目录执行下列命令，每次新实验使用独立输出目录。`--merge` 必须使用相同目标工程、相同独立输出目录，按模型 ID 合并。
 
@@ -96,5 +96,6 @@ python benchmarks/run_benchmark.py --config benchmarks/models_matrix.example.jso
 
 ## 5. `examples/01_normal_stm32_board` 路径 A 6 家研发厂商按量跑分存证
 
-- 已完成 6 家研发厂商（阿里云通义千问、月之暗面 Kimi、智谱 AI GLM、MiniMax、DeepSeek、Google Gemini）共 9 个已实测模型（6 旗舰 + 3 平价/轻量）的统一按量跑分，全员首轮 `Pass@1` `100%` 且 `sdcc` 编译 `100%` 通过。
+- 已完成 6 家研发厂商（阿里云通义千问、月之暗面 Kimi、智谱 AI GLM、MiniMax、DeepSeek、Google Gemini）共 9 个已实测模型（6 旗舰 + 3 平价/轻量）在 **2026-12-25 V3 强门禁**下的统一按量跑分，紧凑 Prompt 压缩口径 `77,437 → 3,742 chars`（缩减 `95.2%`），全员首轮 `Pass@1` `100%` 且 `sdcc` 编译 `100%` 通过。
+- **历史基线归档说明**：早期 2026-12-12 存证（`2,784 chars / 96.4%`）已单独归档至 [results/archive_20261212_pre_v3_report.md](results/archive_20261212_pre_v3_report.md) 以保持可追溯。
 - 完整对比表、结构化汇总与脱敏轨迹见：[results/benchmark_report.md](results/benchmark_report.md)、[results/benchmark_summary.json](results/benchmark_summary.json) 与 `results/traces/*_trace.json`。
