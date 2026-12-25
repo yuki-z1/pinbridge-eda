@@ -667,6 +667,9 @@ assert.equal(getPcbVisionBannerState(board).tone, 'warn');
         self.assertIn("agent-guide-card", index_html)
         self.assertIn("btnCopyAppDir", index_html)
         self.assertIn("btnOpenAppDir", index_html)
+        self.assertIn('id="btnCopyMcp"', index_html)
+        self.assertIn('data-role="copy-mcp-config"', index_html)
+        self.assertIn('btnCopyMcp', app_js)
         self.assertIn("需接入大模型 · 结果仅供参考，通电与打样前请人工复核", index_html)
         self.assertIn("正在使用", index_html)
         self.assertIn("DeepSeek Harness (dsh)", index_html)
@@ -960,21 +963,65 @@ assert.equal(getPcbVisionBannerState(board).tone, 'warn');
                 mock_popen.assert_called_once_with(["explorer.exe", f"/select,{expected_app_dir}"])
                 mock_focus.assert_called_once_with(expected_app_dir.parent.name)
 
+    def test_status_default_static_no_subprocess_and_explicit_probe_cache(self) -> None:
+        with (
+            patch("pinbridge_eda.web.service.find_lceda_cli", return_value=Path("C:/mock/lceda-pro.exe")),
+            patch("pinbridge_eda.web.service.run_cli_command", return_value={"ok": True, "stdout_preview": ["lceda-pro V4.1.128"]}) as mock_cli,
+            patch("pinbridge_eda.web.service.list_sessions", return_value=[]) as mock_sessions,
+            patch("pinbridge_eda.cli_probe.subprocess.Popen") as mock_popen,
+            patch("pinbridge_eda.cli_probe.subprocess.run") as mock_run,
+        ):
+            status, _, raw = self._get("/api/status")
+            self.assertEqual(status, 200)
+            st_json = json.loads(raw.decode("utf-8"))
+            self.assertTrue(st_json["ok"])
+            self.assertTrue(st_json["offline_ready"])
+            self.assertTrue(st_json["eda"]["cli_found"])
+            self.assertFalse(st_json["eda"]["probed"])
+            self.assertEqual(mock_cli.call_count, 0)
+            self.assertEqual(mock_sessions.call_count, 0)
+            self.assertEqual(mock_popen.call_count, 0)
+            self.assertEqual(mock_run.call_count, 0)
+
+            status1, _, raw1 = self._get("/api/status?probe=1")
+            self.assertEqual(status1, 200)
+            st1 = json.loads(raw1.decode("utf-8"))
+            self.assertTrue(st1["eda"]["probed"])
+            self.assertEqual(mock_cli.call_count, 1)
+            self.assertEqual(mock_sessions.call_count, 1)
+
+            status2, _, raw2 = self._get("/api/status?probe=1")
+            self.assertEqual(status2, 200)
+            st2 = json.loads(raw2.decode("utf-8"))
+            self.assertTrue(st2["eda"]["probed"])
+            self.assertEqual(mock_cli.call_count, 1)
+            self.assertEqual(mock_sessions.call_count, 1)
+
     def test_home_only_session_status_and_auto_open_highlight(self) -> None:
         normal_dir = ROOT / "examples" / "01_normal_stm32_board"
         home_session = [{"sessionId": "home-only-1", "status": "alive", "path": None}]
 
         with (
             patch("pinbridge_eda.web.service.find_lceda_cli", return_value=Path("C:/mock/lceda-pro.exe")),
-            patch("pinbridge_eda.web.service.run_cli_command", return_value={"ok": True, "stdout_preview": ["lceda-pro V4.1.126"]}),
-            patch("pinbridge_eda.web.service.list_sessions", return_value=home_session),
+            patch("pinbridge_eda.web.service.run_cli_command", return_value={"ok": True, "stdout_preview": ["lceda-pro V4.1.126"]}) as mock_cli,
+            patch("pinbridge_eda.web.service.list_sessions", return_value=home_session) as mock_sessions,
         ):
             status, _, raw = self._get("/api/status")
+            self.assertEqual(status, 200)
+            st_json = json.loads(raw.decode("utf-8"))
+            self.assertTrue(st_json["lceda_available"])
+            self.assertTrue(st_json["eda"]["cli_found"])
+            self.assertFalse(st_json["eda"]["probed"])
+            mock_cli.assert_not_called()
+            mock_sessions.assert_not_called()
+
+            status, _, raw = self._get("/api/status?probe=1")
             self.assertEqual(status, 200)
             st_json = json.loads(raw.decode("utf-8"))
             self.assertTrue(st_json["eda"]["home_only"])
             self.assertFalse(st_json["eda"]["connected"])
             self.assertIsNone(st_json["eda"]["active_session_id"])
+            self.assertTrue(st_json["eda"]["probed"])
 
         # 轻量离线样例：仅主页面时不误调 open_project，秒级降级提示
         with (
@@ -2459,6 +2506,14 @@ toast = (msg) => notices.push(msg);
         )
         self.assertEqual(stale_fail_code, 409)
         self.assertEqual(stale_fail_body["code"], "STALE_AI_ARTIFACTS")
+
+    def test_css_badge_nowrap_and_no_undefined_theme_vars(self) -> None:
+        css = (SRC / "pinbridge_eda" / "web" / "static" / "style.css").read_text(encoding="utf-8")
+        self.assertRegex(css, r"\.chip\{[^}]*white-space\s*:\s*nowrap")
+        self.assertRegex(css, r"\.bd-table td:nth-child\(2\)\{[^}]*white-space\s*:\s*nowrap")
+        self.assertRegex(css, r"\.pr-table td:nth-child\(7\)\{[^}]*white-space\s*:\s*nowrap")
+        for ghost in ("var(--surface)", "var(--muted)", "var(--ink-2"):
+            self.assertNotIn(ghost, css, f"style.css 不应残留未定义变量 {ghost}")
 
 
 if __name__ == "__main__":

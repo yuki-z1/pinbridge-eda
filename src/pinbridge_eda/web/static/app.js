@@ -31,7 +31,7 @@
         });
       });
     },
-    getStatus: function () { return Api.request("/api/status", "GET"); },
+    getStatus: function (probe) { return Api.request(probe ? "/api/status?probe=1" : "/api/status", "GET"); },
     getModels: function () { return Api.request("/api/models", "GET"); },
     pickProject: function (mode) { return Api.request("/api/pick-project", "POST", { mode: mode || "dir" }); },
     analyze: function (projectPath, mcu, live, sessionId) {
@@ -1204,6 +1204,11 @@
   var HAL_FILES = [
     { id: "hal_h", title: "HAL 抽象接口", name: "pinbridge_hal.h", key: "pinbridge_hal_h", desc: "统一板级 HAL 抽象接口与 5 态返回码" },
     { id: "hal_stm32", title: "STM32 HAL 适配", name: "hal/stm32_hal.c", key: "hal_stm32_c", desc: "物理脚号到 GPIOx / GPIO_PIN_x 的显式查表适配骨架" },
+    { id: "hal_stc51", title: "STC51 HAL 适配", name: "hal/stc51_hal.c", key: "hal_stc51_c", desc: "兼容 SDCC 4.5.0 C89/8051 的端口位映射、安全关断与软件 I2C 探测桩" },
+    { id: "hal_esp32", title: "ESP32 HAL 骨架", name: "hal/esp32_hal.c", key: "hal_esp32_c", desc: "ESP-IDF 适配骨架（纯输入脚硬禁输出）" },
+    { id: "hal_esp32_cmake", title: "ESP32 CMake 示例", name: "hal/CMakeLists.txt.esp32.example", key: "hal_esp32_cmake", desc: "ESP-IDF 组件注册示例" },
+    { id: "hal_ch32", title: "CH32 HAL 骨架", name: "hal/ch32_hal.c", key: "hal_ch32_c", desc: "WCH SPL 适配骨架（自动去重端口时钟）" },
+    { id: "hal_ch32_mk", title: "CH32 构建示例", name: "hal/Makefile.ch32.example", key: "hal_ch32_makefile", desc: "目标平台 riscv-none-elf-gcc L5 编译示例" },
     { id: "hal_generic", title: "通用桩与故障替身", name: "hal/generic.c", key: "hal_generic_c", desc: "支持默认未实现隔离与 I2C NACK 故障注入替身" },
     { id: "hal_mk", title: "STM32 构建示例", name: "hal/Makefile.stm32.example", key: "hal_makefile", desc: "目标平台 arm-none-eabi-gcc L5 编译示例" }
   ];
@@ -3120,7 +3125,7 @@
     if (!showToast && (now - (S.lastStatusPoll || 0) < 5000)) return;
     S.lastStatusPoll = now;
     var poll = ++S.statusSeq;
-    Api.getStatus().then(function (st) {
+    Api.getStatus(!!showToast).then(function (st) {
       if (poll !== S.statusSeq) return;
       if (st && st.ok) {
         applyStatus(st);
@@ -3207,7 +3212,7 @@
         toast(res.message, res.ok ? undefined : "warn");
       }
       var poll = ++S.statusSeq;
-      Api.getStatus().then(function (st) {
+      Api.getStatus(false).then(function (st) {
         if (poll !== S.statusSeq || seq !== S.loadSeq) return;
         if (st && st.ok) {
           applyStatus(st);
@@ -3296,7 +3301,13 @@
           S.renderedFile = null;
           renderCheckPage();
           renderCodePage();
-          var baseMsg = S.halTarget === "stm32" ? "已生成 STM32 HAL 适配层骨架" : "已切换回通用 HAL 模板";
+          var halMsgMap = {
+            stm32: "已生成 STM32 HAL 适配层骨架",
+            stc51: "已生成 STC51 (8051/SDCC) HAL 适配层",
+            esp32: "已生成 ESP32 适配骨架（纯输入脚硬禁输出，需接入 ESP-IDF 工具链编译）",
+            ch32: "已生成 CH32 适配骨架（自动去重端口时钟，需接入 WCH SDK 工具链编译）"
+          };
+          var baseMsg = halMsgMap[S.halTarget] || "已切换回通用 HAL 模板";
           if (genRes.preserved_user_hal_files && genRes.preserved_user_hal_files.length) {
             toast("已保留手工修改的 HAL 文件，新模板另存为: " + genRes.preserved_user_hal_files.join(", "), "warn");
           } else if (invalidated || genRes.ai_cache_invalidated) {
@@ -4255,6 +4266,30 @@
         });
       }
     });
+
+    if ($("btnCopyMcp")) {
+      $("btnCopyMcp").addEventListener("click", function () {
+        var tpl = {
+          mcpServers: {
+            "pinbridge-eda": {
+              command: "<PYTHON_EXECUTABLE>",
+              args: ["-B", "-m", "pinbridge_eda", "mcp"],
+              env: {
+                PYTHONPATH: "<PINBRIDGE_REPO_ROOT>/src",
+                PYTHONDONTWRITEBYTECODE: "1"
+              }
+            }
+          }
+        };
+        var lbl = $("btnCopyMcpLabel");
+        copyText(JSON.stringify(tpl, null, 2), "已复制标准 MCP 配置 JSON，可粘贴到兼容 MCP 的 AI 客户端", function () {
+          if (lbl) {
+            lbl.textContent = "✓ 已复制 MCP";
+            setTimeout(function () { lbl.textContent = "复制 MCP"; }, 1600);
+          }
+        });
+      });
+    }
 
     $("btnCopyAppDir").addEventListener("click", function () {
       var dirText = ($("appDirPath").textContent || "").trim();

@@ -148,7 +148,10 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 return
             if route == "/api/status":
-                self._send_json(HTTPStatus.OK, service.get_status())
+                qs = urllib.parse.parse_qs(parsed.query)
+                probe_raw = str((qs.get("probe") or [""])[0]).strip().lower()
+                probe_flag = probe_raw in {"1", "true", "yes"}
+                self._send_json(HTTPStatus.OK, service.get_status(probe=probe_flag))
             elif route == "/api/models":
                 self._send_json(HTTPStatus.OK, service.get_models_state())
             elif route.startswith("/api/"):

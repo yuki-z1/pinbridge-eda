@@ -179,7 +179,7 @@ description: >-
 
 `analyze --compact --json` 按实际字段 `component_count`、`net_count`、`schematic_count`、`pcb_count`、`mcu`、`diagnostics` 与 `power_on_review` 读取。需要排查重叠、丝印压焊盘或查看局部图时使用 `pcb-view`。
 
-离线 CLI 正常生成 `board_pins.h`、`bringup_test.c`、`report.md`。模型增强生成另含实际调用轨迹 `llm_trace.json`。Web 工作台导出按所选功能含 `verify_trace.log`。故障阻断仅出 `report.md`。PCB 图面检查输出整板及按问题裁剪的局部 SVG 与 JSON。Diff 输出 `diff_report.md` 与可选 `board_pins.patch`。
+离线 CLI 正常生成 `board_pins.h`、`bringup_test.c`、`report.md`（支持 `--hal generic|stm32` 输出独立 HAL 适配骨架与 7 行分项验证矩阵）。调用模型生成另含实际调用轨迹 `llm_trace.json`。Web 工作台导出按所选功能含 `verify_trace.log`。故障阻断仅出 `report.md`。PCB 图面检查输出整板及按问题裁剪的局部 SVG 与 JSON。Diff 输出 `diff_report.md` 与可选 `board_pins.patch`。
 
 | 场景 | 标准命令 | 说明 |
 | :--- | :--- | :--- |
@@ -191,7 +191,7 @@ description: >-
 | 联动编辑器在线提取 | `analyze "<dir>" --live --json` | 读取运行中的嘉立创EDA专业版在线网表与 DRC |
 | 指定主控芯片 | `analyze "<dir>" --mcu U1 --compact --json` | 多颗芯片时手动锁定主控位号 |
 | 双安检（必跑） | `verify "<dir>" --header "<h>" --source "<c>" --json` | 引脚 `@pinbridge` 网表核验 + 本地 C 编译器检查 |
-| 输出体检报告 / 基线 | `generate "<dir>" --out "<out>" --json` | 故障板返回 exit 1 仅产 `report.md`；禁直接交模板 |
+| 输出体检报告 / 基线 | `generate "<dir>" --out "<out>" [--hal stm32] [--pcb-view-dir "<p>"] --json` | 故障板返回 exit 1 仅产 `report.md`；支持 `--hal` 与 `--pcb-view-dir`；禁直接交模板 |
 | 硬件改版 Diff（含补丁） | `diff "<v1>" "<v2>" --out "<out>" --json` | 过滤坐标噪音，输出语义 Diff 与 `board_pins.patch` |
 | 硬件改版 Diff（仅报告） | `diff "<v1>" "<v2>" --out "<out>" --report-only --json` | 仅输出中文改版报告与差异 JSON，不生成 `.patch` 代码补丁 |
 | 画布交叉高亮 | `highlight --components U1,U5 --nets IMU_CS` | 在嘉立创EDA中缩放高亮定位器件或网络 |

@@ -98,6 +98,9 @@ _NON_MCU_IC_KEYWORDS = (
     "BTB-",
     "FPC-",
     "PZ2.54",
+    "底板",
+    "排针",
+    "排母",
 )
 _MCU_PIN_PORT_RE = re.compile(
     r"^(?:P[A-K]\d{1,2}|GPIO\d{1,3}|IO\d{1,2}|GP[A-Z]\d+|P\d\.\d{1,2}|P\d{3}|[AB]\d{2})$",
@@ -127,6 +130,9 @@ _PAIRED_TOKEN_SWAPS = {
     frozenset({"H", "L"}),
     frozenset({"X", "Y"}),
     frozenset({"HSYNC", "VSYNC"}),
+    frozenset({"+", "-"}),
+    frozenset({"RS", "RX"}),
+    frozenset({"VDD", "VDDA"}),
 }
 _PAIRED_TOKEN_GROUPS = (
     frozenset({"HSYNC", "VSYNC"}),
@@ -402,17 +408,30 @@ def extract_sheet_netlist(sheet: dict[str, Any]) -> dict[str, Any]:
 
     # Only endpoints form T junctions. Interior crossings stay separate.
     cell_size = 50.0
+    max_wire_cells = 1024
     wire_grid: dict[tuple[int, int], list[int]] = defaultdict(list)
+    wide_wires: list[int] = []
     for idx, seg in enumerate(wire_segments):
-        x0, x1 = sorted((float(seg["start_x"]), float(seg["end_x"])))
-        y0, y1 = sorted((float(seg["start_y"]), float(seg["end_y"])))
-        for gx in range(math.floor(x0 / cell_size), math.floor(x1 / cell_size) + 1):
-            for gy in range(math.floor(y0 / cell_size), math.floor(y1 / cell_size) + 1):
+        sx, sy = float(seg["start_x"]), float(seg["start_y"])
+        ex, ey = float(seg["end_x"]), float(seg["end_y"])
+        if not (math.isfinite(sx) and math.isfinite(sy) and math.isfinite(ex) and math.isfinite(ey)):
+            continue
+        x0, x1 = sorted((sx, ex))
+        y0, y1 = sorted((sy, ey))
+        gx0, gx1 = math.floor(x0 / cell_size), math.floor(x1 / cell_size)
+        gy0, gy1 = math.floor(y0 / cell_size), math.floor(y1 / cell_size)
+        if (gx1 - gx0 + 1) * (gy1 - gy0 + 1) > max_wire_cells:
+            wide_wires.append(idx)
+            continue
+        for gx in range(gx0, gx1 + 1):
+            for gy in range(gy0, gy1 + 1):
                 wire_grid[gx, gy].append(idx)
 
     for pk, (px, py) in unique_wire_pts.items():
+        if not (math.isfinite(px) and math.isfinite(py)):
+            continue
         gx, gy = math.floor(px / cell_size), math.floor(py / cell_size)
-        candidates = set()
+        candidates = set(wide_wires)
         for ix in range(gx - 1, gx + 2):
             for iy in range(gy - 1, gy + 2):
                 candidates.update(wire_grid.get((ix, iy), ()))
@@ -1009,8 +1028,11 @@ _VCAP_PIN_RE = re.compile(r"(?<![A-Z0-9_])VCAP(?:_?\d+)?(?![A-Z0-9_])", re.IGNOR
 _DEBUG_HW_TOKENS = (
     "SWDIO",
     "SWCLK",
+    "SWIO",
     "SWC",
     "SWO",
+    "TRACESWO",
+    "JTDOTRACESWO",
     "JTAG",
     "JTMS",
     "JTCK",
@@ -1044,8 +1066,17 @@ _CLOCK_HW_TOKENS = (
     "LSE_IN",
     "LSE_OUT",
 )
-_CHIP_RESET_TOKENS = ("NRST", "XRSN", "CHIP_PU")
+_CHIP_RESET_TOKENS = ("NRST", "XRSN", "CHIP_PU", "CHIP_EN")
 _RESET_BOOT0_TOKENS = _CHIP_RESET_TOKENS + ("RESET", "NRESET", "RST", "MCLR", "BOOT0")
+_VREF_ANALOG_PIN_RE = re.compile(
+    r"(?<![A-Z0-9_])(?:VREF(?:HI|LO)[A-D]?|VREF_ADC|DSI_REXT|CSI_REXT|FB_DCDC|EN_DCDC)(?![A-Z0-9_])",
+    re.IGNORECASE,
+)
+_ESP_MCU_NAME_RE = re.compile(r"(?:ESP32|ESP8266|ESP[-_]?12|ESP[-_]?WROOM|ESP[-_]?WROVER)", re.IGNORECASE)
+_USB_DIFF_NET_RE = re.compile(
+    r"(?:^|[^A-Z0-9])(?:USB[12]?_?D[PMN](?:[+-]|\b|_)|USBD[+-]|USBD_[PM]|OTG(?:_FS|_HS)?_?D[PMN]|CC[12])(?:$|[^A-Z0-9])",
+    re.IGNORECASE,
+)
 _USB_HW_TOKENS = (
     "USB_DM",
     "USB_DP",
@@ -1084,9 +1115,50 @@ def _is_usb_connector_peer(peer: dict[str, Any]) -> bool:
     return False
 
 
+_POWER_PREFIX_TOKEN_RE = re.compile(
+    r"^(?:A|D|P|IO)?(?:VDD|VCC|VSS|VEE|VBAT|VBUS|VREF|LDO)[A-Z0-9]*$",
+    re.IGNORECASE,
+)
+
+
+def _split_pin_segments(pin_name: str) -> list[str]:
+    result: list[str] = []
+    for seg in re.split(r"[/\\,\s()]+", str(pin_name or "")):
+        s = seg.strip()
+        if not s:
+            continue
+        if "-" in s:
+            sub = [part.strip() for part in s.split("-") if part.strip()]
+            if sub and _POWER_PREFIX_TOKEN_RE.match(sub[0]):
+                result.append(s)
+            else:
+                result.extend(sub)
+        elif "_" in s:
+            result.append(s)
+            sub_u = [part.strip() for part in s.split("_") if part.strip()]
+            if sub_u and not _POWER_PREFIX_TOKEN_RE.match(sub_u[0]):
+                for part in sub_u:
+                    if _GPIO_ALIAS_RE.match(part):
+                        result.append(part)
+        else:
+            result.append(s)
+    return result
+
+
 def _has_gpio_alias(pin_name: str) -> bool:
-    segments = [seg.strip() for seg in re.split(r"[/\\,\s]+", str(pin_name or "")) if seg.strip()]
-    return any(_GPIO_ALIAS_RE.match(seg) for seg in segments)
+    return any(_GPIO_ALIAS_RE.match(seg) for seg in _split_pin_segments(pin_name))
+
+
+def _is_esp_chip_enable_pin(pin_name: str, mcu_name: str = "") -> bool:
+    """判断引脚是否为无 GPIO 复用名的独立 EN 或通用 CHIP_PU/CHIP_EN 芯片复位使能脚（不误伤外设 LED_EN/3V3-EN/PWR-EN）。"""
+    if _has_hw_token(pin_name, ("CHIP_PU", "CHIP_EN")):
+        return True
+    if _has_gpio_alias(pin_name):
+        return False
+    raw_segs = [s.strip().upper() for s in re.split(r"[/\\,\s()]+", str(pin_name or "")) if s.strip()]
+    if "EN" in raw_segs:
+        return True
+    return False
 
 
 def _is_crystal_peer(peer: dict[str, Any]) -> bool:
@@ -1149,15 +1221,19 @@ def _is_software_gpio(
     net_name: str | None,
     role: str,
     peers: list[dict[str, Any]] | None = None,
+    *,
+    mcu_name: str = "",
 ) -> bool:
     """结合复用能力与实际连接外设/网络判断引脚是否允许软件 GPIO 操作。"""
     if role in {"POWER", "RF", "ANALOG"}:
         return False
     if role == "RESET_BOOT" and _has_hw_token(pin_name, ("MD",)):
         return False
+    if _is_esp_chip_enable_pin(pin_name, mcu_name):
+        return False
 
     peers_list = peers or []
-    segments = [seg.strip() for seg in re.split(r"[/\\,\s]+", str(pin_name or "")) if seg.strip()]
+    segments = _split_pin_segments(pin_name)
     has_alias = any(_GPIO_ALIAS_RE.match(seg) for seg in segments)
     pin_str = str(pin_name or "")
     net_str = str(net_name or "")
@@ -1203,9 +1279,7 @@ def _is_software_gpio(
     has_usb_pin_alias = _has_hw_token(pin_str, _USB_HW_TOKENS) or any(
         k in pin_str.upper() for k in ("USB_D", "USBD", "OTG")
     )
-    is_usb_net = _has_hw_token(net_str, _USB_HW_TOKENS) or any(
-        k in net_str.upper() for k in ("USB_D", "USBDM", "USBDP", "OTG_DM", "OTG_DP")
-    )
+    is_usb_net = _has_hw_token(net_str, _USB_HW_TOKENS) or bool(_USB_DIFF_NET_RE.search(net_str))
     is_periph_net = _has_hw_token(net_str, _PERIPH_NET_TOKENS)
     has_usb_peer = any(_is_usb_connector_peer(p) for p in peers_list)
     if role == "USB" or is_usb_net:
@@ -1223,19 +1297,21 @@ def _classify_signal_role(
     net_name: str | None,
     peer_designators: list[str],
     peers: list[dict[str, Any]] | None = None,
+    *,
+    mcu_name: str = "",
 ) -> str:
     """根据引脚名、网络名与对端器件类型推断信号功能角色。"""
     net_name = _strip_auto_net_scope_prefix(net_name)
     # 芯片复位和使能优先于按键等对端线索；开关电源和参考脚须排除 GPIO 复用名。
-    if _has_hw_token(pin_name, _CHIP_RESET_TOKENS) or _has_hw_token(net_name, _CHIP_RESET_TOKENS):
+    if _has_hw_token(pin_name, _CHIP_RESET_TOKENS) or _has_hw_token(net_name, _CHIP_RESET_TOKENS) or _is_esp_chip_enable_pin(pin_name, mcu_name):
         return "RESET_BOOT"
     if _has_hw_token(pin_name, ("ANT", "RF_ANT")):
         return "RF"
     has_alias = _has_gpio_alias(pin_name)
     if not has_alias:
-        if _has_hw_token(pin_name, ("VSW", "VFBSW", "VCL")) or _VCAP_PIN_RE.search(pin_name or ""):
+        if _has_hw_token(pin_name, ("VSW", "VFBSW", "VCL", "VREGENZ")) or _VCAP_PIN_RE.search(pin_name or ""):
             return "POWER"
-        if _has_hw_token(pin_name, ("VREF_ADC", "VREFHI", "VREFLO")):
+        if _VREF_ANALOG_PIN_RE.search(pin_name or ""):
             return "ANALOG"
     has_md = _has_hw_token(pin_name, ("MD",))
     if has_md and (not has_alias or _has_hw_token(net_name, ("MD", "BOOT", "BOOT0"))):
@@ -1254,12 +1330,12 @@ def _classify_signal_role(
         is_periph_net = _has_hw_token(net_name, _PERIPH_NET_TOKENS)
         is_usb_net = (
             _has_hw_token(net_name, _USB_HW_TOKENS)
-            or any(k in net_upper for k in ("USB_D", "USBD", "OTG", "CC1", "CC2"))
+            or bool(_USB_DIFF_NET_RE.search(net_upper))
             or (_has_hw_token(net_name, ("DM", "DP")) and not is_periph_net)
         )
         if is_usb_net or (any(_is_usb_connector_peer(p) for p in peers_list) and not is_periph_net):
             return "USB"
-    elif any(k in combined for k in ("USB_D", "USBD", "DM", "DP", "CC1", "CC2", "OTG")):
+    elif bool(_USB_DIFF_NET_RE.search(combined)) or any(k in combined for k in ("DM", "DP", "CC1", "CC2")):
         return "USB"
     if has_alias:
         is_dbg_net = _has_hw_token(net_name, _DEBUG_HW_TOKENS + ("SWD", "DBG", "DEBUG"))
@@ -1270,14 +1346,14 @@ def _classify_signal_role(
             and not is_periph_net
         ):
             return "SWD"
-    elif _has_hw_token(combined, ("SWC",)) or any(
-        k in combined for k in ("SWDIO", "SWCLK", "SWD", "JTAG", "TMS", "TCK")
-    ):
+    elif _has_hw_token(combined, _DEBUG_HW_TOKENS + ("SWD",)):
         return "SWD"
     if _has_signal_token(combined, ("SCL", "SDA", "I2C")):
         return "I2C"
     if _has_signal_token(combined, ("SCLK", "SCK", "MOSI", "MISO", "SPI", "NSS", "CS", "CSN")):
         return "SPI"
+    if re.search(r"(?:^|[^A-Z0-9])LED(?:_|$)", str(net_name or "").upper()):
+        return "LED"
     if any(k in combined for k in ("UART", "USART", "TXD", "RXD", "_TX", "_RX", "TX_", "RX_")):
         return "UART"
     if has_alias:
@@ -1285,7 +1361,7 @@ def _classify_signal_role(
             _is_crystal_peer(p) for p in peers_list
         ):
             return "CLOCK"
-    elif any(k in combined for k in ("OSC", "XTAL", "HSE", "LSE")):
+    elif any(k in combined for k in ("OSC", "XTAL", "HSE", "LSE")) or any(_is_crystal_peer(p) for p in peers_list):
         return "CLOCK"
     # MD 复用脚已按网络词元判定，不能再因 REBOOT_LED 等子串命中 BOOT。
     if any(k in combined for k in ("NRST", "RESET", "RST")) or (not has_md and "BOOT" in combined):
@@ -2011,8 +2087,8 @@ def extract_mcu_pinmap(
                     }
                 )
         peer_des_list = [p["designator"] for p in peers]
-        role = _classify_signal_role(pin["pin_name"], net_name, peer_des_list, peers=peers)
-        software_gpio = _is_software_gpio(pin["pin_name"], net_name, role, peers=peers)
+        role = _classify_signal_role(pin["pin_name"], net_name, peer_des_list, peers=peers, mcu_name=best_comp["name"])
+        software_gpio = _is_software_gpio(pin["pin_name"], net_name, role, peers=peers, mcu_name=best_comp["name"])
         polarity_summary, drive_hints = _analyze_pin_polarity(
             pin,
             net_name,

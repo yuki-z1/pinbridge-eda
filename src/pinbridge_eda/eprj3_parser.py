@@ -451,13 +451,18 @@ def _unique_preserve_order(items: list[str]) -> list[str]:
 
 
 def _to_float(val: Any, default: float = 0.0) -> float:
-    """安全将坐标/角度转换为浮点数。"""
+    """安全将坐标/角度转换为有限浮点数（过滤 NaN/Inf/-Inf）。"""
     if isinstance(val, (int, float)) and not isinstance(val, bool):
-        return float(val)
+        try:
+            out = float(val)
+        except OverflowError:
+            return default
+        return out if math.isfinite(out) else default
     try:
-        return float(val)
-    except (TypeError, ValueError):
+        out = float(val)
+    except (TypeError, ValueError, OverflowError):
         return default
+    return out if math.isfinite(out) else default
 
 
 def _merge_subdoc_records(
@@ -645,9 +650,10 @@ def parse_log_document(path: str | Path) -> ParsedLogDocument:
             outer_raw, inner_raw = stripped.split("||", 1)
             try:
                 outer = json.loads(outer_raw)
-            except json.JSONDecodeError as exc:
+            except (json.JSONDecodeError, RecursionError) as exc:
+                msg = exc.msg if isinstance(exc, json.JSONDecodeError) else "JSON 嵌套层级过深"
                 doc.warnings.append(
-                    ParseWarning(file=str(file_path), line=line_no, message=f"外层元数据 JSON 解析失败: {exc.msg}")
+                    ParseWarning(file=str(file_path), line=line_no, message=f"外层元数据 JSON 解析失败: {msg}")
                 )
                 continue
 
@@ -671,9 +677,32 @@ def parse_log_document(path: str | Path) -> ParsedLogDocument:
 
             try:
                 inner: Any = json.loads(inner_clean)
-            except json.JSONDecodeError as exc:
+            except (json.JSONDecodeError, RecursionError) as exc:
+                msg = exc.msg if isinstance(exc, json.JSONDecodeError) else "JSON 嵌套层级过深"
                 doc.warnings.append(
-                    ParseWarning(file=str(file_path), line=line_no, message=f"内层载荷 JSON 解析失败: {exc.msg}")
+                    ParseWarning(file=str(file_path), line=line_no, message=f"内层载荷 JSON 解析失败: {msg}")
+                )
+                continue
+
+            # 限制极深嵌套载荷进入后续 dataclass/asdict 递归导致 RecursionError
+            depth_stack = [(inner, 0)]
+            too_deep = False
+            while depth_stack:
+                cur_obj, cur_depth = depth_stack.pop()
+                if cur_depth > 128:
+                    too_deep = True
+                    break
+                if isinstance(cur_obj, dict):
+                    for child_v in cur_obj.values():
+                        if isinstance(child_v, (dict, list)):
+                            depth_stack.append((child_v, cur_depth + 1))
+                elif isinstance(cur_obj, list):
+                    for child_v in cur_obj:
+                        if isinstance(child_v, (dict, list)):
+                            depth_stack.append((child_v, cur_depth + 1))
+            if too_deep:
+                doc.warnings.append(
+                    ParseWarning(file=str(file_path), line=line_no, message="内层载荷 JSON 嵌套层级过深，已跳过")
                 )
                 continue
 

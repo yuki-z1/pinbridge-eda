@@ -1,0 +1,47 @@
+=== TOOLCHAIN ===
+riscv-none-elf-gcc.exe (xPack GNU RISC-V Embedded GCC x86_64) 14.2.0
+GNU size (xPack GNU RISC-V Embedded GCC x86_64) 2.43.1
+GNU nm (xPack GNU RISC-V Embedded GCC x86_64) 2.43.1
+=== EXTERNAL SDK (OUT-OF-TREE, NOT COPIED INTO REPO) ===
+openwch/ch32v20x commit b375bbb (no explicit top-level LICENSE file; WCH copyright header notices)
+=== PINBRIDGE GENERATE & VERIFY ===
+generate --hal ch32: ok=True | signal_coverage=100.0% (8/8) | gpio_mapping=4/4
+hal_verification: ok=True | protected_pins_skipped=NRST,SWDIO,SWCLK,BOOT0
+=== [1/4] COMPILE PINBRIDGE & APP (-Wall -Wextra) ===
+# Command flags:
+# -march=rv32imac_zicsr_zifencei -mabi=ilp32 -msmall-data-limit=8 -std=gnu99
+# -DCH32V20x_D6 -DPINBRIDGE_HAL_PROVIDED -DPINBRIDGE_HAL_CH32 -DPINBRIDGE_NO_MAIN
+# -ffunction-sections -fdata-sections -O2 -Wall -Wextra
+# -I<WORK>/generated -I<WORK>/app -I<WCH_SDK>/EVT/EXAM/SRC/Core -I<WCH_SDK>/EVT/EXAM/SRC/Debug -I<WCH_SDK>/EVT/EXAM/SRC/Peripheral/inc
+COMPILE bringup_test.c: exit=0 (also exit=0 under strict -std=c99 -Wall -Wextra; 0 errors, 0 warnings)
+COMPILE ch32_hal.c: exit=0 (0 errors, 0 warnings)
+COMPILE main.c: exit=0 (0 errors, 0 warnings)
+# Note: WCH core_riscv.h uses GNU `asm volatile` and `fence.i`, requiring -std=gnu99 and _zifencei on GCC 12+.
+=== [2/4] COMPILE WCH CH32V20x STARTUP, SYSTEM & SPL DRIVERS ===
+ASSEMBLE <WCH_SDK>/EVT/EXAM/SRC/Startup/startup_ch32v20x_D6.S: exit=0
+COMPILE <WORK>/app/system_ch32v20x.c: exit=0
+COMPILE <WORK>/app/ch32v20x_it.c: exit=0
+COMPILE <WCH_SDK>/EVT/EXAM/SRC/Core/core_riscv.c: exit=0
+COMPILE <WCH_SDK>/EVT/EXAM/SRC/Peripheral/src/ch32v20x_rcc.c: exit=0
+COMPILE <WCH_SDK>/EVT/EXAM/SRC/Peripheral/src/ch32v20x_gpio.c: exit=0
+COMPILE <WCH_SDK>/EVT/EXAM/SRC/Peripheral/src/ch32v20x_i2c.c: exit=0
+COMPILE <WCH_SDK>/EVT/EXAM/SRC/Peripheral/src/ch32v20x_misc.c: exit=0
+SDK_OBJECTS_COMPILED=8
+=== [3/4] LINK ELF & GENERATE BIN ===
+# Link flags: -T<WCH_SDK>/EVT/EXAM/SRC/Ld/Link.ld -nostartfiles --specs=nano.specs --specs=nosys.specs -Wl,--gc-sections -Wl,-Map=<BUILD_DIR>/firmware.map
+LINK <BUILD_DIR>/firmware.elf: exit=0 (0 errors, 0 warnings)
+OBJCOPY -O binary <BUILD_DIR>/firmware.elf <BUILD_DIR>/firmware.bin: exit=0
+ELF_BYTES=13252 BIN_BYTES=3884
+=== [4/4] SIZE & KEY SYMBOLS ===
+   text	   data	    bss	    dec	    hex	filename
+   3884	      0	   2108	   5992	   1768	<BUILD_DIR>/firmware.elf
+SYM_OK: 00000000 T _start
+SYM_OK: 00000652 T main
+SYM_OK: 00000100 T pinbridge_bringup_run
+SYM_OK: 000002aa T pinbridge_gpio_init
+SYM_OK: 0000046a T pinbridge_ch32_bind_i2c
+SYM_OK: 00000530 T pinbridge_i2c_probe
+SYM_OK: 0000096c T GPIO_Init
+SYM_OK: 00000930 T RCC_APB2PeriphClockCmd
+SYM_OK: 00000c32 T I2C_GenerateSTART
+SYM_OK: 00000c7e T I2C_CheckEvent

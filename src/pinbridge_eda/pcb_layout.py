@@ -58,6 +58,8 @@ def _intersection(a, b):
 
 
 def _rotate(x, y, angle):
+    if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(angle)):
+        return 0.0, 0.0
     r = math.radians(angle)
     c, s = round(math.cos(r), 15), round(math.sin(r), 15)
     return x*c-y*s, x*s+y*c
@@ -206,13 +208,24 @@ _UNIT_CIRCLE = [_rotate(1, 0, i*360/32) for i in range(33)]
 
 
 def _arc(start, end, sweep):
-    if not sweep or abs(sweep) >= 360 or start == end:
+    if (
+        not math.isfinite(sweep)
+        or not sweep
+        or abs(sweep) >= 360
+        or start == end
+        or not all(math.isfinite(v) for v in (*start, *end))
+    ):
         return [end]
     x, y = start
     u, v = end
-    k = .5 / math.tan(math.radians(sweep)/2)
+    tan_half = math.tan(math.radians(sweep)/2)
+    if not math.isfinite(tan_half) or abs(tan_half) < 1e-12:
+        return [end]
+    k = .5 / tan_half
     cx, cy = (x+u)/2-(v-y)*k, (y+v)/2+(u-x)*k
-    n = max(1, math.ceil(abs(sweep)/5))
+    if not (math.isfinite(cx) and math.isfinite(cy)):
+        return [end]
+    n = max(1, min(720, math.ceil(abs(sweep)/5)))
     return [(cx+a, cy+b) for a, b in
             (_rotate(x-cx, y-cy, sweep*i/n) for i in range(1, n))] + [end]
 
@@ -698,7 +711,13 @@ class _Grid:
         self.indices = defaultdict(list)
 
     @staticmethod
+    def _box_finite(box):
+        return all(math.isfinite(box[k]) for k in ("x1", "y1", "x2", "y2"))
+
+    @staticmethod
     def _cells(box):
+        if not _Grid._box_finite(box):
+            return ()
         x1, x2 = math.floor(box["x1"]/200), math.floor(box["x2"]/200)
         y1, y2 = math.floor(box["y1"]/200), math.floor(box["y2"]/200)
         if (x2-x1+1)*(y2-y1+1) > 1024:
@@ -755,7 +774,11 @@ def check_pcb_layout(layout: dict[str, Any]) -> dict[str, Any]:
         grid.add(g["layer"], g["bbox"], index)
     groups = {}
     for p in layout["pads"]:
+        if not _Grid._box_finite(p["bbox"]) or not (math.isfinite(p["cx"]) and math.isfinite(p["cy"])):
+            continue
         core, local = _silk_core(p)
+        if not _Grid._box_finite(local["core"] if local else core):
+            continue
         if min(_size(local["core"] if local else core)) <= 1:
             continue
         label = p["designator"] or f"PAD_GRID_{math.floor(p['cx']/200)}_{math.floor(p['cy']/200)}"
@@ -881,7 +904,11 @@ def _draw(path, layout, view, markers, title, *, is_crop: bool = False):
         color = "#fb923c" if "pad_nums" in issue else "#ff3344"
         rect(panel,b,fill="none",stroke=color,stroke_width=.35*unit,stroke_dasharray=f"{unit} {unit/2}")
         label(panel,b["x1"],-b["y2"]-1.3*unit,f"#{i}",2.3*unit,color,font_weight="bold")
-    mm = 10**math.floor(math.log10(w*.25/MIL_PER_MM))
+    scale_arg = w*.25/MIL_PER_MM
+    if not math.isfinite(scale_arg) or scale_arg <= 0:
+        mm = 1.0
+    else:
+        mm = 10**math.floor(math.log10(scale_arg))
     length = mm*MIL_PER_MM
     put(root,"line",x1=x+unit,x2=x+unit+length,y1=y+h+3*unit,y2=y+h+3*unit,
         stroke="#fff",stroke_width=.4*unit)

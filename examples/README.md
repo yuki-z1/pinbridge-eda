@@ -86,5 +86,5 @@ python -m pinbridge_eda pcb-view examples/04_pcb_layout_demo --out-dir outputs/0
 ## 仓外大板压测
 
 以下工程仅作仓外本地对照，未随仓库分发。详见[第三方声明](../THIRD_PARTY_NOTICES.md)。
-- **四层板样例**：`rev3-4layer`（`CH32V203C8T6`，294 器件、74 网络，已在仓库验收中实测 0 告警、0 误报且 `sdcc` 编译通过）。公开仓库页面未检索到显式 License 文件。
-- **六层板大工程样例**：立创开源硬件平台 `pix-esp32-p4`（[`li-chuang-kai-fa-ban/project_tboybngb`](https://oshwhub.com/li-chuang-kai-fa-ban/project_tboybngb) & [`BitBrow/pix-esp32-p4`](https://github.com/BitBrow/pix-esp32-p4)，硬件授权以原平台页面为准，配套固件仓采用 MIT License，7 页原理图 / 134 器件 / 80 网络 / 490 焊盘），现已支持在本地直接对网页另存的 `.epro2` 文件（或导出的 `.eprj3` 文件夹）执行 `pinbridge analyze`、`generate` 与 `verify` 实测（0 误差 / 0 误报 / `signal_coverage=100%`）。
+- **四层板样例**：`rev3-4layer`（`CH32V203C8T6`，294 器件、74 网络，已在仓库验收中实测 0 告警、0 误触发告警且 `sdcc` 编译通过）。公开仓库页面未检索到显式 License 文件。
+- **六层板大工程样例**：立创开源硬件平台 `pix-esp32-p4`（[`li-chuang-kai-fa-ban/project_tboybngb`](https://oshwhub.com/li-chuang-kai-fa-ban/project_tboybngb) & [`BitBrow/pix-esp32-p4`](https://github.com/BitBrow/pix-esp32-p4)，硬件授权以原平台页面为准，配套固件仓采用 MIT License，7 页原理图 / 134 器件 / 80 网络 / 490 焊盘），现已支持在本地直接对网页另存的 `.epro2` 文件（或导出的 `.eprj3` 文件夹）执行 `pinbridge analyze`、`generate` 与 `verify` 实测（0 焊盘网络差异 / 0 误触发告警 / `signal_coverage=100%`）。

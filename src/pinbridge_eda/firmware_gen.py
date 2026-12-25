@@ -608,7 +608,7 @@ def build_verification_breakdown(
     hal_target: str = "generic",
     override_summary: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """构建 6 项独立可信度矩阵与自检运行模式摘要，禁止用单一总百分比掩盖未核验维度。"""
+    """构建 7 项独立可信度矩阵与自检运行模式摘要，禁止用单一总百分比掩盖未核验维度。"""
     mcu = analysis.get("mcu") or {}
     pins = [p for p in (mcu.get("pins") or []) if p.get("net") is not None and p.get("role") != "POWER"]
     summary = bringup_summary or (summarize_bringup_topology(analysis) if mcu else {})
@@ -628,7 +628,23 @@ def build_verification_breakdown(
         missing_count = 0
     else:
         cov_val = ver.get("signal_coverage")
-        netlist_status = "pass" if ver.get("ok") else "fail"
+        ver_errors = ver.get("errors")
+        gpio_only_error_prefixes = (
+            "FORBIDDEN_DEDICATED_GPIO_MACRO:",
+            "INCOMPLETE_GPIO_MAPPING:",
+            "GPIO_PORT_MISMATCH:",
+            "GPIO_BIT_MISMATCH:",
+            "GPIO_MASK_MISMATCH:",
+            "GPIO_MASK_WIDTH_OVERFLOW:",
+            "UNVERIFIED_GPIO_MACRO:",
+        )
+        is_gpio_only_fail = (
+            cov_val == 1.0
+            and isinstance(ver_errors, list)
+            and len(ver_errors) > 0
+            and all(str(e).startswith(gpio_only_error_prefixes) for e in ver_errors)
+        )
+        netlist_status = "pass" if (ver.get("ok") or is_gpio_only_fail) else "fail"
         netlist_display = str(
             ver.get("coverage_display")
             or (f"{cov_val * 100:.1f}% ({matched_count}/{exp_count})" if isinstance(cov_val, (int, float)) else f"{matched_count}/{exp_count}")
@@ -719,6 +735,18 @@ def build_verification_breakdown(
         sdk_display = "已生成 hal/stm32_hal.c 适配骨架，未执行 arm-none-eabi-gcc 目标 SDK 编译与链接"
         mode_label = "stm32_hal_skeleton"
         mode_note = "已导出物理分离的 pinbridge_hal.h 与 hal/stm32_hal.c 适配层；需接入 STM32 HAL 工程并完成目标工具链编译。"
+    elif hal_norm == "stc51":
+        sdk_display = "已生成 hal/stc51_hal.c（兼容 SDCC 4.5.0 C89/8051），未执行实物开发板烧录"
+        mode_label = "stc51_hal_adapter"
+        mode_note = "已导出 pinbridge_hal.h 与 hal/stc51_hal.c（含端口位映射、安全关断极性初始化与软件 I2C 探测桩）；实板烧录与上电仍需人工确认。"
+    elif hal_norm == "esp32":
+        sdk_display = "已生成 hal/esp32_hal.c 与 hal/CMakeLists.txt.esp32.example 适配骨架，未执行 ESP-IDF 目标工具链编译与链接"
+        mode_label = "esp32_hal_skeleton"
+        mode_note = "已导出 pinbridge_hal.h、hal/esp32_hal.c 与 hal/CMakeLists.txt.esp32.example（纯输入脚硬禁输出，兼容 ESP-IDF v5 i2c_master.h 条件编译）；需接入 ESP-IDF 工程完成目标工具链编译。"
+    elif hal_norm == "ch32":
+        sdk_display = "已生成 hal/ch32_hal.c 与 hal/Makefile.ch32.example 适配骨架，未执行 riscv-none-elf-gcc 目标 SDK 编译与链接"
+        mode_label = "ch32_hal_skeleton"
+        mode_note = "已导出 pinbridge_hal.h、hal/ch32_hal.c 与 hal/Makefile.ch32.example（自动去重端口时钟使能）；需接入 WCH 标准外设库工程完成目标工具链编译。"
     else:
         sdk_display = "未执行目标 MCU SDK 编译与链接"
         mode_label = "generic_stub_template"
@@ -846,8 +874,9 @@ def render_board_pins_h(analysis: dict[str, Any]) -> str:
 
         is_sw_gpio = _is_pin_software_gpio(p)
         hw_note = "" if is_sw_gpio else " 【专用硬件脚，禁止软件 GPIO 操作】"
+        safe_net_tag = net.replace("*/", "* /").replace("/*", "/ *")
         lines.append(f"/* [{role}] {mcu['designator']}.{pin_num} ({pin_name}) -> 对端: {peers_desc or '无'}{hw_note} */")
-        lines.append(f"#define {prefix}_NUM {pin_literal} /* @pinbridge pin={pin_num} net={net} */")
+        lines.append(f"#define {prefix}_NUM {pin_literal} /* @pinbridge pin={pin_num} net={safe_net_tag} */")
         lines.append(f"#define {prefix}_PACKAGE_PIN {pin_literal}")
         if is_sw_gpio:
             gpio_info = _parse_gpio_port_bit(pin_name)
@@ -1524,9 +1553,11 @@ def generate_firmware_bundle(
     hal_target: str = "generic",
 ) -> dict[str, Any]:
     """端到端分析 .eprj3 工程，执行分级安全门禁并写出 board_pins.h、bringup_test.c 与 report.md。"""
+    from .hal_adapters import SUPPORTED_HAL_TARGETS
+
     hal_norm = (hal_target or "generic").strip().lower()
-    if hal_norm not in {"generic", "stm32"}:
-        raise ValueError(f"不支持的 HAL 目标: {hal_target}（仅支持 generic 或 stm32）")
+    if hal_norm not in SUPPORTED_HAL_TARGETS:
+        raise ValueError(f"不支持的 HAL 目标: {hal_target}（仅支持 {', '.join(SUPPORTED_HAL_TARGETS)}）")
     analysis = analyze_project(project_path, mcu_designator=mcu_designator, board=board)
     override_summary: dict[str, Any] = {"applied_count": 0, "stale_count": 0, "excluded_count": 0, "stale_pins": []}
     resolved_overrides = (
@@ -1645,12 +1676,28 @@ def generate_firmware_bundle(
 
     committed_code_files: dict[str, str] = {}
     preserved_user_hal_files: list[str] = []
-    use_hal_hdr = hal_norm == "stm32"
+    use_hal_hdr = hal_norm != "generic"
     hal_header_text = ""
+    hal_source_text = ""
+    hal_verification: dict[str, Any] | None = None
     if use_hal_hdr:
-        from .hal_adapters import render_pinbridge_hal_h
+        from .hal_adapters import (
+            render_ch32_hal_c,
+            render_esp32_hal_c,
+            render_pinbridge_hal_h,
+            render_stc51_hal_c,
+            render_stm32_hal_c,
+        )
 
         hal_header_text = render_pinbridge_hal_h(analysis)
+        if hal_norm == "stm32":
+            hal_source_text = render_stm32_hal_c(analysis)
+        elif hal_norm == "stc51":
+            hal_source_text = render_stc51_hal_c(analysis)
+        elif hal_norm == "esp32":
+            hal_source_text = render_esp32_hal_c(analysis)
+        elif hal_norm == "ch32":
+            hal_source_text = render_ch32_hal_c(analysis)
     with ExitStack() as stack:
         stage = _FirmwareStage(stack, out_path, header_text)
         stage.write()
@@ -1695,6 +1742,22 @@ def generate_firmware_bundle(
                 syntax_res["errors"] = list(syntax_res.get("errors") or []) + constraint_res["errors"]
                 syntax_res["ok"] = False
                 syntax_res["verification_level"] = "failed"
+            if use_hal_hdr:
+                from .verifier import verify_hal_source
+
+                hal_verification = verify_hal_source(
+                    hal_source_text,
+                    hal_norm,
+                    analysis,
+                    header_text=header_text,
+                    hal_header_text=hal_header_text,
+                    out_dir=stage.directory,
+                )
+                syntax_res["hal_verification"] = hal_verification
+                if not hal_verification["ok"]:
+                    syntax_res["errors"] = list(syntax_res.get("errors") or []) + hal_verification["errors"]
+                    syntax_res["ok"] = False
+                    syntax_res["verification_level"] = "failed"
             if use_llm_source and llm_summary is not None:
                 llm_summary["source_ok"] = bool(syntax_res.get("ok")) and not source_fb
                 llm_summary["source_fallback"] = source_fb
@@ -1708,6 +1771,11 @@ def generate_firmware_bundle(
             hal_target=hal_norm,
             override_summary=override_summary,
         )
+        if hal_verification is not None and hal_norm == "stc51" and hal_verification.get("compiler_checked"):
+            verification_breakdown["target_sdk_build"]["toolchain"] = hal_verification.get("compiler")
+            verification_breakdown["target_sdk_build"]["display"] = (
+                "已生成 hal/stc51_hal.c 并通过宿主 sdcc -c 编译（非实物烧录/实板测试）"
+            )
         preserved_previous_files: list[str] = []
         if verify_res.get("ok") and syntax_res.get("ok"):
             _commit_files_transactional(header_file, header_text, source_file, source_text)
@@ -1715,8 +1783,9 @@ def generate_firmware_bundle(
             committed_code_files["source"] = str(source_file)
             if use_hal_hdr:
                 from .hal_adapters import (
+                    render_ch32_makefile_example,
+                    render_esp32_cmake_example,
                     render_generic_hal_c,
-                    render_stm32_hal_c,
                     render_stm32_makefile_example,
                     write_hal_file_protected,
                 )
@@ -1726,17 +1795,47 @@ def generate_firmware_bundle(
                 committed_code_files["hal_header"] = str(hal_h_file)
 
                 hal_dir = out_path / "hal"
-                stm32_res = write_hal_file_protected(hal_dir / "stm32_hal.c", render_stm32_hal_c(analysis))
+                hal_results = []
                 generic_res = write_hal_file_protected(hal_dir / "generic.c", render_generic_hal_c(analysis))
-                mk_res = write_hal_file_protected(
-                    hal_dir / "Makefile.stm32.example",
-                    render_stm32_makefile_example(analysis),
-                    comment_style="make",
-                )
-                committed_code_files["hal_stm32"] = stm32_res["path"]
                 committed_code_files["hal_generic"] = generic_res["path"]
-                committed_code_files["hal_makefile"] = mk_res["path"]
-                for hr in (stm32_res, generic_res, mk_res):
+                hal_results.append(generic_res)
+
+                if hal_norm == "stm32":
+                    stm32_res = write_hal_file_protected(hal_dir / "stm32_hal.c", hal_source_text)
+                    mk_res = write_hal_file_protected(
+                        hal_dir / "Makefile.stm32.example",
+                        render_stm32_makefile_example(analysis),
+                        comment_style="make",
+                    )
+                    committed_code_files["hal_stm32"] = stm32_res["path"]
+                    committed_code_files["hal_makefile"] = mk_res["path"]
+                    hal_results.extend([stm32_res, mk_res])
+                elif hal_norm == "stc51":
+                    stc_res = write_hal_file_protected(hal_dir / "stc51_hal.c", hal_source_text)
+                    committed_code_files["hal_stc51"] = stc_res["path"]
+                    hal_results.append(stc_res)
+                elif hal_norm == "esp32":
+                    esp_res = write_hal_file_protected(hal_dir / "esp32_hal.c", hal_source_text)
+                    cmake_res = write_hal_file_protected(
+                        hal_dir / "CMakeLists.txt.esp32.example",
+                        render_esp32_cmake_example(analysis),
+                        comment_style="make",
+                    )
+                    committed_code_files["hal_esp32"] = esp_res["path"]
+                    committed_code_files["hal_esp32_cmake"] = cmake_res["path"]
+                    hal_results.extend([esp_res, cmake_res])
+                elif hal_norm == "ch32":
+                    ch32_res = write_hal_file_protected(hal_dir / "ch32_hal.c", hal_source_text)
+                    committed_code_files["hal_ch32"] = ch32_res["path"]
+                    ch32_mk_res = write_hal_file_protected(
+                        hal_dir / "Makefile.ch32.example",
+                        render_ch32_makefile_example(analysis),
+                        comment_style="make",
+                    )
+                    committed_code_files["hal_ch32_makefile"] = ch32_mk_res["path"]
+                    hal_results.extend([ch32_res, ch32_mk_res])
+
+                for hr in hal_results:
                     if hr["preserved_user_file"]:
                         preserved_user_hal_files.append(Path(hr["written_path"]).name)
         else:
@@ -1881,7 +1980,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", required=True, help="产物输出目录")
     parser.add_argument("--mcu", help="手动指定主控芯片位号（如 U1）")
     parser.add_argument("--allow-warnings", action="store_true", help="仅人工放行 MCU_UNCONNECTED_SUSPECT 解析疑虑")
-    parser.add_argument("--hal", choices=("generic", "stm32"), default="generic", help="HAL 适配层输出目标（默认 generic）")
+    from .hal_adapters import SUPPORTED_HAL_TARGETS
+
+    parser.add_argument("--hal", choices=SUPPORTED_HAL_TARGETS, default="generic", help="HAL 适配层输出目标（默认 generic）")
     args = parser.parse_args(argv)
 
     result = generate_firmware_bundle(

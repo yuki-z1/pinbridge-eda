@@ -114,7 +114,8 @@ def sanitize_override_entries(
         if p.get("net") is not None and p.get("role") != "POWER"
     }
     clean_entries: dict[str, dict[str, Any]] = {}
-    for item in raw_entries or []:
+    iterable_entries = raw_entries if isinstance(raw_entries, (list, tuple)) else ()
+    for item in iterable_entries:
         if not isinstance(item, dict):
             continue
         pin_num = str(item.get("pin_num") or "").strip()
@@ -244,14 +245,21 @@ def build_pin_review_rows(
         if exclude_bringup:
             excluded_bringup_count += 1
 
+        raw_peers = pin.get("peers") if isinstance(pin.get("peers"), list) else []
+        dict_peers = [peer for peer in raw_peers if isinstance(peer, dict)]
         peers = [
             f"{peer.get('designator', '')}.{peer.get('pin_num', '')}"
-            for peer in (pin.get("peers") or [])[:3]
+            for peer in dict_peers[:3]
             if peer.get("designator")
         ]
         target_part = next(
-            (str(peer.get("designator") or "") for peer in (pin.get("peers") or []) if peer.get("designator")),
+            (str(peer.get("designator") or "") for peer in dict_peers if peer.get("designator")),
             mcu_des,
+        )
+        is_sw_gpio = (
+            bool(pin["software_gpio"])
+            if "software_gpio" in pin
+            else role not in {"POWER", "RESET_BOOT", "CLOCK", "SWD", "USB", "RF", "ANALOG"}
         )
 
         rows.append(
@@ -264,7 +272,7 @@ def build_pin_review_rows(
                 "auto_polarity": auto_pol,
                 "active_polarity": pol,
                 "exclude_bringup": exclude_bringup,
-                "software_gpio": bool(pin.get("software_gpio", True)),
+                "software_gpio": is_sw_gpio,
                 "user_overridden": user_overridden,
                 "review_status": review_status,
                 "stale_reason_zh": stale_reason_zh,

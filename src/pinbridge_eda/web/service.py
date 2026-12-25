@@ -224,8 +224,21 @@ def list_public_examples() -> list[dict[str, Any]]:
     return out
 
 
-def probe_eda_status() -> dict[str, Any]:
-    """轻量探测本机嘉立创EDA专业版/国际版 CLI 与当前活跃会话（区分主页面与已打开工程）。"""
+_EDA_PROBE_LOCK = threading.Lock()
+_EDA_PROBE_CACHE: tuple[float, tuple[Any, ...], dict[str, Any]] | None = None
+_EDA_PROBE_TTL_SEC = 3.0
+
+
+def _copy_eda_status(status: dict[str, Any]) -> dict[str, Any]:
+    copied = dict(status)
+    sessions = status.get("sessions")
+    copied["sessions"] = [dict(s) if isinstance(s, dict) else s for s in sessions] if isinstance(sessions, list) else []
+    return copied
+
+
+def probe_eda_status(probe: bool = False) -> dict[str, Any]:
+    """轻量探测本机嘉立创EDA专业版/国际版 CLI 与当前活跃会话（默认静态免弹窗，显式 probe=True 才执行子进程）。"""
+    global _EDA_PROBE_CACHE
     cli = find_lceda_cli()
     if cli is None:
         return {
@@ -236,67 +249,94 @@ def probe_eda_status() -> dict[str, Any]:
             "version": None,
             "sessions": [],
             "active_session_id": None,
+            "probed": False,
             "message": "未在本机检测到嘉立创EDA专业版/国际版 CLI（可离线使用工作台）",
         }
 
-    version_str: str | None = None
-    try:
-        help_res = run_cli_command(cli, ["--help"], expect_json=False, timeout_sec=6)
-        first_line = (help_res.get("stdout_preview") or [""])[0]
-        m = _VER_RE.search(first_line)
-        version_str = m.group(1) if m else (first_line[:32] or None)
-    except Exception:  # noqa: BLE001
-        version_str = None
+    cache_key = (str(cli), id(run_cli_command), id(list_sessions))
+    if not probe:
+        cached = _EDA_PROBE_CACHE
+        if cached is not None and (time.monotonic() - cached[0]) < _EDA_PROBE_TTL_SEC and cached[1] == cache_key:
+            return _copy_eda_status(cached[2])
+        return {
+            "cli_found": True,
+            "connected": False,
+            "client_running": False,
+            "home_only": False,
+            "version": None,
+            "sessions": [],
+            "active_session_id": None,
+            "probed": False,
+            "message": "已检测到本地嘉立创客户端（默认离线免弹窗，点击顶部状态可检测连接）",
+        }
 
-    sessions: list[dict[str, Any]] = []
-    active_sid: str | None = None
-    connected = False
-    client_running = False
-    home_only = False
-    msg = "嘉立创客户端未启动（点定位可自动拉起，离线解析照常可用）"
-    try:
-        sessions = list_sessions()
-        alive_sessions = [
-            sess
-            for sess in sessions
-            if isinstance(sess, dict) and sess.get("sessionId") and sess.get("status") != "closed"
-        ]
-        client_running = bool(alive_sessions)
-        project_session = find_matching_session(alive_sessions, None)
-        if project_session is not None:
-            active_sid = str(project_session["sessionId"])
-            connected = True
-            msg = f"嘉立创 {version_str or ''} 已连接（工程就绪）".strip()
-        elif client_running:
-            home_only = True
-            msg = f"嘉立创 {version_str or ''} 在主页面（点定位可自动打开工程）".strip()
-    except (LcedaBridgeError, OSError, Exception):  # noqa: BLE001
+    with _EDA_PROBE_LOCK:
+        cached = _EDA_PROBE_CACHE
+        if cached is not None and (time.monotonic() - cached[0]) < _EDA_PROBE_TTL_SEC and cached[1] == cache_key:
+            return _copy_eda_status(cached[2])
+
+        version_str: str | None = None
+        try:
+            help_res = run_cli_command(cli, ["--help"], expect_json=False, timeout_sec=6)
+            first_line = (help_res.get("stdout_preview") or [""])[0]
+            m = _VER_RE.search(first_line)
+            version_str = m.group(1) if m else (first_line[:32] or None)
+        except Exception:  # noqa: BLE001
+            version_str = None
+
+        sessions: list[dict[str, Any]] = []
+        active_sid: str | None = None
         connected = False
         client_running = False
         home_only = False
         msg = "嘉立创客户端未启动（点定位可自动拉起，离线解析照常可用）"
+        try:
+            sessions = list_sessions()
+            alive_sessions = [
+                sess
+                for sess in sessions
+                if isinstance(sess, dict) and sess.get("sessionId") and sess.get("status") != "closed"
+            ]
+            client_running = bool(alive_sessions)
+            project_session = find_matching_session(alive_sessions, None)
+            if project_session is not None:
+                active_sid = str(project_session["sessionId"])
+                connected = True
+                msg = f"嘉立创 {version_str or ''} 已连接（工程就绪）".strip()
+            elif client_running:
+                home_only = True
+                msg = f"嘉立创 {version_str or ''} 在主页面（点定位可自动打开工程）".strip()
+        except (LcedaBridgeError, OSError, Exception):  # noqa: BLE001
+            connected = False
+            client_running = False
+            home_only = False
+            msg = "嘉立创客户端未启动（点定位可自动拉起，离线解析照常可用）"
 
-    return {
-        "cli_found": True,
-        "connected": connected,
-        "client_running": client_running,
-        "home_only": home_only,
-        "version": version_str,
-        "sessions": sessions,
-        "active_session_id": active_sid,
-        "message": msg,
-    }
+        result = {
+            "cli_found": True,
+            "connected": connected,
+            "client_running": client_running,
+            "home_only": home_only,
+            "version": version_str,
+            "sessions": sessions,
+            "active_session_id": active_sid,
+            "probed": True,
+            "message": msg,
+        }
+        _EDA_PROBE_CACHE = (time.monotonic(), cache_key, _copy_eda_status(result))
+        return result
 
 
-def get_status() -> dict[str, Any]:
+def get_status(probe: bool = False) -> dict[str, Any]:
     """返回工作台全局就绪状态、EDA 连接、公开样例、最近工程与当前生效模型。"""
     models_pub = _public_models(load_models_store())
     compiler = _detect_c_compiler()
-    eda_status = probe_eda_status()
+    eda_status = probe_eda_status(probe=probe)
     active_model = models_pub.get("active")
     return {
         "ok": True,
         "service_ready": True,
+        "offline_ready": True,
         "readonly_notice": "本地只读 · 不上传工程文件",
         "app_dir": str(_repo_root().resolve()),
         "eda": eda_status,
@@ -1394,6 +1434,11 @@ def run_generate(
             "verify_trace_raw": trace_raw,
             **({"pinbridge_hal_h": _read_opt("hal_header")} if files_map.get("hal_header") else {}),
             **({"hal_stm32_c": _read_opt("hal_stm32")} if files_map.get("hal_stm32") else {}),
+            **({"hal_stc51_c": _read_opt("hal_stc51")} if files_map.get("hal_stc51") else {}),
+            **({"hal_esp32_c": _read_opt("hal_esp32")} if files_map.get("hal_esp32") else {}),
+            **({"hal_esp32_cmake": _read_opt("hal_esp32_cmake")} if files_map.get("hal_esp32_cmake") else {}),
+            **({"hal_ch32_c": _read_opt("hal_ch32")} if files_map.get("hal_ch32") else {}),
+            **({"hal_ch32_makefile": _read_opt("hal_ch32_makefile")} if files_map.get("hal_ch32_makefile") else {}),
             **({"hal_generic_c": _read_opt("hal_generic")} if files_map.get("hal_generic") else {}),
             **({"hal_makefile": _read_opt("hal_makefile")} if files_map.get("hal_makefile") else {}),
         },
@@ -1470,6 +1515,11 @@ def build_export_zip(payload: dict[str, Any]) -> tuple[str, bytes]:
 
     _ALLOWED_HAL_ZIP_PATHS = frozenset({
         "hal/stm32_hal.c",
+        "hal/stc51_hal.c",
+        "hal/esp32_hal.c",
+        "hal/CMakeLists.txt.esp32.example",
+        "hal/ch32_hal.c",
+        "hal/Makefile.ch32.example",
         "hal/generic.c",
         "hal/Makefile.stm32.example",
     })

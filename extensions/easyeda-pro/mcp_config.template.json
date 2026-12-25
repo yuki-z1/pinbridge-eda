@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "pinbridge-eda": {
+      "command": "<PYTHON_EXECUTABLE>",
+      "args": ["-B", "-m", "pinbridge_eda", "mcp"],
+      "env": {
+        "PYTHONPATH": "<PINBRIDGE_REPO_ROOT>/src",
+        "PYTHONDONTWRITEBYTECODE": "1"
+      }
+    }
+  }
+}

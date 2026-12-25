@@ -199,6 +199,41 @@ pinbridge_log("excluded PIN_SPI1_CS_NUM pinbridge_spi_probe(7)");
                 ok_res = verify_bringup_source_constraints(decl + "gpio_set_level(GPIO_NUM_5, 1);", self.mcu)
                 self.assertTrue(ok_res["ok"], ok_res)
 
+    def test_wch_spl_and_8051_sfr_constraints(self) -> None:
+        """拦截 WCH SPL GPIO_* 与 8051 SFR 直接位/端口操作命中已排除脚或未知极性 LED。"""
+        ch_mcu = {
+            "name": "CH32V203C8T6",
+            "pins": [
+                {"pin_num": "14", "pin_name": "PA4", "net": "RELAY_EN", "role": "GPIO", "software_gpio": True, "exclude_from_bringup": True},
+                {"pin_num": "15", "pin_name": "PA5", "net": "LED_UNK", "role": "LED", "active_polarity": "UNKNOWN", "software_gpio": True},
+            ],
+        }
+        for bad_call in (
+            "GPIO_WriteBit(GPIOA, GPIO_Pin_4, Bit_SET);",
+            "GPIO_SetBits(GPIOA, GPIO_Pin_4 | GPIO_Pin_6);",
+            "GPIO_Write(GPIOA, 0x0010);",
+            "GPIO_InitTypeDef s; s.GPIO_Pin = GPIO_Pin_4; s.GPIO_Mode = GPIO_Mode_Out_PP; GPIO_Init(GPIOA, &s);",
+            "GPIO_InitTypeDef s = { .GPIO_Pin = GPIO_Pin_5, .GPIO_Mode = GPIO_Mode_Out_PP }; GPIO_Init(GPIOA, &s);",
+        ):
+            res = verify_bringup_source_constraints(bad_call, ch_mcu)
+            self.assertFalse(res["ok"], (bad_call, res))
+        # 输入读取未知极性 LED 不误报
+        safe_in = "GPIO_InitTypeDef s = { .GPIO_Pin = GPIO_Pin_5, .GPIO_Mode = GPIO_Mode_IPU }; GPIO_Init(GPIOA, &s); GPIO_ReadInputDataBit(GPIOA, GPIO_Pin_5);"
+        self.assertTrue(verify_bringup_source_constraints(safe_in, ch_mcu)["ok"])
+
+        stc_mcu = {
+            "name": "STC89C52RC",
+            "pins": [
+                {"pin_num": "1", "pin_name": "P1.0", "net": "BUZZ", "role": "GPIO", "software_gpio": True, "exclude_from_bringup": True},
+                {"pin_num": "3", "pin_name": "P1.2", "net": "LED_UNK", "role": "LED", "active_polarity": "UNKNOWN", "software_gpio": True},
+            ],
+        }
+        for bad_sfr in ("P1_0 = 0;", "P1 |= (1U << 0);", "P1 &= ~(1U << 2);", "P1 = 0xFF;"):
+            res = verify_bringup_source_constraints(bad_sfr, stc_mcu)
+            self.assertFalse(res["ok"], (bad_sfr, res))
+        # 未命中的位操作不误报
+        self.assertTrue(verify_bringup_source_constraints("P1 |= (1U << 7);", stc_mcu)["ok"])
+
 
 def _make_sample_board(root: Path, with_case_fault: bool = False) -> Path:
     """构造带完整主控与 LED/按键的干净合成工程。"""
@@ -1812,6 +1847,242 @@ ACTIVE
         self.assertIn("无可核验信号脚", zero_bd["netlist_coverage"]["display"])
         self.assertNotIn("100%", zero_bd["netlist_coverage"]["display"])
         self.assertEqual(zero_bd["c_syntax"]["status"], "static_only")
+
+    def test_parse_gpio_port_bit_io_and_hyphen_separators(self) -> None:
+        from pinbridge_eda.verifier import parse_gpio_port_bit
+
+        self.assertEqual(parse_gpio_port_bit("IO4"), ("GPIO", 4))
+        self.assertEqual(parse_gpio_port_bit("IO04"), ("GPIO", 4))
+        self.assertEqual(parse_gpio_port_bit("IO48"), ("GPIO", 48))
+        self.assertEqual(parse_gpio_port_bit("PA0-WKUP"), ("GPIOA", 0))
+        self.assertEqual(parse_gpio_port_bit("PC13-TAMPER-RTC"), ("GPIOC", 13))
+        self.assertEqual(parse_gpio_port_bit("PB3(JTDO)"), ("GPIOB", 3))
+        for bad in ("VDD_IO1", "VCC_IO2", "SDIO0", "SWDIO"):
+            self.assertIsNone(parse_gpio_port_bit(bad), bad)
+
+    def test_verifier_gpio_pin_all_esp_gpio_config_alias_and_io034(self) -> None:
+        from pinbridge_eda.verifier import verify_bringup_source_constraints
+
+        stm_mcu = {
+            "name": "STM32F103C8T6",
+            "pins": [
+                {
+                    "pin_num": "14",
+                    "pin_name": "PA4",
+                    "net": "CTRL_LED",
+                    "role": "LED",
+                    "active_polarity": "ACTIVE_LOW",
+                    "exclude_from_bringup": True,
+                }
+            ],
+        }
+        c99_agg = (
+            "extern void HAL_GPIO_Init(int, void *);\n"
+            "#define GPIOA 1\n"
+            "GPIO_InitTypeDef cfg = { .Pin = GPIO_PIN_All, .Mode = GPIO_MODE_OUTPUT_PP };\n"
+            "HAL_GPIO_Init(GPIOA, &cfg);\n"
+        )
+        res_all = verify_bringup_source_constraints(c99_agg, stm_mcu)
+        self.assertFalse(res_all["ok"], res_all)
+        self.assertIn("EXCLUDED_PIN_USED", res_all["error_codes"])
+
+        alias_src = (
+            "#define PIN_CTRL_LED_NUM 14\n"
+            "#define MY_HIDDEN_PIN PIN_CTRL_LED_NUM\n"
+            "pinbridge_gpio_write(MY_HIDDEN_PIN, 1);\n"
+        )
+        hdr = "#define PIN_CTRL_LED_NUM 14 /* @pinbridge pin=14 net=CTRL_LED */\n"
+        res_alias = verify_bringup_source_constraints(alias_src, stm_mcu, header_text=hdr)
+        self.assertFalse(res_alias["ok"], res_alias)
+        self.assertIn("EXCLUDED_PIN_USED", res_alias["error_codes"])
+
+        esp_mcu = {
+            "name": "ESP32",
+            "pins": [
+                {"pin_num": "6", "pin_name": "IO034", "net": "LED_IO34", "role": "LED", "active_polarity": "ACTIVE_HIGH"}
+            ],
+        }
+        esp_out = (
+            "gpio_config_t cfg = { .pin_bit_mask = (1ULL << 34), .mode = GPIO_MODE_OUTPUT };\n"
+            "gpio_config(&cfg);\n"
+        )
+        res_esp_out = verify_bringup_source_constraints(esp_out, esp_mcu)
+        self.assertFalse(res_esp_out["ok"], res_esp_out)
+        self.assertIn("L4_INPUT_ONLY_PIN_OUTPUT", res_esp_out["error_codes"])
+
+        esp_bit64 = (
+            "gpio_config_t cfg = { .pin_bit_mask = BIT64(34), .mode = GPIO_MODE_OUTPUT };\n"
+            "gpio_config(&cfg);\n"
+        )
+        self.assertIn("L4_INPUT_ONLY_PIN_OUTPUT", verify_bringup_source_constraints(esp_bit64, esp_mcu)["error_codes"])
+
+        esp_in = (
+            "gpio_config_t cfg = { .pin_bit_mask = (1ULL << 34), .mode = GPIO_MODE_INPUT };\n"
+            "gpio_config(&cfg);\n"
+        )
+        self.assertTrue(verify_bringup_source_constraints(esp_in, esp_mcu)["ok"])
+
+        esp_num = "gpio_set_level(GPIO_NUM_34, 1);\n"
+        self.assertIn("L4_INPUT_ONLY_PIN_OUTPUT", verify_bringup_source_constraints(esp_num, esp_mcu)["error_codes"])
+
+    def test_verifier_signed_shift31_casts_and_orphan_gpio_prefix(self) -> None:
+        from pinbridge_eda.verifier import _parse_gpio_mask_expr, verify_generated_header
+
+        self.assertEqual(_parse_gpio_mask_expr("1 << 31"), (False, None, "GPIO_MASK_WIDTH_OVERFLOW"))
+        self.assertEqual(_parse_gpio_mask_expr("((uint32_t)1 << 31)"), (True, 1 << 31, None))
+        self.assertEqual(_parse_gpio_mask_expr("((uint64_t)1 << 37)"), (True, 1 << 37, None))
+
+        mcu = {
+            "pins": [
+                {"pin_num": "10", "pin_name": "PA0", "net": "LED1", "role": "LED", "software_gpio": True}
+            ]
+        }
+        header = (
+            "#ifndef BOARD_PINS_H\n"
+            "#define BOARD_PINS_H\n"
+            "#define PIN_LED1_NUM 10 /* @pinbridge pin=10 net=LED1 */\n"
+            "#define PIN_LED1_PACKAGE_PIN 10u\n"
+            "#define PIN_LED1_GPIO_PORT \"GPIOA\"\n"
+            "#define PIN_LED1_GPIO_BIT 0u\n"
+            "#define PIN_LED1_GPIO_MASK (1u << 0)\n"
+            "#define LED1_TYPO_GPIO_PORT \"GPIOA\"\n"
+            "#define LED1_TYPO_GPIO_MASK (1u << 40)\n"
+            "#endif\n"
+        )
+        res = verify_generated_header(header, mcu)
+        self.assertFalse(res["ok"], res)
+        self.assertTrue(any("UNVERIFIED_GPIO_MACRO" in e for e in res["errors"]), res["errors"])
+
+    def test_verifier_paren_alias_header_gpio_config_and_breakdown_isolation(self) -> None:
+        from pinbridge_eda.firmware_gen import build_verification_breakdown
+        from pinbridge_eda.verifier import parse_gpio_port_bit, verify_bringup_source_constraints
+
+        # 1. 带括号宏别名（.c 与头文件定义）均不可绕过 EXCLUDED_PIN_USED / L4_INPUT_ONLY_PIN_OUTPUT
+        stm_mcu = {
+            "name": "STM32F103C8T6",
+            "pins": [
+                {
+                    "pin_num": "14",
+                    "pin_name": "PA4",
+                    "net": "CTRL_LED",
+                    "role": "LED",
+                    "active_polarity": "ACTIVE_LOW",
+                    "exclude_from_bringup": True,
+                }
+            ],
+        }
+        hdr_stm = (
+            "#define PIN_CTRL_LED_NUM 14 /* @pinbridge pin=14 net=CTRL_LED */\n"
+            "#define PIN_CTRL_LED_GPIO_BIT 4u\n"
+            "#define HDR_ALIAS_PIN (PIN_CTRL_LED_NUM)\n"
+        )
+        res_c_paren = verify_bringup_source_constraints(
+            "#define MY_HIDDEN_PIN (PIN_CTRL_LED_NUM)\npinbridge_gpio_write(MY_HIDDEN_PIN, 1);\n",
+            stm_mcu,
+            header_text=hdr_stm,
+        )
+        self.assertIn("EXCLUDED_PIN_USED", res_c_paren["error_codes"], res_c_paren)
+
+        res_hdr_paren = verify_bringup_source_constraints(
+            "pinbridge_gpio_write(HDR_ALIAS_PIN, 1);\n",
+            stm_mcu,
+            header_text=hdr_stm,
+        )
+        self.assertIn("EXCLUDED_PIN_USED", res_hdr_paren["error_codes"], res_hdr_paren)
+
+        # 确认 PIN_PA4_GPIO_BIT=4u 不会误撞另一个 pin_num="4" 的排除脚
+        stm_collision = {
+            "name": "STM32F103C8T6",
+            "pins": [
+                {"pin_num": "4", "pin_name": "PC15", "net": "EXC4", "role": "GPIO", "exclude_from_bringup": True},
+                {"pin_num": "14", "pin_name": "PA4", "net": "OK_PA4", "role": "GPIO", "exclude_from_bringup": False},
+            ],
+        }
+        hdr_collision = (
+            "#define PIN_EXC4_NUM 4 /* @pinbridge pin=4 net=EXC4 */\n"
+            "#define PIN_OK_PA4_NUM 14 /* @pinbridge pin=14 net=OK_PA4 */\n"
+            "#define PIN_OK_PA4_GPIO_BIT 4u\n"
+        )
+        res_no_collision = verify_bringup_source_constraints(
+            "pinbridge_gpio_write(PIN_OK_PA4_GPIO_BIT, 1);\n",
+            stm_collision,
+            header_text=hdr_collision,
+        )
+        self.assertTrue(res_no_collision["ok"], res_no_collision)
+
+        # 2. ESP-IDF 带括号别名与 gpio_config 引用头文件宏/GPIO_NUM_34 均须拦截，GPIO_MODE_INPUT 放行
+        esp_mcu = {
+            "name": "ESP32",
+            "pins": [
+                {"pin_num": "6", "pin_name": "IO034", "net": "LED_IO34", "role": "LED", "active_polarity": "ACTIVE_HIGH"}
+            ],
+        }
+        hdr_esp = (
+            "#define PIN_LED_IO34_NUM 6 /* @pinbridge pin=6 net=LED_IO34 */\n"
+            "#define PIN_LED_IO34_GPIO_PORT \"GPIO\"\n"
+            "#define PIN_LED_IO34_GPIO_BIT 34u\n"
+            "#define PIN_LED_IO34_GPIO_MASK (1ULL << 34)\n"
+        )
+        res_esp_paren = verify_bringup_source_constraints(
+            "#define MY_GPIO (GPIO_NUM_34)\ngpio_set_level(MY_GPIO, 1);\n",
+            esp_mcu,
+            header_text=hdr_esp,
+        )
+        self.assertIn("L4_INPUT_ONLY_PIN_OUTPUT", res_esp_paren["error_codes"], res_esp_paren)
+
+        for mask_expr in (
+            "PIN_LED_IO34_GPIO_MASK",
+            "(1ULL << PIN_LED_IO34_GPIO_BIT)",
+            "(1ULL << GPIO_NUM_34)",
+            "BIT64(GPIO_NUM_34)",
+        ):
+            src_out = f"gpio_config_t cfg = {{ .pin_bit_mask = {mask_expr}, .mode = GPIO_MODE_OUTPUT }};\ngpio_config(&cfg);\n"
+            res_out = verify_bringup_source_constraints(src_out, esp_mcu, header_text=hdr_esp)
+            self.assertIn("L4_INPUT_ONLY_PIN_OUTPUT", res_out["error_codes"], (mask_expr, res_out))
+            src_in = f"gpio_config_t cfg = {{ .pin_bit_mask = {mask_expr}, .mode = GPIO_MODE_INPUT }};\ngpio_config(&cfg);\n"
+            res_in = verify_bringup_source_constraints(src_in, esp_mcu, header_text=hdr_esp)
+            self.assertTrue(res_in["ok"], (mask_expr, res_in))
+
+        # 3. parse_gpio_port_bit 连字符反序别名与电源防误判
+        self.assertEqual(parse_gpio_port_bit("BOOT1-PB2"), ("GPIOB", 2))
+        self.assertEqual(parse_gpio_port_bit("WKUP-PA0"), ("GPIOA", 0))
+        for bad in ("VDD-IO1", "VCC-IO2", "AVDD-IO0", "VDD_IO1", "VCC_IO2"):
+            self.assertIsNone(parse_gpio_port_bit(bad), bad)
+
+        # 4. 7 行矩阵第 1 行在物理脚 100% 覆盖且仅存在 GPIO 错误时保持 pass，真网表错误仍 fail
+        dummy_analysis = {"mcu": {"designator": "U1", "name": "STM32F103C8T6", "pins": []}}
+        bd_gpio_only = build_verification_breakdown(
+            dummy_analysis,
+            verify_res={
+                "ok": False,
+                "checked_pins": 39,
+                "expected_signal_pins": 39,
+                "signal_coverage": 1.0,
+                "coverage_applicable": True,
+                "coverage_display": "100.0% (39/39)",
+                "gpio_mapping": {"checked": 28, "incomplete": 2, "omitted": 0, "errors": 2, "skipped_unmapped": 0},
+                "errors": ["INCOMPLETE_GPIO_MAPPING: PIN_SWIO 缺少完整三元组"],
+            },
+            syntax_res={"ok": True, "compiler_checked": True, "compiler": "sdcc"},
+        )
+        self.assertEqual(bd_gpio_only["netlist_coverage"]["status"], "pass")
+        self.assertEqual(bd_gpio_only["gpio_mapping"]["status"], "fail")
+
+        bd_net_err = build_verification_breakdown(
+            dummy_analysis,
+            verify_res={
+                "ok": False,
+                "checked_pins": 39,
+                "expected_signal_pins": 39,
+                "signal_coverage": 1.0,
+                "coverage_applicable": True,
+                "coverage_display": "100.0% (39/39)",
+                "gpio_mapping": {"checked": 28, "incomplete": 0, "omitted": 0, "errors": 0, "skipped_unmapped": 0},
+                "errors": ["NET_MISMATCH: 第 10 行网络不符"],
+            },
+            syntax_res={"ok": True, "compiler_checked": True, "compiler": "sdcc"},
+        )
+        self.assertEqual(bd_net_err["netlist_coverage"]["status"], "fail")
 
 
 if __name__ == "__main__":

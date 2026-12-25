@@ -2733,6 +2733,78 @@ class TestTopologyEngine(unittest.TestCase):
         for name in ("VDD_EN", "VDD_IO/PA0", "VCC_1/CTRL", "VDD_SENSE", "VBAT_ADC"):
             self.assertEqual(_is_strict_power_or_gnd_pin(name), (False, False), name)
 
+    def test_esp_chip_enable_vregenz_vref_and_rext_classification(self):
+        from pinbridge_eda.topology_engine import _classify_signal_role, _is_software_gpio
+
+        # ESP32 / ESP32-S3 / ESP8266 裸 EN 与 CHIP_EN 必须归 RESET_BOOT 且禁 software_gpio，且不误伤外设 EN
+        for mcu in ("ESP32-S3-WROOM-1U-N16R8", "ESP32-WROOM-32-N4", "ESP-12F(ESP8266MOD)"):
+            role = _classify_signal_role("EN", "U1_EN", ["SW1", "R1"], peers=[{"designator": "SW1"}], mcu_name=mcu)
+            self.assertEqual(role, "RESET_BOOT", mcu)
+            self.assertFalse(_is_software_gpio("EN", "U1_EN", role, mcu_name=mcu), mcu)
+        self.assertEqual(_classify_signal_role("CHIP_EN", "EN", ["R1"]), "RESET_BOOT")
+        self.assertFalse(_is_software_gpio("CHIP_EN", "EN", "RESET_BOOT"))
+        self.assertTrue(_is_software_gpio("GPIO1", "LCD_EN", "GPIO", mcu_name="ESP32-S3"))
+        self.assertTrue(_is_software_gpio("PA0", "3V3_EN", "GPIO", mcu_name="STM32F103C8T6"))
+
+        # VREGENZ -> POWER / False；VREFHIA/VREFLOA/DSI_REXT/CSI_REXT/FB_DCDC/EN_DCDC -> ANALOG / False；VREF+ 保持 POWER
+        self.assertEqual(_classify_signal_role("VREGENZ", "VREGENZ", []), "POWER")
+        self.assertFalse(_is_software_gpio("VREGENZ", "VREGENZ", "POWER"))
+        for pname in ("VREFHIA", "VREFHIB/VREFHIC", "VREFLOA", "DSI_REXT", "CSI_REXT", "FB_DCDC", "EN_DCDC"):
+            role = _classify_signal_role(pname, pname, [])
+            self.assertEqual(role, "ANALOG", pname)
+            self.assertFalse(_is_software_gpio(pname, pname, role), pname)
+        self.assertEqual(_classify_signal_role("VREF+", "VDDA", []), "POWER")
+
+    def test_usb_detect_jtag_swo_alias_crystal_led_and_typo_refinements(self):
+        from pinbridge_eda.topology_engine import (
+            _classify_signal_role,
+            _has_gpio_alias,
+            _is_software_gpio,
+            run_schematic_diagnostics,
+        )
+
+        # USB_DETCT / USB_DETECT 不得误判为 USB
+        self.assertEqual(_classify_signal_role("PB12", "USB_DETCT", []), "GPIO")
+        self.assertTrue(_is_software_gpio("PB12", "USB_DETCT", "GPIO"))
+        self.assertEqual(_classify_signal_role("PB13", "USB_DETECT", []), "GPIO")
+        self.assertEqual(_classify_signal_role("PA11", "USB_DM", []), "USB")
+        self.assertFalse(_is_software_gpio("PA11", "USB_DM", "USB"))
+
+        # SWIO / TRACESWO / JTDOTRACESWO / TDI / TDO 调试脚归 SWD
+        self.assertEqual(_classify_signal_role("PA13", "SWIO", []), "SWD")
+        self.assertFalse(_is_software_gpio("PA13", "SWIO", "SWD"))
+        self.assertEqual(_classify_signal_role("TDI", "JTAG_TDI", []), "SWD")
+        self.assertEqual(_classify_signal_role("TDO", "JTAG_TDO", []), "SWD")
+        self.assertFalse(_is_software_gpio("PB3(JTDOTRACESWO)", "SWO", "SWD"))
+
+        # 连字符与括号分隔符别名一致性
+        self.assertTrue(_has_gpio_alias("PB2-BOOT1(PB2)"))
+        self.assertTrue(_has_gpio_alias("PA0-WKUP(PA0)"))
+
+        # X1 / X2 接晶振归 CLOCK；LED_UART 优先归 LED
+        crystal = [{"designator": "Y1", "name": "20MHz", "pin_name": "OSC1"}]
+        self.assertEqual(_classify_signal_role("X1", "XTAL_1", ["Y1"], peers=crystal), "CLOCK")
+        self.assertEqual(_classify_signal_role("PA2", "LED_UART", ["D1"]), "LED")
+
+        # +/-、RS/RX、VDD/VDDA 不误报，真实拼写笔误仍告警
+        names = ("VDC1+", "VDC1-", "TWAI_RS", "TWAI_RX", "VDD_3V3", "VDDA_3V3", "UART_TX", "URAT_TX")
+        nets = {name: dict(name=name, pins=[]) for name in names}
+        issues = run_schematic_diagnostics({}, {"nets": nets})["issues"]
+        pairs = {tuple(sorted(i["targets"])) for i in issues if i["code"] == "NET_TYPO_SUSPECT"}
+        self.assertEqual(pairs, {("UART_TX", "URAT_TX")})
+
+    def test_hyphenated_power_io_and_periph_enable_not_misclassified(self):
+        from pinbridge_eda.topology_engine import _has_gpio_alias, _is_esp_chip_enable_pin
+
+        for pwr_name in ("VDD-IO1", "VCC-IO2", "AVDD-IO0"):
+            self.assertFalse(_has_gpio_alias(pwr_name), pwr_name)
+        self.assertTrue(_has_gpio_alias("BOOT1-PB2"))
+
+        for en_name, mcu in (("3V3-EN", "ESP32-S3"), ("PWR-EN", "ESP32-WROOM-32"), ("LCD-EN", "")):
+            self.assertFalse(_is_esp_chip_enable_pin(en_name, mcu), (en_name, mcu))
+        self.assertTrue(_is_esp_chip_enable_pin("EN", "ESP32-S3"))
+        self.assertTrue(_is_esp_chip_enable_pin("EN/CHIP_PU", "ESP32-S3"))
+
 
 if __name__ == "__main__":
     unittest.main()

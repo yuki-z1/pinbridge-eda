@@ -23,7 +23,7 @@
 | 页面 | 核心功能钩子 |
 | :--- | :--- |
 | `p-check`（电路体检） | `#compilerHint`（缺失 C 编译器温和提示）、`#hero`（主结论卡 + `#btnMcu` 换主控）、`#orphanCard`（空壳/缺文件真实引导卡）、`#diagList`（诊断卡）、`#canvasBox`（真实坐标 SVG 定位预览 + `#cvReset`）、`#btnSync`（同步到嘉立创画布）、`#savingCard`（SMT 省钱摘要） |
-| `p-code`（代码与报告） | `#fileList`（4 份核心产物 + 默认折叠 `#advGroupToggle`「高级功能」）、`#advBanner`（大模型免责与 Agent/Harness 引导及 Tooltip）、`#advGuideView`（未配置模型引导卡）、`#btnAdvGen`、`#traceSeg`（时间线/原始日志切换）、`#traceView`（校验轨迹时间线）、`#codeBox`（代码预览区）、`#btnCopy` / `#btnExportSingle` / `#btnExportZip` |
+| `p-code`（代码与报告） | `#fileList`（4 份核心产物 + 默认折叠 `#advGroupToggle`「高级功能」）、`#advBanner`（大模型免责与 Agent/Harness 引导及 Tooltip）、`#advGuideView`（未配置模型引导卡）、`#btnAdvGen`、`#halTargetSel`（`generic` / `stm32` 适配层选择）、`#pinReviewPanel`（引脚映射人工确认表）、`#traceSeg`（时间线/原始日志切换）、`#traceView`（校验轨迹时间线）、`#codeBox`（代码预览区）、`#btnCopy` / `#btnExportSingle` / `#btnExportZip` |
 | `p-diff`（改版对比） | `#selV1` / `#selV2`、`#btnRunDiff`、`#btnHlAll`、`#cmpKpis`、`#chgList`、`#diffCanvas`、`#diffSeg`、`#diffBox` |
 | `p-layout`（图面体检） | `#laySeg`（`sch`/`pcb` 切换）、`#laySwitch`（启用开关）、`#layBox`（含 `crop_image_url` / `crop_svg` 槽位与 `[data-croplocate]`） |
 | `p-model`（模型设置） | `#cfgList`、`#formCard`、`#formSeg`、`#pProvider` / `#pKey` / `#pGuard`、`#cId` / `#cBase` / `#cProto` / `#cKey` / `#cGuard`、`#btnSave` |
@@ -61,15 +61,23 @@
 5. **`POST /api/advanced-feature`**
    - 请求：`{ project_path, feature_id: "power_safety" | "peripheral_driver" | "bom_optimize", mcu_designator? }`
    - 返回：`{ ok, model_required, feature_id, title?, filename, content_type?, content?, model?, disclaimer?, error? }`
-5. **`POST /api/diff`**
+6. **`POST /api/diff`**
    - 请求：`{ v1_path, v2_path, highlight?, session_id? }`
    - 返回：`{ ok, v1_project, v2_project, has_semantic_changes, kpi_counts: { added, removed, modified, remapped }, component_changes[], remapped_signals[], header_patch, bom_patch, report_md, v2_layout_preview }`
-6. **`POST /api/highlight`**
+7. **`POST /api/highlight`**
    - 请求：`{ components?, pins?, nets?, session_id?, project_path? }`
    - 返回：`{ ok, offline, session_id?, highlight?, message }`
-7. **`POST /api/layout-check`**
+8. **`POST /api/layout-check`**
    - 请求：`{ project_path, kind: "sch" | "pcb" }`
    - 返回：`{ ok, kind, pcb_skipped?, items: [{ id, name, severity, hits, rule, what, fix, crop_image_url, crop_svg, crop_coord, crop_layer, target_ref }] }`
-8. **`GET /api/models` & `POST /api/models`**
+9. **`GET /api/models` & `POST /api/models`**
    - GET 返回：`{ ok, active, configured: [{ id, kind, preset, name, base_url, protocol, models[], has_key, key_masked, is_subscription }], presets[], subscription_endpoints }`
    - POST 支持 `action: "save" | "delete" | "set_active" | "check_mismatch"`；`sk-sp-` 与按量地址错配时返回 HTTP `400` 及 `{ ok: false, blocked_by_mismatch: true, mismatch }`。
+10. **`GET /api/pin-overrides` & `POST /api/pin-overrides`**
+    - 读取或持久化工程外五元组引脚确认记录（`exclude_from_bringup`、极性与角色确认，改版变更自动失效重提示）。
+11. **`POST /api/export-zip`**
+    - 按所选产物打包导出 ZIP；当含过期 AI 生成结果时执行阻断校验。
+12. **`POST /api/models/discover`**
+    - 依据所填端点与密钥拉取可用模型列表（遵循 `sk-sp-` 错配拦截）。
+13. **`POST /api/open-app-dir`**
+    - 在本机文件管理器中打开应用目录或导出目录。

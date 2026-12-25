@@ -536,7 +536,9 @@ def unpack_epru_text_to_eprj3_dir(
     default_sheet = ""
     owner_uuid = ""
     if cfg_doc:
-        owner_uuid = str(((cfg_doc.get("head") or {}).get("user") or {}).get("uuid") or "")
+        head_obj = cfg_doc.get("head")
+        user_obj = head_obj.get("user") if isinstance(head_obj, dict) else None
+        owner_uuid = str((user_obj.get("uuid") if isinstance(user_obj, dict) else "") or "")
         for outer, inner in cfg_doc["records"]:
             if outer.get("type") == "UNIVERSAL" and isinstance(inner, dict):
                 universal_cfg = inner

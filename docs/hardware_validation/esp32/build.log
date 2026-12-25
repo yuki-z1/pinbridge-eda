@@ -1,0 +1,59 @@
+=== TOOLCHAIN ===
+riscv-none-elf-gcc.exe (xPack GNU RISC-V Embedded GCC x86_64) 14.2.0
+GNU size (xPack GNU RISC-V Embedded GCC x86_64) 2.43.1
+GNU nm (xPack GNU RISC-V Embedded GCC x86_64) 2.43.1
+=== EXTERNAL SDK HEADERS (OUT-OF-TREE, NOT COPIED INTO REPO) ===
+espressif/esp-idf tag v5.4 (commit 67c1de1, Apache-2.0 License, sparse public include headers only)
+# Validation level: L5-compile (real RISC-V cross-compile to .o; NO full ESP-IDF ROM ELF link, NO hardware flash)
+=== [1/3] ESP32-C3 (RISC-V) COMPILE WITH OFFICIAL ESP-IDF v5.4 HEADERS ===
+generate --hal esp32 (Esp32c3MitBoard): ok=True | signal_coverage=100.0% (7/7)
+# Flags: -march=rv32imc_zicsr -mabi=ilp32 -std=gnu99 -O2 -Wall -Wextra -DPINBRIDGE_HAL_PROVIDED -DPINBRIDGE_HAL_ESP32 -DPINBRIDGE_NO_MAIN
+# Note: -I<WORK>/idf_compat_inc_c3 provides minimal compile-time sdkconfig.h (single-core ESP32-C3).
+COMPILE <WORK>/generated_c3/bringup_test.c -> <BUILD_DIR>/c3_bringup_test.o: exit=0 (0 errors, 0 warnings)
+COMPILE <WORK>/generated_c3/hal/esp32_hal.c -> <BUILD_DIR>/c3_esp32_hal.o: exit=0 (0 errors; 0 PinBridge warnings; 0 deprecated driver/i2c.h warnings)
+# Upstream ESP-IDF v5.4 header-only warnings in single-core stub path:
+  <ESP_IDF>/components/esp_hw_support/include/spinlock.h:74:80: warning: unused parameter 'lock' [-Wunused-parameter]
+  <ESP_IDF>/components/esp_hw_support/include/spinlock.h:74:94: warning: unused parameter 'timeout' [-Wunused-parameter]
+  <ESP_IDF>/components/esp_hw_support/include/spinlock.h:174:80: warning: unused parameter 'lock' [-Wunused-parameter]
+=== SIZE (OBJECT FILES) ===
+   text	   data	    bss	    dec	    hex	filename
+    998	      0	      0	    998	    3e6	<BUILD_DIR>/c3_bringup_test.o
+    937	      0	     52	    989	    3dd	<BUILD_DIR>/c3_esp32_hal.o
+=== DEFINED SYMBOLS (c3_bringup_test.o & c3_esp32_hal.o) ===
+00000000 T pinbridge_bringup_run
+00000326 T pinbridge_delay_ms
+0000019a T pinbridge_esp32_bind_i2c
+00000002 T pinbridge_gpio_init
+000000c4 T pinbridge_gpio_read
+00000142 T pinbridge_gpio_write
+00000266 T pinbridge_i2c_probe
+00000000 T pinbridge_log
+00000320 T pinbridge_spi_probe
+=== UNDEFINED OFFICIAL ESP-IDF v5.4 API SYMBOLS (c3_esp32_hal.o) ===
+         U gpio_config
+         U gpio_get_level
+         U gpio_set_level
+         U i2c_master_get_bus_handle
+         U i2c_master_probe
+         U vTaskDelay
+=== DISASSEMBLY CHECK: PINBRIDGE_ERR_INVALID_PIN (-3) IN c3_esp32_hal.o ===
+  18: 5575  li a0,-3
+  c0: 5575  li a0,-3
+  da: 5575  li a0,-3
+ 158: 5575  li a0,-3
+=== [2/3] CLASSIC ESP32 (ESP32-WROOM-32E) GPIO34 INPUT-ONLY NEGATIVE TEST ===
+generate --hal esp32 (Esp32Gpio34NegBoard): ok=True | signal_coverage=100.0% (4/4)
+L4_STATUS: fail ERRORS: 1 WARNINGS: 1
+  L4_ERR: INPUT_ONLY_OUTPUT_FORBIDDEN L4_ESP32_CLASSIC_INPUT_ONLY_OUTPUT (pin 6 / GPIO34 / LED_BAD)
+  L4_WARN: STRAPPING_PIN_BOOT_SENSITIVE L4_ESP32_CLASSIC_STRAPPING (pin 24 / GPIO2 / LED_OK)
+GENERATED_GPIO34_ENTRY: { PIN_LED_BAD_NUM, GPIO_NUM_34, 0, "LED_BAD" },
+GENERATED_GPIO2_ENTRY:  { PIN_LED_OK_NUM, GPIO_NUM_2, 1, "LED_OK" },
+BRINGUP_GPIO34_GUARD:   /* LED_BAD (GPIO34): input-only pin cannot drive LED output. */
+                        pinbridge_log("Input-only pin cannot drive output [MANUAL_CHECK]: LED_BAD");
+TAMPER_HAL_OK: False ERRORS: HAL_ESP32_INPUT_ONLY_OUTPUT_ENABLED: pin 6/GPIO34 (LED_BAD) can_output must be 0
+TAMPER_BRINGUP_OK: False ERRORS: L4_INPUT_ONLY_PIN_OUTPUT: line 96 gpio_set_level pin 6 (LED_BAD)
+=== [3/3] CROSS-TARGET HEADER GUARD CHECK ===
+COMPILE Esp32Gpio34NegBoard esp32_hal.c with esp32c3 headers: exit=1 (expected)
+  error: 'GPIO_NUM_34' undeclared here (not in a function)
+  error: 'GPIO_NUM_35' undeclared here (not in a function)
+# Classic ESP32 uses Xtensa LX6; Xtensa toolchain was not installed in this run, so only ESP32-C3 (RISC-V) .o compilation was executed.

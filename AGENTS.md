@@ -13,6 +13,7 @@
 - **严禁打开阅读/搜索/修改（黑名单）**：`src/`、`tests/`、`benchmarks/`、`docs/`、`setup_tools/`（黑名单仅限制人工/Agent 翻读、搜索或修改内部源码正文，不影响通过 `PYTHONPATH` 正常调用 CLI）；严禁写入用户原始工程目录（产物统一写至用户指定输出目录或 `outputs/`）。
 - **Windows PowerShell**：`$env:PYTHONPATH = "<仓库路径>\src"; python -m pinbridge_eda "<子命令>" ...`
 - **Linux / macOS**：`PYTHONPATH="<仓库路径>/src" python3 -m pinbridge_eda "<子命令>" ...`
+- **标准 MCP 接入**：亦可通过 `python -m pinbridge_eda mcp` 以零依赖标准 stdio MCP Server（JSON-RPC 2.0，支持 NDJSON 与 `Content-Length` 双帧，含 6 个工具与 3 个内置 Prompt）直接接入任意兼容 MCP 的客户端。
 - `probe --json` 退出码 `1` 且 `offline_ready: true` 表示可选客户端缺失或在线探测超时/未通过。结合 `cli_path`、`doctor`、`sch_netlist_api` 判断，离线核心链路仍可用。
 - `analyze` 退出码 `2` 仅当 `code == "MULTI_PROJECT_PARENT_DIR"` 时进入多工程发现分流，读取 `discovered_projects` 与可选的 `suggested_diff_pairs`。
 
@@ -31,7 +32,7 @@
 
 按需检查 PCB 重叠、丝印或局部图时运行 `python -m pinbridge_eda pcb-view "<工程路径>" --out-dir outputs/pcb_demo --json`。`pcb-view` 离线渲染 PCB 2D SVG 实图，按坐标初筛同面重叠与丝印压焊盘。Web 工作台可查看整板与局部异常裁剪图。模型支持看图但本轮未执行 AI 实图复核时显示 `info` 横幅，不支持或能力未知时显示 `warn`。生成 SVG 不代表 AI 已视觉复核，几何初筛后仍需原生 DRC 与人工图面复核。
 
-离线 CLI 正常生成 `board_pins.h`、`bringup_test.c`、`report.md`。模型增强生成另含实际调用轨迹 `llm_trace.json`。Web 工作台导出按所选功能含 `verify_trace.log`。故障阻断仅出 `report.md`。PCB 图面检查输出整板及按问题裁剪的局部 SVG 与 JSON。Diff 输出 `diff_report.md` 与可选 `board_pins.patch`。
+离线 CLI 正常生成 `board_pins.h`、`bringup_test.c`、`report.md`。调用模型生成另含实际调用轨迹 `llm_trace.json`。Web 工作台导出按所选功能含 `verify_trace.log`。故障阻断仅出 `report.md`。PCB 图面检查输出整板及按问题裁剪的局部 SVG 与 JSON。Diff 输出 `diff_report.md` 与可选 `board_pins.patch`。
 
 1. **三档按需取数**：写代码用 `analyze "<工程路径>" --compact --json`（~7 KB）；查电源链/稳压器/保险丝/关键器件首选 `analyze "<工程路径>" --review --json`（~10–25 KB，含 `power_summary`、`key_components`、`power_on_review`，剔除庞大坐标与导线）；仅需全量图元坐标时用完整 `analyze "<工程路径>" --json`。
 2. **异常分级处置与草稿/通电解耦边界**：
@@ -72,7 +73,11 @@
   - `src/pinbridge_eda/epro2_loader.py`：`.epro2` / `.epru` 压缩包安全解包与格式校验
 - **拓扑、固件、校验与桥接**：
   - `src/pinbridge_eda/topology_engine.py`：原理图网表拓扑恢复、MCU 引脚角色识别、假连接与通电前体检（`analyze_project`）
-  - `src/pinbridge_eda/firmware_gen.py`：`board_pins.h` / `bringup_test.c` / `report.md` 生成与人话 DRC 转译
+  - `src/pinbridge_eda/firmware_gen.py`：`board_pins.h` / `bringup_test.c` / `report.md` 生成、7 行分项验证矩阵与人话 DRC 转译
+  - `src/pinbridge_eda/hal_adapters.py`：独立 HAL 适配层（5 套后端：`generic` / `stm32` / `stc51` / `esp32` / `ch32`，含端口时钟使能、ESP-IDF v5 `i2c_master.h` 条件编译、`Makefile.ch32.example`、`Makefile.stm32.example`、`CMakeLists.txt.esp32.example`、I2C 探测绑定与 `.new` 防覆盖保护）
+  - `src/pinbridge_eda/l4_pin_constraints.py`：L4 确定性硬件引脚约束初筛（10 家族声明式规则表：经典 ESP32 / S3 / C3 / C6 / P4、STM32、CH32V、RP2040/2350、STC89C52/8051、nRF52 及通用回退）
+  - `src/pinbridge_eda/mcp_server.py`：零依赖标准 stdio MCP Server（JSON-RPC 2.0，兼容 NDJSON 与 `Content-Length` 双帧，6 工具 + 3 Prompt + 原工程只读隔离守卫）
+  - `src/pinbridge_eda/pin_overrides.py`：工程外五元组引脚确认持久化（改版变化自动失效重提示）
   - `src/pinbridge_eda/verifier.py`：`@pinbridge` 网表一致性门禁与宿主 C 编译器/静态语法校验
   - `src/pinbridge_eda/diff_engine.py`：V1/V2 工程语义 Diff 与补丁生成
   - `src/pinbridge_eda/eda_bridge.py` & `src/pinbridge_eda/cli_probe.py`：`lceda-pro` CLI 探测、会话与画布高亮
@@ -80,8 +85,11 @@
 - **PCB 渲染与布局检查**：
   - `src/pinbridge_eda/pcb_layout.py`：mil 几何解析（`extract_pcb_layout`）、同面重叠/丝印压焊盘检测（`check_pcb_layout`）、离线 2D SVG 总览与局部裁剪渲染（`render_pcb_views`、`inspect_and_render_pcb_layout`）
 - **CLI 入口与工作台**：
-  - `src/pinbridge_eda/cli.py` & `src/pinbridge_eda/__main__.py`：统一子命令入口（`probe` / `pcb-view` / `analyze` / `generate` / `verify` / `diff` / `highlight` / `bench` / `web`）
+  - `src/pinbridge_eda/cli.py` & `src/pinbridge_eda/__main__.py`：统一子命令入口（`probe` / `pcb-view` / `analyze` / `generate` / `verify` / `diff` / `highlight` / `bench` / `web` / `mcp`）
   - `src/pinbridge_eda/web/`：`server.py`、`service.py`、`storage.py` 及 `static/` 零依赖本地网页工作台
+- **轻量化交付外壳**：
+  - `packaging/`：Windows 免安装便携包构建脚本（基于官方 Python Embeddable Package，含 `PinBridge_Workbench.bat`、`pinbridge-mcp.bat`、`smoke_test_portable.ps1` 与 `SHA256SUMS.txt`）
+  - `extensions/easyeda-pro/`：仅限回环地址的中立轻量 ES Module 本地桥接骨架与 MCP 配置模板
 - **报告 Schema 与契约定义位置**：
   - CLI 参数与输出字段契约：`src/pinbridge_eda/cli.py`（`build_parser`、`_cmd_*`、`_compact_analyze_payload`）
   - 原理图分析/诊断/通电审查字段结构：`src/pinbridge_eda/topology_engine.py`（`analyze_project`）

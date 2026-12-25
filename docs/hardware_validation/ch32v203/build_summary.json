@@ -1,0 +1,73 @@
+{
+  "validation_level": "L5_target_sdk_cross_compile_and_link",
+  "date": "2026-12-25",
+  "target": "CH32V203C8T6",
+  "architecture": "RISC-V RV32IMAC (Zicsr, Zifencei) / ilp32",
+  "sample_board": {
+    "name": "Ch32v203MitBoard (out-of-tree MIT minimal datasheet board)",
+    "license": "MIT",
+    "package": "LQFP-48",
+    "signal_pins_matched": 8,
+    "signal_pins_expected": 8,
+    "signal_coverage_pct": 100.0,
+    "gpio_macros_checked": 4,
+    "excluded_dedicated_pins": ["7/NRST", "34/PA13/SWDIO", "37/PA14/SWCLK", "44/BOOT0"]
+  },
+  "toolchain": {
+    "name": "xPack GNU RISC-V Embedded GCC",
+    "compiler": "riscv-none-elf-gcc.exe (xPack GNU RISC-V Embedded GCC x86_64) 14.2.0",
+    "binutils_version": "2.43.1",
+    "cpu_flags": "-march=rv32imac_zicsr_zifencei -mabi=ilp32 -msmall-data-limit=8",
+    "cflags": "-std=gnu99 -DCH32V20x_D6 -DPINBRIDGE_HAL_PROVIDED -DPINBRIDGE_HAL_CH32 -DPINBRIDGE_NO_MAIN -ffunction-sections -fdata-sections -O2 -Wall -Wextra",
+    "ldflags": "-T<WCH_SDK>/EVT/EXAM/SRC/Ld/Link.ld -nostartfiles --specs=nano.specs --specs=nosys.specs -Wl,--gc-sections"
+  },
+  "external_sdk": {
+    "repository": "openwch/ch32v20x",
+    "commit": "b375bbb",
+    "top_level_license": "none (WCH copyright notices inside source headers)",
+    "copied_into_repo": false
+  },
+  "results": {
+    "app_compile_exit_codes": {
+      "bringup_test.c": 0,
+      "ch32_hal.c": 0,
+      "main.c": 0
+    },
+    "app_warnings": 0,
+    "sdk_objects_compiled": 8,
+    "link_exit_code": 0,
+    "link_warnings": 0,
+    "elf_bytes": 13252,
+    "bin_bytes": 3884,
+    "size": {
+      "text": 3884,
+      "data": 0,
+      "bss": 2108,
+      "dec": 5992,
+      "hex": "0x1768",
+      "flash_total_bytes": 65536,
+      "flash_usage_pct": 5.9,
+      "ram_total_bytes": 20480,
+      "ram_usage_pct": 10.3
+    },
+    "verified_symbols": [
+      "00000000 T _start",
+      "00000652 T main",
+      "00000100 T pinbridge_bringup_run",
+      "000002aa T pinbridge_gpio_init",
+      "0000046a T pinbridge_ch32_bind_i2c",
+      "00000530 T pinbridge_i2c_probe",
+      "0000096c T GPIO_Init",
+      "00000930 T RCC_APB2PeriphClockCmd",
+      "00000c32 T I2C_GenerateSTART",
+      "00000c7e T I2C_CheckEvent"
+    ]
+  },
+  "hardware_flashed": false,
+  "accounting_note": "L5 cross-compile and full link evidence only (NOT L6 real hardware flashing or power-on test). Independent of STM32F103 L5, STC89C52RC L6, and ESP32 L5-compile records.",
+  "privacy_and_artifacts": {
+    "contains_local_paths": false,
+    "contains_sdk_sources": false,
+    "contains_binaries": false
+  }
+}

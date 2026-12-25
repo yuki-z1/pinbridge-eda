@@ -20,7 +20,7 @@
 | `firmware.bin`（仓外产物，未入仓） | `exit=0` | **`6,196` bytes** |
 | `arm-none-eabi-size` | — | **`text=6176`, `data=20`, `bss=1752`, `dec=7948` (`0x1f0c`)** |
 
-> 备注：Flash 占用 `6,196 / 65,536` bytes（`9.5%`），静态 RAM 占用 `1,772 / 20,480` bytes（`8.7%`）。3 个应用源文件（`bringup_test.c`、`hal/stm32_hal.c`、`l5_app/main.c`）在 `-Wall -Wextra` 下零错误零警告编译通过；目标平台链接成功产出 `firmware.elf` / `firmware.bin`，保留 5 条标准 `newlib-nano` 桩函数（`_close`/`_lseek`/`_read`/`_write`）与 `RWX LOAD` 段的已知链接器警告（详见 [build.log](build.log)）。
+> 备注：Flash 占用 `6,196 / 65,536` bytes（`9.5%`），静态 RAM 占用 `1,772 / 20,480` bytes（`8.7%`）。3 个应用源文件（`bringup_test.c`、`hal/stm32_hal.c`、`l5_app/main.c`）在 `-Wall -Wextra` 下零错误零警告编译通过；目标平台链接成功产出 `firmware.elf` / `firmware.bin`，保留 5 条已知链接器警告（4 条标准 `newlib-nano` 桩函数 `_close`/`_lseek`/`_read`/`_write` + 1 条 `RWX LOAD` 段警告，详见 [build.log](build.log)）。
 
 ## 关键符号链接核验（`arm-none-eabi-nm --defined-only`）
 

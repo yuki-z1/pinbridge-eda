@@ -33,9 +33,15 @@ from pinbridge_eda.llm_client import (
     is_subscription_endpoint,
     make_openai_client,
 )
+from pinbridge_eda.hal_adapters import SUPPORTED_HAL_TARGETS
 from pinbridge_eda.pin_overrides import normalize_project_key
 from pinbridge_eda.topology_engine import analyze_project
-from pinbridge_eda.verifier import check_c_syntax, resolve_verification_level, verify_generated_header
+from pinbridge_eda.verifier import (
+    check_c_syntax,
+    resolve_verification_level,
+    verify_generated_header,
+    verify_hal_source,
+)
 from pinbridge_eda.web.storage import load_pin_overrides
 
 
@@ -453,8 +459,30 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     verify_res = verify_generated_header(header_text, analysis.get("mcu"))
     syntax_res = check_c_syntax(header_path, source_path)
 
-    overall_ok = bool(verify_res.get("ok") and syntax_res.get("ok"))
+    hal_verification: dict[str, Any] | None = None
+    hal_source_arg = getattr(args, "hal_source", None)
+    hal_arg = getattr(args, "hal", None)
+    if hal_source_arg:
+        hal_src_path = Path(hal_source_arg)
+        if not hal_src_path.is_file():
+            raise FileNotFoundError(f"待校验的 HAL 适配源文件不存在: {hal_src_path}")
+        hal_verification = verify_hal_source(
+            hal_src_path.read_text(encoding="utf-8"),
+            hal_arg or "generic",
+            analysis,
+            header_text=header_text,
+            hal_file_path=hal_src_path,
+            out_dir=header_path.parent,
+        )
+
+    overall_ok = bool(
+        verify_res.get("ok")
+        and syntax_res.get("ok")
+        and (hal_verification is None or hal_verification.get("ok"))
+    )
     verification_level = resolve_verification_level(verify_res, syntax_res)
+    if hal_verification is not None and not hal_verification.get("ok"):
+        verification_level = "failed"
     payload = {
         "ok": overall_ok,
         "verification_level": verification_level,
@@ -466,6 +494,8 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         "verification": verify_res,
         "syntax_check": syntax_res,
     }
+    if hal_verification is not None:
+        payload["hal_verification"] = hal_verification
     if args.json:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
@@ -679,6 +709,12 @@ def _cmd_web(args: argparse.Namespace) -> int:
     return serve_workbench(host=args.host, port=args.port, open_browser=not args.no_open)
 
 
+def _cmd_mcp(args: argparse.Namespace) -> int:
+    from pinbridge_eda.mcp_server import serve_mcp_stdio
+
+    return serve_mcp_stdio(framing_mode=args.framing)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pinbridge",
@@ -740,7 +776,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("--board", help="多 BOARD 工程中指定要分析的板卡名称（默认自动选择主板）")
     p_gen.add_argument("--out", required=True, help="输出目录")
     p_gen.add_argument("--allow-warnings", action="store_true", help="仅人工放行 MCU_UNCONNECTED_SUSPECT 解析疑虑")
-    p_gen.add_argument("--hal", choices=("generic", "stm32"), default="generic", help="可选输出独立 HAL 适配层（generic 或 stm32）")
+    p_gen.add_argument(
+        "--hal",
+        choices=SUPPORTED_HAL_TARGETS,
+        default="generic",
+        help="可选输出独立 HAL 适配层（generic / stm32 / stc51 / esp32 / ch32）",
+    )
     p_gen.add_argument("--provider", help="可选预置模型厂商 ID（启用 LLM 生成 + 网表一致性门禁自修复闭环）")
     p_gen.add_argument("--model", help="覆盖默认模型名")
     p_gen.add_argument("--base-url", help="覆盖 API Base URL")
@@ -755,6 +796,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_verify.add_argument("--project", dest="project_opt", help="工程目录、.eprj3 索引或 .epro2 路径（位置参数别名）")
     p_verify.add_argument("--header", required=True, help="待校验的 board_pins.h 文件路径")
     p_verify.add_argument("--source", help="可选的配套 .c 源文件路径（例如 bringup_test.c）")
+    p_verify.add_argument("--hal", choices=SUPPORTED_HAL_TARGETS, help="可选指定待核验的 HAL 适配层目标")
+    p_verify.add_argument("--hal-source", help="可选的独立 HAL 适配层 .c 文件路径")
     p_verify.add_argument("--mcu", help="手动指定主控芯片位号（如 U1）")
     p_verify.add_argument("--board", help="多 BOARD 工程中指定要校验的板卡名称（默认自动选择主板）")
     p_verify.add_argument("--json", action="store_true", help="输出结构化 JSON")
@@ -804,6 +847,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_web.add_argument("--port", type=int, default=8765, help="监听端口（默认 8765，占用时自动顺延）")
     p_web.add_argument("--no-open", action="store_true", help="仅启动服务，不自动打开浏览器")
     p_web.set_defaults(func=_cmd_web)
+
+    p_mcp = sub.add_parser("mcp", help="启动零第三方依赖标准 stdio MCP Server（JSON-RPC 2.0）")
+    p_mcp.add_argument(
+        "--framing",
+        choices=("auto", "ndjson", "content-length"),
+        default="auto",
+        help="stdio 帧格式（默认 auto 自动匹配请求格式）",
+    )
+    p_mcp.set_defaults(func=_cmd_mcp)
 
     return parser
 

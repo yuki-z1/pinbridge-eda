@@ -1,0 +1,80 @@
+{
+  "validation_level": "L5-compile",
+  "full_rom_elf_linked": false,
+  "hardware_flashed": false,
+  "date": "2026-12-25",
+  "positive_target": {
+    "part": "ESP32-C3FH4",
+    "architecture": "RISC-V RV32IMC (Zicsr) / ilp32",
+    "sample_board": "Esp32c3MitBoard (out-of-tree MIT minimal datasheet board, QFN-32)",
+    "license": "MIT",
+    "signal_pins_matched": 7,
+    "signal_pins_expected": 7,
+    "signal_coverage_pct": 100.0
+  },
+  "toolchain": {
+    "name": "xPack GNU RISC-V Embedded GCC",
+    "compiler": "riscv-none-elf-gcc.exe (xPack GNU RISC-V Embedded GCC x86_64) 14.2.0",
+    "binutils_version": "2.43.1",
+    "cpu_flags": "-march=rv32imc_zicsr -mabi=ilp32",
+    "cflags": "-std=gnu99 -O2 -Wall -Wextra -DPINBRIDGE_HAL_PROVIDED -DPINBRIDGE_HAL_ESP32 -DPINBRIDGE_NO_MAIN -c"
+  },
+  "external_sdk": {
+    "repository": "espressif/esp-idf",
+    "tag": "v5.4",
+    "commit": "67c1de1",
+    "license": "Apache-2.0",
+    "usage": "out-of-tree sparse public include headers only (with minimal compile-time sdkconfig.h)",
+    "copied_into_repo": false
+  },
+  "results": {
+    "compile_exit_codes": {
+      "bringup_test.c": 0,
+      "esp32_hal.c": 0
+    },
+    "pinbridge_warnings": 0,
+    "deprecated_i2c_header_warnings": 0,
+    "upstream_idf_header_warnings": 3,
+    "object_sizes": {
+      "c3_bringup_test.o": { "text": 998, "data": 0, "bss": 0, "dec": 998 },
+      "c3_esp32_hal.o": { "text": 937, "data": 0, "bss": 52, "dec": 989 }
+    },
+    "defined_symbols": [
+      "pinbridge_bringup_run",
+      "pinbridge_delay_ms",
+      "pinbridge_esp32_bind_i2c",
+      "pinbridge_gpio_init",
+      "pinbridge_gpio_read",
+      "pinbridge_gpio_write",
+      "pinbridge_i2c_probe",
+      "pinbridge_log",
+      "pinbridge_spi_probe"
+    ],
+    "bound_idf_v5_api_symbols": [
+      "gpio_config",
+      "gpio_get_level",
+      "gpio_set_level",
+      "i2c_master_get_bus_handle",
+      "i2c_master_probe",
+      "vTaskDelay"
+    ]
+  },
+  "negative_test_gpio34": {
+    "part": "ESP32-WROOM-32E (classic ESP32, Xtensa LX6; no Xtensa toolchain installed)",
+    "sample_board": "Esp32Gpio34NegBoard (out-of-tree MIT minimal datasheet board)",
+    "l4_status": "fail",
+    "l4_error_rule": "L4_ESP32_CLASSIC_INPUT_ONLY_OUTPUT",
+    "l4_warning_rule": "L4_ESP32_CLASSIC_STRAPPING",
+    "generated_gpio34_can_output": 0,
+    "generated_gpio2_can_output": 1,
+    "bringup_skips_output_drive": true,
+    "tamper_hal_blocked_code": "HAL_ESP32_INPUT_ONLY_OUTPUT_ENABLED",
+    "tamper_bringup_blocked_code": "L4_INPUT_ONLY_PIN_OUTPUT"
+  },
+  "accounting_note": "L5-compile only: real RISC-V GCC object compilation against official Apache-2.0 ESP-IDF v5.4 public headers; full ESP-IDF ROM ELF linking and physical board flashing were NOT performed.",
+  "privacy_and_artifacts": {
+    "contains_local_paths": false,
+    "contains_sdk_sources": false,
+    "contains_binaries": false
+  }
+}
