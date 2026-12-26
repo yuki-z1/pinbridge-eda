@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import re
 import shutil
 import subprocess
@@ -97,8 +98,31 @@ def parse_gpio_port_bit(pin_name: str) -> tuple[str, int] | None:
     return None
 
 
+def _ch32_swio(model: str, name: str) -> bool:
+    return bool(re.search(r"CH32V00[2-7X](?!\d)", model, re.I)
+                and re.search(r"(?<![A-Z0-9])(?:PD1|SWIO)(?![A-Z0-9])", name, re.I))
+
+
+def _esp_gpio_bit(name: str, *, classic: bool) -> int | None:
+    parsed = parse_gpio_port_bit(name)
+    if parsed and parsed[0] == "GPIO":
+        return parsed[1]
+    if not classic:
+        return None
+    sensor = re.search(r"(?<![A-Z0-9])SENSOR_V([PN])(?![A-Z0-9])", name.upper())
+    return (36 if sensor[1] == "P" else 39) if sensor else None
+
+
+_C_CAST = re.compile(
+    r"\(\s*(?:(?:const|volatile)\s+)*"
+    r"((?:unsigned|signed)(?:\s+(?:long\s+long|long|short|int|char))?|long(?:\s+long)?|"
+    r"short|int|char|bool|[A-Za-z_]\w*(?:_t|TypeDef))"
+    r"(?:\s+(?:int|const|volatile))*\s*(?:\*\s*(?:(?:const|volatile)\s*)?)*\)\s*(?=\S)"
+)
+
+
 def _unwrap_c_parens(raw: str) -> str:
-    expr = str(raw or "").strip()
+    expr = _C_CAST.sub("", str(raw or "")).strip()
     while expr.startswith("(") and expr.endswith(")"):
         depth = 0
         wrapped = True
@@ -132,13 +156,20 @@ def _parse_gpio_mask_expr(raw: str) -> tuple[bool, int | None, str | None]:
     inner = _unwrap_c_parens(raw)
     shift_m = _GPIO_MASK_SHIFT_RE.fullmatch(inner)
     if shift_m:
-        cast_type = re.sub(r"\s+", " ", (shift_m.group(1) or "").strip().lower())
+        # Only a cast of the left operand widens a shift. Casting its result is too late.
+        lhs = raw.split("<<", 1)[0]
+        cast_type = ""
+        for cast in _C_CAST.finditer(lhs):
+            after = lhs[cast.end():]
+            if after.count("(") <= after.count(")"):
+                cast_type = " ".join(cast[1].split())
+                break
         suffix = shift_m.group(2).upper()
         shift = int(shift_m.group(3))
         if shift < 0 or shift >= 64:
             return False, None, "GPIO_MASK_WIDTH_OVERFLOW"
-        is_unsigned = ("U" in suffix) or bool(cast_type)
-        is_64bit = ("LL" in suffix) or (cast_type in {"uint64_t", "unsigned long long"})
+        is_unsigned = cast_type.startswith(("uint", "unsigned")) if cast_type else "U" in suffix
+        is_64bit = cast_type in {"uint64_t", "unsigned long long"} if cast_type else "LL" in suffix
         if shift == 31 and not is_unsigned:
             return False, None, "GPIO_MASK_WIDTH_OVERFLOW"
         if shift >= 32 and not is_64bit:
@@ -275,7 +306,9 @@ _BRINGUP_FUNCTIONS = {
     "GPIO_Init", "GPIO_WriteBit", "GPIO_SetBits", "GPIO_ResetBits", "GPIO_Write",
     "GPIO_ReadInputDataBit", "GPIO_ReadOutputDataBit",
     "gpio_set_level", "gpio_get_level", "gpio_set_direction", "gpio_reset_pin",
-    "gpio_config",
+    "gpio_config", "gpio_init", "gpio_set_dir", "gpio_put", "gpio_set_mask", "gpio_clr_mask",
+    "nrf_gpio_cfg_output", "nrf_gpio_pin_set", "nrf_gpio_pin_clear", "nrf_gpio_pin_write",
+    "RCC_APB2PeriphClockCmd", "pinbridge_enable_gpio_clock",
 }
 _PIN_SUFFIXES = ("_NUM", "_PACKAGE_PIN", "_GPIO_PORT", "_GPIO_BIT", "_GPIO_MASK")
 
@@ -296,7 +329,7 @@ def _build_local_macro_aliases(lines: list[str], inactive: set[int]) -> dict[str
         if not m or not m.group(2):
             continue
         name, rhs = m.group(1), m.group(2).strip()
-        if not rhs or len(rhs) > 200:
+        if not rhs:
             continue
         # 保留标准 HAL 符号常量名（如 #define GPIOA 1、#define GPIO_PIN_4 16），避免误展开导致端口/位号匹配失效。
         if _HAL_BUILTIN_CONST_RE.fullmatch(name) and _GPIO_INT_RE.fullmatch(_unwrap_c_parens(rhs)):
@@ -321,73 +354,169 @@ def _resolve_macro_alias(expr: str, aliases: dict[str, str], max_depth: int = 8)
     return _simple_c_arg(cur)
 
 
-def _expand_identifiers_in_expr(expr: str, aliases: dict[str, str], max_depth: int = 3) -> str:
-    """展开表达式内独立出现的局部宏别名（用于位或掩码与聚合初始化）。"""
-    out = str(expr or "")
-    if not aliases or not out:
-        return out
-    for _ in range(max_depth):
-        changed = False
+_C_WORD = re.compile(r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b[A-Za-z_]\w*""")
+_FUNCTION_DEFINE = re.compile(r"^\s*#\s*define\s+(\w+)\(([\w,\s]*)\)\s*(.+)$")
+_Functions = dict[str, tuple[list[str], str]]
 
-        def _sub(match: re.Match[str]) -> str:
-            nonlocal changed
-            tok = match.group(0)
-            rep = aliases.get(tok)
-            if rep and rep != tok:
-                changed = True
-                return rep
-            return tok
 
-        nxt = re.sub(r"\b[A-Za-z_][A-Za-z0-9_]*\b", _sub, out)
-        out = nxt
-        if not changed:
+def _function_macros(lines: list[str], inactive: set[int]) -> _Functions:
+    return {m[1]: (re.findall(r"\w+", m[2]), m[3])
+            for n, line in enumerate(lines, 1)
+            if n not in inactive and (m := _FUNCTION_DEFINE.match(line))}
+
+
+def _split_c(text: str, start: int = 0) -> tuple[list[str], int]:
+    """Split at top-level commas, stopping just after the matching close delimiter."""
+    fields = []
+    depth = 0
+    for m in _BRINGUP_TOKEN.finditer(text, start):
+        token = m[0]
+        if not depth and token in ",)}]":
+            fields.append(text[start:m.start()].strip())
+            start = m.end()
+            if token != ",":
+                return fields, start
+        elif token in ("(", "[", "{"):
+            depth += 1
+        elif token in (")", "]", "}"):
+            depth -= 1
+    return fields + [text[start:].strip()], len(text)
+
+
+def _expand_c(text: str, aliases: dict[str, str], functions: _Functions) -> str:
+    """Expand local macros without evaluating C. Bound both recursion and output growth."""
+    limit = len(text) + 65536
+    for _ in range(16):
+        parts = []
+        end = growth = 0
+        for m in _C_WORD.finditer(text):
+            if m.start() < end:
+                continue
+            name = m[0]
+            stop = m.end()
+            if name in functions:
+                paren = re.compile(r"\s*\(").match(text, stop)
+                if not paren:
+                    continue
+                args, stop = _split_c(text, paren.end())
+                params, body = functions[name]
+                if not params and args == [""]:
+                    args = []
+                if len(params) != len(args) or text[stop-1] != ")":
+                    continue
+                values = dict(zip(params, args))
+                if sum(len(values.get(t[0], "")) for t in _C_WORD.finditer(body)) > limit:
+                    continue
+                replacement = _C_WORD.sub(lambda t: values.get(t[0], t[0]), body)
+                replacement = re.sub(r"\s*##\s*", "", replacement)
+                # Preserve the invocation line and all subsequent physical line numbers.
+                replacement = replacement.replace("\n", " ") + "\n" * text.count("\n", m.start(), stop)
+            elif name in aliases:
+                replacement = aliases[name]
+            else:
+                continue
+            growth += max(0, len(replacement) - (stop - m.start()))
+            if len(text) + growth > limit:
+                return text
+            parts.extend((text[end:m.start()], replacement))
+            end = stop
+        if not parts:
             break
-    return out
-
-
-def _extract_struct_fields(lines: list[str], call_line: int, arg_expr: str, fields: tuple[str, ...]) -> dict[str, str]:
-    """提取结构体变量逐字段赋值或 C99 指定初始化器 { .field = val } 中的目标字段右值。"""
-    var_name = _simple_c_arg(arg_expr).lstrip("&").strip()
-    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", var_name):
-        return {}
-    found: dict[str, str] = {}
-    field_alt = "|".join(re.escape(f) for f in fields)
-    assign_re = re.compile(rf"\b{re.escape(var_name)}\s*(?:\.|->)\s*({field_alt})\s*=\s*([^;]+)")
-    agg_start_re = re.compile(rf"\b{re.escape(var_name)}\s*=\s*\{{")
-    desig_re = re.compile(rf"\.\s*({field_alt})\s*=\s*([^,}}]+)")
-    start_idx = max(0, call_line - 25)
-    window = lines[start_idx:call_line]
-    for raw in reversed(window):
-        for match in assign_re.finditer(raw):
-            f_name, rhs = match.group(1), match.group(2).strip()
-            if f_name not in found:
-                found[f_name] = rhs
-        if len(found) == len(fields):
-            return found
-    joined = "\n".join(window)
-    for agg_m in reversed(list(agg_start_re.finditer(joined))):
-        depth = 1
-        end = agg_m.end()
-        while end < len(joined) and depth > 0:
-            if joined[end] == "{":
-                depth += 1
-            elif joined[end] == "}":
-                depth -= 1
-            end += 1
-        body = joined[agg_m.end() : max(agg_m.end(), end - 1)]
-        for dm in desig_re.finditer(body):
-            f_name, rhs = dm.group(1), dm.group(2).strip()
-            if f_name not in found:
-                found[f_name] = rhs
-        if len(found) == len(fields):
+        expanded = "".join(parts) + text[end:]
+        if expanded == text:
             break
+        text = expanded
+    return text
+
+
+def _active_code(lines: list[str], inactive: set[int], aliases: dict[str, str], functions: _Functions) -> list[str]:
+    code = "\n".join("" if n in inactive or line.lstrip().startswith("#") else line
+                     for n, line in enumerate(lines, 1))
+    return _expand_c(code, aliases, functions).split("\n")
+
+
+_Tables = dict[str, list[dict[str, str]]]
+_TABLE_REF = re.compile(r"\b(\w+)\s*(?:\[\s*([^\]]+?)\s*\]\s*(?:\.\s*(\w+))?|\.\s*(\w+))")
+
+
+def _c_tables(code: str) -> _Tables:
+    """Record positional and designated fields separately for each initializer row."""
+    structs = {}
+    for decl in re.finditer(r"\bstruct\s*(\w*)\s*\{([^{}]*)\}\s*(\w+)", code):
+        names = [m[1] for m in re.finditer(r"(\w+)\s*[,;]", decl[2])]
+        structs[decl[3]] = names
+        if decl[1]:
+            structs[decl[1]] = names
+    tables = {}
+    for init in re.finditer(r"(?:(\w+)\s+)?(\w+)\s*(\[[^\]]*\])?\s*=\s*\{", code):
+        typ, name, array = init.groups()
+        names = structs.get(name) or structs.get(typ) or {
+            "gpio_config_t": ["pin_bit_mask", "mode"],
+            "GPIO_InitTypeDef": ["GPIO_Pin", "GPIO_Speed", "GPIO_Mode"],
+        }.get(typ, [])
+        items, _ = _split_c(code, init.end())
+        rows = []
+        for item in items if array else [None]:
+            if item == "":
+                continue
+            if item is not None and not item.startswith("{"):
+                rows.append({"": item})
+                continue
+            row = {}
+            for j, field in enumerate(items if item is None else _split_c(item, 1)[0]):
+                desig = re.match(r"\.\s*(\w+)\s*=\s*(.*)", field, re.S)
+                if desig:
+                    row[desig[1]] = desig[2]
+                elif j < len(names):
+                    row[names[j]] = field
+            rows.append(row)
+        tables[name] = rows
+    return tables
+
+
+def _table_variants(expr: str, tables: _Tables, depth: int = 0) -> Iterator[str]:
+    """A constant subscript selects one row. Keep fields with the same index correlated."""
+    if tables and depth < 8:
+        for m in _TABLE_REF.finditer(expr):
+            rows = tables.get(m[1])
+            if not rows or not any((m[3] or m[4] or "") in row for row in rows):
+                continue
+            index = _parse_gpio_bit_literal(m[2] or "0")
+            for i in range(len(rows)) if index is None else [index]:
+                def replace(ref: re.Match[str]) -> str:
+                    other = tables.get(ref[1], [])
+                    if ref[2] != m[2] or i >= len(other):
+                        return ref[0]
+                    return other[i].get(ref[3] or ref[4] or "", ref[0])
+
+                resolved = _TABLE_REF.sub(replace, expr)
+                if resolved != expr:
+                    yield from _table_variants(resolved, tables, depth + 1)
+                else:
+                    yield expr
+            return
+    yield expr
+
+
+def _config_fields(before: str, var: str, fields: tuple[str, ...]) -> dict[str, str]:
+    """Read designated initializers and subsequent assignments up to this exact call."""
+    found = {}
+    if var.startswith("{"):
+        before, var = "cfg = " + var, "cfg"
+    if not var.isidentifier():
+        return found
+    pattern = re.compile(rf"\b{re.escape(var)}\s*(?:(?:\.|->)\s*(\w+)\s*=(?!=)\s*([^;]+)|=\s*\{{)")
+    for match in pattern.finditer(before):
+        if match[1]:
+            if match[1] in fields:
+                found[match[1]] = match[2].strip()
+        else:
+            found.clear()
+            for item in _split_c(before, match.end())[0]:
+                desig = re.match(r"\.\s*(\w+)\s*=\s*(.*)", item, re.S)
+                if desig and desig[1] in fields:
+                    found[desig[1]] = desig[2]
     return found
-
-
-def _extract_hal_init_fields(lines: list[str], call_line: int, init_arg: str) -> tuple[str, str]:
-    """在 HAL_GPIO_Init 调用前最近代码块中提取结构体变量 .Pin 与 .Mode 赋值右值（含 C99 聚合初始化）。"""
-    found = _extract_struct_fields(lines, call_line, init_arg, ("Pin", "Mode"))
-    return found.get("Pin", ""), found.get("Mode", "")
 
 
 def _esp_bit_mask_matches(
@@ -397,96 +526,95 @@ def _esp_bit_mask_matches(
     bit_macros: dict[str, int] | None = None,
 ) -> bool:
     """判断 ESP-IDF gpio_config_t.pin_bit_mask 表达式（支持 |、macros、GPIO_NUM_n、*_GPIO_BIT、1ULL<<n、BIT64(n)）是否命中目标 GPIO 位。"""
-    for raw_part in str(mask_expr or "").split("|"):
-        if macros and _simple_c_arg(raw_part) in macros:
+    normalized = re.sub(r"\bGPIO_NUM_(\d+)\b", r"\1", _unwrap_c_parens(mask_expr), flags=re.I)
+    if macros and _simple_c_arg(normalized) in macros:
+        return True
+    if macros:
+        # A shift by the protected pin symbol also selects its bit.
+        normalized = _C_WORD.sub(lambda m: str(pin_bit) if m[0] in macros and not m[0].endswith("_MASK")
+                                 else m[0], normalized)
+    normalized = re.sub(r"\bBIT(?:64)?\s*\(", "(1 << ", normalized, flags=re.I)
+    if bit_macros:
+        normalized = _C_WORD.sub(lambda m: str(bit_macros.get(m[0], m[0])), normalized)
+    value = _mask_value(normalized)
+    if value is not None:
+        return bool(value & (1 << pin_bit))
+    # An unresolved term in an OR must not hide a known mask in another term.
+    for part in normalized.split("|"):
+        if macros and _simple_c_arg(part) in macros:
             return True
-        part = _unwrap_c_parens(raw_part)
-        if not part:
-            continue
-        part = re.sub(r"\bGPIO_NUM_(\d+)\b", r"\1", part, flags=re.IGNORECASE)
-        if bit_macros:
-            def _rep_bit(m: re.Match[str]) -> str:
-                tok = m.group(0)
-                return str(bit_macros[tok]) if tok in bit_macros else tok
-            part = re.sub(r"\b[A-Za-z_][A-Za-z0-9_]*\b", _rep_bit, part)
-        bit_macro = re.fullmatch(r"BIT(?:64)?\s*\(\s*(\d+)\s*\)", part, re.IGNORECASE)
-        if bit_macro:
-            if int(bit_macro.group(1)) == pin_bit:
-                return True
-            continue
-        _, mask_val, _ = _parse_gpio_mask_expr(part)
-        if mask_val is not None and bool(mask_val & (1 << pin_bit)):
+        if (_mask_value(part) or 0) & (1 << pin_bit):
             return True
     return False
 
 
 def _hal_mask_matches_pin(pin_name: str, port_arg: str, mask_expr: str, macros: set[str]) -> bool:
     """判断 STM32 HAL / WCH SPL 端口+位掩码表达式（支持 | 组合、GPIO_PIN_All / GPIO_Pin_All）是否命中目标引脚。"""
-    parts = [_simple_c_arg(p) for p in str(mask_expr or "").split("|") if p.strip()]
+    port_arg = _simple_c_arg(port_arg)
+    parts = [_simple_c_arg(p) for p in _unwrap_c_parens(mask_expr).split("|") if p.strip()]
     if any(p in macros for p in parts):
         return True
     port_bit = parse_gpio_port_bit(pin_name)
     if not port_bit or port_arg != port_bit[0]:
         return False
     bit = port_bit[1]
-    for part in parts:
-        part_up = part.upper()
-        if part_up == "GPIO_PIN_ALL" and 0 <= bit <= 15:
-            return True
-        if part_up == f"GPIO_PIN_{bit}":
-            return True
-        mask = _parse_gpio_mask_expr(part)[1]
-        if mask is not None and bool(mask & (1 << bit)):
-            return True
-    return False
+    value = _mask_value(mask_expr)
+    if value is not None:
+        return bool(value & (1 << bit))
+    return any((_mask_value(p) or 0) & (1 << bit) for p in parts)
 
 
-_SFR_8051_BIT_ASSIGN_RE = re.compile(r"\b(P[0-3])_([0-7])\s*=", re.IGNORECASE)
-_SFR_8051_PORT_WRITE_RE = re.compile(r"\b(P[0-3])\s*(?:\|=|&=|\^=|=)\s*([^;]+)", re.IGNORECASE)
+def _mask_value(expr: str) -> int | None:
+    """Integer bit operations only. Do not execute user code or allocate unbounded shifts."""
+    raw = _unwrap_c_parens(expr)
+    raw = re.sub(r"\bGPIO_PIN_(\d+|ALL)\b", lambda m: "65535" if m[1].upper() == "ALL"
+                 else f"(1 << {m[1]})", raw, flags=re.I)
+    raw = re.sub(r"\b(0[xX][\da-fA-F]+|\d+)[uUlL]+\b", r"\1", raw)
+    if not raw or len(raw) > 512 or re.search(r"[^0-9a-fA-FxX\s~()<>|&^+-]", raw):
+        return None
+
+    def integer(node: ast.AST) -> int:
+        if isinstance(node, ast.Constant) and type(node.value) is int:
+            return node.value
+        if isinstance(node, ast.UnaryOp):
+            val = integer(node.operand)
+            if isinstance(node.op, ast.Invert):
+                return ~val
+            if isinstance(node.op, ast.USub):
+                return -val
+        if isinstance(node, ast.BinOp):
+            a, b = integer(node.left), integer(node.right)
+            if isinstance(node.op, ast.BitOr):
+                return a | b
+            if isinstance(node.op, ast.BitAnd):
+                return a & b
+            if isinstance(node.op, ast.BitXor):
+                return a ^ b
+            if isinstance(node.op, ast.LShift) and 0 <= b < 64:
+                return a << b
+            if isinstance(node.op, ast.RShift) and 0 <= b < 64:
+                return a >> b
+        raise ValueError
+
+    try:
+        return integer(ast.parse(" ".join(raw.split()), mode="eval").body)
+    except (ValueError, SyntaxError, RecursionError):
+        return None
 
 
 def _eval_8051_mask_expr(expr: str) -> int | None:
-    """提取 8051 端口位掩码赋值表达式（支持 ~mask、1<<n 与字面量）命中的 8 位掩码。"""
-    raw = str(expr or "").strip()
-    if not raw:
-        return None
-    inverted = False
-    inner = _unwrap_c_parens(raw)
-    if inner.startswith("~"):
-        inverted = True
-        inner = _unwrap_c_parens(inner[1:].strip())
-    # 支持带简单强转的 ~(unsigned char)(1u << 2)
-    inner = _simple_c_arg(inner)
-    if inner.startswith("~"):
-        inverted = not inverted
-        inner = _simple_c_arg(inner[1:].strip())
-    mask = 0
-    matched_any = False
-    for part in inner.split("|"):
-        tok = _simple_c_arg(part)
-        if not tok:
-            continue
-        _, val, _ = _parse_gpio_mask_expr(tok)
-        if val is not None:
-            mask |= (val & 0xFF)
-            matched_any = True
-    if not matched_any:
-        return None
-    return mask & 0xFF if not inverted else ((~mask) & 0xFF)
+    value = _mask_value(expr)
+    return None if value is None else value & 0xFF
 
 
 def _simple_c_arg(expr: str) -> str:
-    """只消去外层括号及简单类型转换，不对任意 C 表达式求值。"""
-    expr = _unwrap_c_parens(expr)
-    while match := re.match(r"^\(\s*[A-Za-z_]\w*(?:\s+\w+)*\s*\**\s*\)\s*(?=\S)", expr):
-        expr = _unwrap_c_parens(expr[match.end():])
-    return expr
+    return _unwrap_c_parens(expr)
 
 
-def _bringup_calls(lines: list[str]) -> Iterator[tuple[int, str, list[str]]]:
+def _bringup_calls(lines: list[str]) -> Iterator[tuple[int, int, str, list[str]]]:
     # 字符串作为单个 token，内部的逗号、括号与函数名均不参与调用识别。
-    tokens = [(m.group(), n) for n, line in enumerate(lines, 1) for m in _BRINGUP_TOKEN.finditer(line)]
-    for i, (name, line) in enumerate(tokens[:-1]):
+    tokens = [(m.group(), n, m.start()) for n, line in enumerate(lines, 1) for m in _BRINGUP_TOKEN.finditer(line)]
+    for i, (name, line, column) in enumerate(tokens[:-1]):
         if name not in _BRINGUP_FUNCTIONS or tokens[i + 1][0] != "(":
             continue
         prev = tokens[i - 1][0] if i else ""
@@ -502,13 +630,42 @@ def _bringup_calls(lines: list[str]) -> Iterator[tuple[int, str, list[str]]]:
                 args.append(_simple_c_arg(" ".join(parts)))
                 parts.clear()
                 if token == ")":
-                    yield line, name, args
+                    yield line, column, name, args
                     break
             elif token == ";":
                 break
             else:
                 depth += int(token in "([{") - int(token in ")]}")
                 parts.append(token)
+
+
+def _resolved_calls(lines: list[str], tables: _Tables) -> Iterator[tuple[int, str, list[str]]]:
+    layouts = {"HAL_GPIO_Init": ("Pin", "Mode"), "GPIO_Init": ("GPIO_Pin", "GPIO_Mode"),
+               "gpio_config": ("pin_bit_mask", "mode")}
+    for n, column, fn, args in _bringup_calls(lines):
+        if fn in layouts:
+            fields = layouts[fn]
+            var = _simple_c_arg(args[-1].lstrip("&"))
+            before = "\n".join([*lines[:n - 1], lines[n - 1][:column]])
+            values = _config_fields(before, var, fields)
+            args.extend(values.get(key, f"{var}.{key}") for key in fields)
+        for resolved in _table_variants("\0".join(args), tables):
+            yield n, fn, [_simple_c_arg(a) for a in resolved.split("\0")]
+
+
+def _sdk_pin_bit(profile: str, name: str, package: str) -> int | None:
+    if profile == "nrf52":
+        match = re.search(r"\bP([01])[._](\d{1,2})(?!\d)", name, re.I)
+        if match:
+            return 32 * int(match[1]) + int(match[2])
+    if profile == "rp2040_rp2350":
+        gpio = re.search(r"(?<![A-Z0-9])(?:GP|GPIO)(\d+)(?!\d)", name, re.I)
+        if gpio:
+            return int(gpio[1])
+        # QSPI has no ordinary GPIO index. Also reject attempts to use its package number.
+        if "QSPI" in name.upper() and package.isdigit():
+            return int(package)
+    return None
 
 
 def verify_bringup_source_constraints(
@@ -524,10 +681,13 @@ def verify_bringup_source_constraints(
         _extract_i2c_bus_name, _extract_spi_bus_name, _match_signal_keyword,
         _resolve_led_active_level,
     )
-    from .l4_pin_constraints import is_pin_input_only
+    from .l4_pin_constraints import detect_mcu_constraint_profile, is_pin_input_only
 
     mcu = (topology or {}).get("mcu", topology) or {}
+    model = str(mcu.get("name") or "")
+    profile = detect_mcu_constraint_profile(model)["profile_id"]
     pins = _all_signal_pins(mcu)
+    functions: _Functions = {}
     plan = _build_bringup_bus_plan(pins) if bus_plan is None else bus_plan
     prefixes = {key: {prefix} for key, prefix in _build_pin_ident_map(pins).items()}
     header_aliases: dict[str, str] = {}
@@ -537,6 +697,7 @@ def verify_bringup_source_constraints(
         header, tags, _ = _scan_c(header_text)
         inactive = _inactive_lines(header)
         header_raw_aliases = _build_local_macro_aliases(header, inactive)
+        functions.update(_function_macros(header, inactive))
         for n, matches in tags.items():
             define = _DEFINE_LINE_RE.match(header[n - 1])
             if n in inactive or not define or not define[2]:
@@ -609,8 +770,10 @@ def verify_bringup_source_constraints(
                 blocked_cs.add(net)
         unknown = pin.get("role") == "LED" and _resolve_led_active_level(pin) is None
         pin_name = str(pin.get("pin_name") or "")
-        input_only = is_pin_input_only(str(mcu.get("name") or ""), pin_name)
-        dedicated_forbidden = pin.get("software_gpio") is False
+        input_only = is_pin_input_only(model, pin_name)
+        dedicated_forbidden = (pin.get("software_gpio") is False or _ch32_swio(model, pin_name)
+                               or (profile == "stc89c52_8051" and bool(re.search(
+                                   r"\b(?:EA|RST|ALE|PSEN)\b", pin_name, re.I))))
         if unknown or input_only or dedicated_forbidden or pin.get("exclude_from_bringup") or net in blocked_cs:
             targets.append((pin, macros, unknown, input_only, dedicated_forbidden))
 
@@ -624,17 +787,37 @@ def verify_bringup_source_constraints(
     inactive = _inactive_lines(lines)
     aliases = dict(header_aliases)
     aliases.update(_build_local_macro_aliases(lines, inactive))
+    functions.update(_function_macros(lines, inactive))
+    lines = _active_code(lines, inactive, aliases, functions)
+    code = "\n".join(lines)
+    hidden_code = re.sub(r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""", " ", code)
+    tables = _c_tables(hidden_code)
+    allow_reads = (profile.startswith("esp32_") or profile in {"rp2040_rp2350", "nrf52"}
+                   or bool(re.search(r"CH32V00[2-7X]", model, re.I)))
+    reported_macros = set()
     for n, clean in enumerate(hidden, 1):
-        if n in inactive or clean.lstrip().startswith("#"):
-            lines[n - 1] = ""
+        # SDK calls and table data on these families are evaluated at the drive site.
+        if n in inactive or clean.lstrip().startswith("#") or allow_reads:
             continue
         for word in re.findall(r"\w+", clean):
             if word in excluded_macros:
+                reported_macros.add(word)
                 report("EXCLUDED_PIN_USED", n, f"使用已排除引脚宏 {word}")
 
-    for n, fn, args in _bringup_calls(lines):
-        raw_arg = args[0]
-        arg = _resolve_macro_alias(raw_arg, aliases)
+    for n, fn, args in _resolved_calls(lines, tables):
+        if fn in {"RCC_APB2PeriphClockCmd", "pinbridge_enable_gpio_clock"}:
+            continue
+        pico = fn in {"gpio_init", "gpio_set_dir", "gpio_put", "gpio_set_mask", "gpio_clr_mask"}
+        nrf = fn.startswith("nrf_gpio_")
+        if (pico and profile != "rp2040_rp2350") or (nrf and profile != "nrf52"):
+            continue
+        raw_arg = arg = args[0]
+        if nrf:
+            mapped = re.fullmatch(r"NRF_GPIO_PIN_MAP\s*\((.*),(.*)\)", arg)
+            if mapped:
+                port, bit = map(_parse_gpio_bit_literal, mapped.groups())
+                if port is not None and bit is not None:
+                    arg = str(port * 32 + bit)
         if fn == "pinbridge_i2c_probe":
             bus = arg.strip('"')
             # 未知字符串也会被提取器默认归为 I2C，避免误拦活跃总线的自定义宏。
@@ -652,27 +835,17 @@ def verify_bringup_source_constraints(
         }
         esp_cfg_fn = fn == "gpio_config"
         esp_gpio_fn = fn in {"gpio_set_level", "gpio_get_level", "gpio_set_direction", "gpio_reset_pin"}
-        mode = _resolve_macro_alias(args[1], aliases) if len(args) > 1 else ""
-        hal_pin_expr, hal_mode_expr = ("", "")
-        esp_cfg_mask_expr, esp_cfg_mode_expr = ("", "")
-        if fn == "HAL_GPIO_Init":
-            hal_pin_expr, hal_mode_expr = _extract_hal_init_fields(lines, n, mode)
-            hal_pin_expr = _expand_identifiers_in_expr(hal_pin_expr, aliases)
-            hal_mode_expr = _expand_identifiers_in_expr(hal_mode_expr, aliases)
-        elif fn == "GPIO_Init":
-            wch_fields = _extract_struct_fields(lines, n, mode, ("GPIO_Pin", "GPIO_Mode"))
-            hal_pin_expr = _expand_identifiers_in_expr(wch_fields.get("GPIO_Pin", ""), aliases)
-            hal_mode_expr = _expand_identifiers_in_expr(wch_fields.get("GPIO_Mode", ""), aliases)
-        elif esp_cfg_fn:
-            cfg_fields = _extract_struct_fields(lines, n, arg, ("pin_bit_mask", "mode"))
-            esp_cfg_mask_expr = _expand_identifiers_in_expr(cfg_fields.get("pin_bit_mask", ""), aliases)
-            esp_cfg_mode_expr = _expand_identifiers_in_expr(cfg_fields.get("mode", ""), aliases)
+        mode = args[1] if len(args) > 1 else ""
+        hal_pin_expr, hal_mode_expr = args[-2:] if fn in {"HAL_GPIO_Init", "GPIO_Init"} else ("", "")
+        esp_cfg_mask_expr, esp_cfg_mode_expr = args[-2:] if esp_cfg_fn else ("", "")
         driving = not is_spi and fn not in {
             "pinbridge_gpio_read", "HAL_GPIO_ReadPin", "HAL_GPIO_DeInit",
             "HAL_GPIO_LockPin", "GPIO_ReadInputDataBit", "GPIO_ReadOutputDataBit",
             "gpio_get_level", "gpio_reset_pin",
         }
         if fn == "pinbridge_gpio_init" and (mode.lower() in {"false", "input"} or _parse_gpio_bit_literal(mode) == 0):
+            driving = False
+        elif fn == "gpio_set_dir" and (mode.lower() in {"gpio_in", "false"} or _parse_gpio_bit_literal(mode) == 0):
             driving = False
         elif fn == "gpio_set_direction":
             mode_up = re.sub(r"\s+", "", mode.upper()).strip("()")
@@ -688,10 +861,11 @@ def verify_bringup_source_constraints(
             driving = False
         elif fn == "GPIO_Init" and hal_mode_expr:
             hm = hal_mode_expr.upper()
-            if any(k in hm for k in ("GPIO_MODE_IN", "GPIO_MODE_IPU", "GPIO_MODE_IPD", "GPIO_MODE_AIN")):
+            if hm in {"GPIO_MODE_IN", "GPIO_MODE_IN_FLOATING", "GPIO_MODE_INPUT", "GPIO_MODE_IPU",
+                      "GPIO_MODE_IPD", "GPIO_MODE_AIN"}:
                 driving = False
         has_excluded_macro_arg = any(
-            word in excluded_macros for a in args for word in re.findall(r"\w+", a)
+            word in reported_macros for a in args for word in re.findall(r"\w+", a)
         )
         number = _parse_gpio_bit_literal(arg)
         for pin, macros, unknown, input_only, dedicated_forbidden in targets:
@@ -706,26 +880,38 @@ def verify_bringup_source_constraints(
                 elif fn in {"HAL_GPIO_Init", "GPIO_Init"} and hal_pin_expr:
                     mask_candidate = hal_pin_expr
                 else:
-                    mask_candidate = _expand_identifiers_in_expr(mode, aliases)
-                matched |= _hal_mask_matches_pin(pin_name, raw_arg, mask_candidate, macros) or (
-                    arg != raw_arg and _hal_mask_matches_pin(pin_name, arg, mask_candidate, macros)
-                )
+                    mask_candidate = mode
+                if _ch32_swio(model, pin_name):
+                    pin_name = "PD1"
+                matched |= _hal_mask_matches_pin(pin_name, arg, mask_candidate, macros)
+            if pico or nrf:
+                sdk_bit = _sdk_pin_bit(profile, pin_name, num)
+                labels = set(re.findall(r"\b(?:QSPI_\w+|GP(?:IO)?\d+|P[01]_\d+)\b", pin_name.upper()))
+                if nrf:
+                    labels.add(pin_name.split("/")[0].upper().replace(".", "_"))
+                matched = arg in macros or arg.upper() in labels
+                if sdk_bit is not None:
+                    if fn in {"gpio_set_mask", "gpio_clr_mask"}:
+                        matched |= sdk_bit < 64 and _esp_bit_mask_matches(sdk_bit, arg, macros | labels, header_bit_macros)
+                    else:
+                        matched |= number == sdk_bit or arg == f"GPIO_NUM_{sdk_bit}"
             if esp_gpio_fn or esp_cfg_fn:
-                gpio = re.search(r"\b(?:GPIO|IO)(\d+)\b", pin_name.upper())
-                bit_num = str(int(gpio[1])) if gpio else {"SENSOR_VP": "36", "SENSOR_VN": "39"}.get(pin_name.upper())
+                bit_num = _esp_gpio_bit(pin_name, classic=profile == "esp32_classic")
+                symbols = macros | set(re.findall(r"\b(?:SENSOR_V[PN]|(?:GPIO|IO)\d+)\b", pin_name.upper()))
                 if esp_cfg_fn:
                     matched = False
                     if bit_num is not None and esp_cfg_mask_expr:
-                        matched = _esp_bit_mask_matches(int(bit_num), esp_cfg_mask_expr, macros, header_bit_macros)
+                        matched = _esp_bit_mask_matches(bit_num, esp_cfg_mask_expr, symbols, header_bit_macros)
                 else:
                     # ESP-IDF 的数值参数是 GPIO 编号，和封装脚号分开匹配。
-                    matched = (raw_arg in macros) or (arg in macros) or (bit_num is not None and (
-                        number == int(bit_num) or arg == f"GPIO_NUM_{bit_num}"
+                    matched = arg in symbols or (bit_num is not None and (
+                        number == bit_num or arg == f"GPIO_NUM_{bit_num}"
                     ))
             if not matched:
                 continue
             detail = f"{fn} 操作引脚 {num} ({net})"
-            if pin.get("exclude_from_bringup") and not has_excluded_macro_arg:
+            if (pin.get("exclude_from_bringup") and (driving or is_spi or not allow_reads)
+                    and not has_excluded_macro_arg):
                 report("EXCLUDED_PIN_USED", n, detail)
             if is_spi and net in blocked_cs:
                 blocked_probe = True
@@ -738,74 +924,55 @@ def verify_bringup_source_constraints(
         if is_spi and blocked_probe:
             report("EXCLUDED_BUS_PROBED", n, f"禁止探测 SPI 片选 {raw_arg}")
 
-    # 8051 sbit 别名提取与 SFR 直接位/端口写操作检查（sbit X = P1^0; / P1_0 = ...; / P1 |= ...;）
-    mcu_name_str = str(mcu.get("name") or "")
+    # 8051 bit aliases and register tables. Keep the assignment's physical line.
     sfr_targets = []
-    for pin, macros, unknown, input_only, dedicated_forbidden in targets:
-        p8051 = parse_8051_port_bit(str(pin.get("pin_name") or ""), pin_num=str(pin.get("pin_num") or ""), mcu_name=mcu_name_str)
-        if p8051 is not None:
-            sfr_targets.append((pin, p8051[0], p8051[1], unknown, input_only, dedicated_forbidden))
+    for pin, _, unknown, input_only, dedicated in targets:
+        name = str(pin.get("pin_name") or "")
+        port_bit = parse_8051_port_bit(name, pin_num=str(pin.get("pin_num")), mcu_name=model)
+        control = re.search(r"\b(EA|RST|ALE|PSEN)\b", name.upper()) if profile == "stc89c52_8051" else None
+        if port_bit or control:
+            sfr_targets.append((pin, port_bit or (control[1], None), unknown, input_only, dedicated))
     if sfr_targets:
-        sbit_aliases: dict[str, tuple[str, int]] = {}
-        for line in lines:
-            if not line:
+        sfr_code = hidden_code
+        bits = {}
+        for decl in re.finditer(r"\bsbit\s+(\w+)\s*=\s*([^;]+);", sfr_code, re.I):
+            rhs = _simple_c_arg(decl[2])
+            match = re.fullmatch(r"(P[0-3])\s*[\^_]\s*(.+)", rhs, re.I)
+            if match and (bit := _parse_gpio_bit_literal(match[2])) is not None:
+                bits[decl[1]] = (match[1].upper(), bit)
+            elif rhs.upper() in {"EA", "RST", "ALE", "PSEN"}:
+                bits[decl[1]] = (rhs.upper(), None)
+        assignment = re.compile(
+            r"\b(\w+(?:\s*\[[^\]]+\])?(?:\s*\.\s*\w+)?)\s*\)*\s*([|&^]?=)(?!=)\s*([^;]+)"
+        )
+        for match in assignment.finditer(sfr_code):
+            prefix = sfr_code[:match.start()].rstrip()
+            if re.search(r"\b(?:sbit|sfr|char|int|volatile)$", prefix, re.I):
                 continue
-            for sm in re.finditer(r"\bsbit\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(P[0-3])\s*\^\s*([0-7])\s*;", line, re.IGNORECASE):
-                sbit_aliases[sm.group(1)] = (sm.group(2).upper(), int(sm.group(3)))
-        for n, line in enumerate(lines, 1):
-            if not line:
-                continue
-            for alias_name, (port_tok, bit_tok) in sbit_aliases.items():
-                if re.search(rf"\b{re.escape(alias_name)}\s*=(?!=)", line) and not re.search(rf"\bsbit\s+{re.escape(alias_name)}\b", line):
-                    for pin, t_port, t_bit, unknown, input_only, dedicated_forbidden in sfr_targets:
-                        if port_tok == t_port and bit_tok == t_bit:
-                            detail = f"sbit {alias_name} ({port_tok}^{bit_tok}) 直接写入引脚 {pin.get('pin_num')} ({pin.get('net')})"
-                            if pin.get("exclude_from_bringup"):
-                                report("EXCLUDED_PIN_USED", n, detail)
-                            if unknown:
-                                report("UNKNOWN_POLARITY_LED_DRIVEN", n, detail)
-                            if input_only:
-                                report("L4_INPUT_ONLY_PIN_OUTPUT", n, detail)
-                            if dedicated_forbidden and not pin.get("exclude_from_bringup"):
-                                report("FORBIDDEN_DEDICATED_PIN_DRIVEN", n, detail)
-            for bm in _SFR_8051_BIT_ASSIGN_RE.finditer(line):
-                port_tok, bit_tok = bm.group(1).upper(), int(bm.group(2))
-                for pin, t_port, t_bit, unknown, input_only, dedicated_forbidden in sfr_targets:
-                    if port_tok == t_port and bit_tok == t_bit:
-                        detail = f"{port_tok}_{bit_tok} 直接写入引脚 {pin.get('pin_num')} ({pin.get('net')})"
-                        if pin.get("exclude_from_bringup"):
-                            report("EXCLUDED_PIN_USED", n, detail)
-                        if unknown:
-                            report("UNKNOWN_POLARITY_LED_DRIVEN", n, detail)
-                        if input_only:
-                            report("L4_INPUT_ONLY_PIN_OUTPUT", n, detail)
-                        if dedicated_forbidden and not pin.get("exclude_from_bringup"):
-                            report("FORBIDDEN_DEDICATED_PIN_DRIVEN", n, detail)
-            for pm in _SFR_8051_PORT_WRITE_RE.finditer(line):
-                port_tok = pm.group(1).upper()
-                op_rhs = pm.group(2).strip()
-                rhs_expanded = _expand_identifiers_in_expr(op_rhs, aliases)
-                if re.search(rf"\b(?:char|int|sfr|volatile)\s+{port_tok}\s*=", line):
-                    continue
-                is_compound = any(tok in pm.group(0)[: pm.start(2) - pm.start(0)] for tok in ("|=", "&=", "^="))
-                mask_val = _eval_8051_mask_expr(rhs_expanded)
-                for pin, t_port, t_bit, unknown, input_only, dedicated_forbidden in sfr_targets:
-                    if port_tok != t_port:
+            n = sfr_code.count("\n", 0, match.start()) + 1
+            for variant in _table_variants(match[1] + "\0" + match[3], tables):
+                lhs, rhs = variant.split("\0")
+                lhs = _simple_c_arg(lhs).lstrip("&").strip()
+                port, bit = bits.get(lhs, (lhs.upper(), None))
+                direct = re.fullmatch(r"(P[0-3])_([0-7])", port)
+                if direct:
+                    port, bit = direct[1], int(direct[2])
+                for pin, (wanted, index), unknown, input_only, dedicated in sfr_targets:
+                    if port != wanted or (bit is not None and bit != index):
                         continue
-                    bit_hit = (not is_compound) or (mask_val is None) or bool(mask_val & (1 << t_bit))
-                    if is_compound and "&=" in pm.group(0) and mask_val is not None:
-                        bit_hit = not bool(mask_val & (1 << t_bit))
-                    if not bit_hit:
-                        continue
-                    detail = f"{port_tok} 端口直接写操作命中引脚 {pin.get('pin_num')} ({pin.get('net')})"
+                    if bit is None and index is not None and match[2] != "=":
+                        mask = _eval_8051_mask_expr(rhs)
+                        if mask is not None and bool(mask & (1 << index)) == (match[2] == "&="):
+                            continue
+                    detail = f"{lhs} 写入引脚 {pin.get('pin_num')} ({pin.get('net')})"
                     if pin.get("exclude_from_bringup"):
                         report("EXCLUDED_PIN_USED", n, detail)
+                    elif dedicated:
+                        report("FORBIDDEN_DEDICATED_PIN_DRIVEN", n, detail)
                     if unknown:
                         report("UNKNOWN_POLARITY_LED_DRIVEN", n, detail)
                     if input_only:
                         report("L4_INPUT_ONLY_PIN_OUTPUT", n, detail)
-                    if dedicated_forbidden and not pin.get("exclude_from_bringup"):
-                        report("FORBIDDEN_DEDICATED_PIN_DRIVEN", n, detail)
 
     violations.sort(key=lambda v: v["line"])
     errors = [f"{v['code']}: 第 {v['line']} 行{v['detail']}" for v in violations]
@@ -837,6 +1004,8 @@ def verify_generated_header(
         code_lines[number - 1] = ""
         tags.pop(number, None)
     cleaned_header = "\n".join(code_lines)
+    aliases = _build_local_macro_aliases(code_lines, inactive)
+    functions = _function_macros(code_lines, inactive)
 
     # 1. 头文件守卫检查（基于去注释文本）
     ifndef_match = _GUARD_IFNDEF_RE.search(cleaned_header)
@@ -875,6 +1044,8 @@ def verify_generated_header(
         if mname == guard_macro:
             continue
         rhs = m.group(2) or ""
+        if mname.endswith(("_GPIO_PORT", "_GPIO_BIT", "_GPIO_MASK")):
+            rhs = _expand_c(rhs, aliases, functions)
         if mname.endswith("_NUM"):
             num_macros[mname] = (line_no, rhs)
         elif mname.endswith("_PACKAGE_PIN"):
@@ -1255,6 +1426,94 @@ def _find_sdcc_compiler() -> str | None:
     return None
 
 
+def _clock_ports(expr: str) -> set[str]:
+    """Only positive OR terms count as clock enables (never an AND/negation)."""
+    raw = _unwrap_c_parens(expr)
+    if not re.fullmatch(r"[\s()\w|]+", raw) or "||" in raw:
+        return set()
+    return {m[1] for part in re.sub(r"[()]", "", raw).split("|")
+            if (m := re.fullmatch(r"RCC_APB2Periph_(GPIO[A-E])", part.strip()))}
+
+
+def _check_ch32_clocks(lines: list[str], summary: str | None, used: set[str],
+                       row_clocks: set[str], errors: list[str]) -> None:
+    enabled = set()
+    forwards_entry = False
+    forwards_clock = False
+    for _, _, fn, args in _bringup_calls(lines):
+        if fn == "pinbridge_enable_gpio_clock":
+            forwards_entry |= re.sub(r"\s+", "", args[0]) == "entry->apb2_clock"
+        if fn == "RCC_APB2PeriphClockCmd" and len(args) == 2 and args[1] == "ENABLE":
+            enabled.update(_clock_ports(args[0]))
+            forwards_clock |= args[0] == "apb2_clock"
+    if forwards_entry and forwards_clock:
+        enabled.update(row_clocks)
+    if summary is not None:
+        enabled &= _clock_ports(summary)
+    missing = sorted(used - enabled)
+    if missing:
+        errors.append(f"HAL_CH32_MISSING_PORT_CLOCK: 未使能映射端口时钟 {', '.join(missing)}")
+
+
+def _check_hal_rows(code: str, target: str, model: str, pins: dict[str, dict[str, Any]],
+                    protected: dict[str, str], input_only: dict[str, str],
+                    errors: list[str]) -> tuple[set[str], set[str]]:
+    """Validate each mapping's package key, port and complete mask, including cast/alias forms."""
+    used: set[str] = set()
+    row_clocks: set[str] = set()
+    fields = {
+        "ch32": ("package_pin_num", "port", "pin_mask", "apb2_clock"),
+        "stm32": ("package_pin_num", "port", "pin_mask"),
+        "esp32": ("package_pin_num", "gpio_num", "can_output"),
+        "stc51": ("package_pin_num", "port_id", "bit_mask"),
+    }
+    if target not in fields:
+        return used, row_clocks
+    for row in re.finditer(r"\{([^{};]+)\}", code):
+        cells, _ = _split_c(row[1])
+        if len(cells) < 2:
+            continue
+        designated = {m[1]: m[2] for cell in cells if (m := re.match(r"\.(\w+)\s*=\s*(.*)", cell, re.S))}
+        values = [_simple_c_arg(designated.get(field, cells[i] if i < len(cells) else ""))
+                  for i, field in enumerate(fields[target])]
+        key, port, mask = values[:3]
+        line = code.count("\n", 0, row.start()) + 1
+        if key.endswith("_PACKAGE_PIN"):
+            key = key.removesuffix("_PACKAGE_PIN") + "_NUM"
+        number = _parse_gpio_bit_literal(key)
+        if number is not None:
+            key = next((k for k, p in pins.items() if str(p["pin_num"]) == str(number)), key)
+        pin = pins.get(key)
+        if pin is None:
+            if re.fullmatch(r"PIN_\w+_NUM", key) or (number is not None and port.startswith("GPIO")):
+                errors.append(f"HAL_UNKNOWN_PIN_MACRO: 第 {line} 行映射键 {key} 与网表不一致")
+            continue
+        if key in protected:
+            errors.append(f"HAL_FORBIDDEN_PIN_REF: 第 {line} 行禁止映射{protected[key]}")
+        name = str(pin.get("pin_name") or "")
+        if target == "esp32":
+            expected = _esp_gpio_bit(name, classic=key in input_only)
+            bit = _parse_gpio_bit_literal(port.removeprefix("GPIO_NUM_"))
+            matches = expected is not None and expected == bit
+            if key in input_only and _mask_value(mask) != 0:
+                errors.append(f"HAL_ESP32_INPUT_ONLY_OUTPUT_ENABLED: 纯输入脚 {input_only[key]} 的 can_output 必须为 0")
+        else:
+            expected = parse_gpio_port_bit(name)
+            if target == "stc51":
+                expected = parse_8051_port_bit(name, pin_num=str(pin["pin_num"]), mcu_name=model)
+                port = f"P{_parse_gpio_bit_literal(port)}"
+            matches = expected and port == expected[0] and _mask_value(mask) == (1 << expected[1])
+            if target == "ch32" and re.fullmatch(r"GPIO[A-E]", port):
+                used.add(port)
+                if values[3] == f"RCC_APB2Periph_{port}":
+                    row_clocks.add(port)
+                elif values[3] or "k_ch32_gpio_map" in code:
+                    errors.append(f"HAL_CH32_MISSING_PORT_CLOCK: 第 {line} 行 {port} 的时钟映射不匹配")
+        if not matches:
+            errors.append(f"HAL_PORT_BIT_MISMATCH: 第 {line} 行 {key} 映射为 {port}/{mask}，预期 {expected}")
+    return used, row_clocks
+
+
 def verify_hal_source(
     hal_text: str,
     hal_target: str,
@@ -1314,7 +1573,7 @@ def verify_hal_source(
         is_sw = bool(p["software_gpio"]) if "software_gpio" in p else p.get("role") not in {
             "POWER", "RESET_BOOT", "CLOCK", "SWD", "USB", "RF", "ANALOG"
         }
-        if not is_sw:
+        if not is_sw or _ch32_swio(mcu_name, pname):
             protected_macros[num_macro] = f"专用硬件脚 {pnum}/{pname} ({net})"
         elif p.get("exclude_from_bringup") is True:
             protected_macros[num_macro] = f"人工排除脚 {pnum}/{pname} ({net})"
@@ -1342,63 +1601,30 @@ def verify_hal_source(
         elif not header_text and pins and ref_m not in valid_pin_num_macros:
             errors.append(f"HAL_UNKNOWN_PIN_MACRO: HAL 源码引用的宏 {ref_m} 与当前网表不一致")
 
-    # 2b. 映射表条目端口/位号与网表真值交叉核对（全文去注释扫描，防止跨行结构体绕过）
-    full_raw_code = "\n".join(raw_code_lines)
-    if target == "stm32":
-        for m in re.finditer(r"\{\s*(PIN_[A-Za-z0-9_]+_NUM)\s*,\s*(GPIO[A-K])\s*,\s*GPIO_PIN_(\d+)\s*,", full_raw_code):
-            mac, port_s, bit_s = m.group(1), m.group(2), int(m.group(3))
-            pin = macro_to_pin.get(mac)
-            if pin is not None:
-                exp = parse_gpio_port_bit(str(pin.get("pin_name") or ""))
-                if exp != (port_s, bit_s):
-                    ln = full_raw_code.count("\n", 0, m.start()) + 1
-                    errors.append(f"HAL_PORT_BIT_MISMATCH: 第 {ln} 行 {mac} 映射为 {port_s}/GPIO_PIN_{bit_s}，预期 {exp}")
-    elif target == "ch32":
-        for m in re.finditer(r"\{\s*(PIN_[A-Za-z0-9_]+_NUM)\s*,\s*(GPIO[A-E])\s*,\s*GPIO_Pin_(\d+)\s*,", full_raw_code):
-            mac, port_s, bit_s = m.group(1), m.group(2), int(m.group(3))
-            pin = macro_to_pin.get(mac)
-            if pin is not None:
-                exp = parse_gpio_port_bit(str(pin.get("pin_name") or ""))
-                if exp != (port_s, bit_s):
-                    ln = full_raw_code.count("\n", 0, m.start()) + 1
-                    errors.append(f"HAL_PORT_BIT_MISMATCH: 第 {ln} 行 {mac} 映射为 {port_s}/GPIO_Pin_{bit_s}，预期 {exp}")
-    elif target == "esp32":
-        for m in re.finditer(r"\{\s*(PIN_[A-Za-z0-9_]+_NUM)\s*,\s*GPIO_NUM_(\d+)\s*,", full_raw_code):
-            mac, bit_s = m.group(1), int(m.group(2))
-            pin = macro_to_pin.get(mac)
-            if pin is not None:
-                pname = str(pin.get("pin_name") or "")
-                exp = parse_gpio_port_bit(pname)
-                exp_bit = exp[1] if (exp and exp[0] == "GPIO") else {"SENSOR_VP": 36, "SENSOR_VN": 39}.get(pname.strip().upper())
-                if exp_bit != bit_s:
-                    ln = full_raw_code.count("\n", 0, m.start()) + 1
-                    errors.append(f"HAL_PORT_BIT_MISMATCH: 第 {ln} 行 {mac} 映射为 GPIO_NUM_{bit_s}，预期 GPIO_NUM_{exp_bit}")
-    elif target == "stc51":
-        for m in re.finditer(r"\{\s*(PIN_[A-Za-z0-9_]+_NUM)\s*,\s*([0-3])U?\s*,\s*(0[xX][0-9a-fA-F]+|\d+)U?\s*,", full_raw_code):
-            mac, port_id, mask_raw = m.group(1), int(m.group(2)), int(m.group(3), 0)
-            pin = macro_to_pin.get(mac)
-            if pin is not None:
-                exp = parse_8051_port_bit(
-                    str(pin.get("pin_name") or ""),
-                    pin_num=str(pin.get("pin_num") or ""),
-                    mcu_name=mcu_name,
-                )
-                if exp is None or exp[0] != f"P{port_id}" or mask_raw != (1 << exp[1]):
-                    ln = full_raw_code.count("\n", 0, m.start()) + 1
-                    errors.append(
-                        f"HAL_PORT_BIT_MISMATCH: 第 {ln} 行 {mac} 映射为 P{port_id} mask=0x{mask_raw:02X}，预期 {exp}"
-                    )
+    # 2b. Expand active mapping rows, preserving board pin keys for netlist lookup.
+    inactive = _inactive_lines(raw_code_lines)
+    aliases = _build_local_macro_aliases(raw_code_lines, inactive)
+    functions = _function_macros(raw_code_lines, inactive)
+    if header_text:
+        aliases = {**_build_local_macro_aliases(h_lines, h_inactive), **aliases}
+        functions = {**_function_macros(h_lines, h_inactive), **functions}
+    for key in macro_to_pin:
+        aliases.pop(key, None)
+        aliases.pop(key.removesuffix("_NUM") + "_PACKAGE_PIN", None)
+    active = _active_code(raw_code_lines, inactive, aliases, functions)
+    active_hidden, _, _ = _scan_c("\n".join(active), hide_literals=True)
+    used, row_clocks = _check_hal_rows("\n".join(active_hidden), target, mcu_name, macro_to_pin,
+                                       protected_macros, input_only_macros, errors)
+    if target == "ch32":
+        summary = aliases.get("PINBRIDGE_CH32_USED_APB2_CLOCKS")
+        if summary:
+            summary = _expand_c(summary, aliases, functions)
+        _check_ch32_clocks(active_hidden, summary, used, row_clocks, errors)
 
-    # 3. ESP32 纯输入脚硬拦截核验（全文去注释扫描，防跨行绕过）
+    # 3. ESP32 纯输入脚硬拦截核验
     if target == "esp32":
         if "can_output" not in cleaned_code or "PINBRIDGE_ERR_INVALID_PIN" not in cleaned_code:
             errors.append("HAL_ESP32_MISSING_INPUT_ONLY_GUARD: ESP32 HAL 缺少 can_output 纯输入脚输出拦截逻辑")
-        for io_m in input_only_macros:
-            for entry_m in re.finditer(rf"\{{\s*{re.escape(io_m)}\s*,\s*GPIO_NUM_\d+\s*,\s*([01])\s*,", full_raw_code):
-                if entry_m.group(1) != "0":
-                    errors.append(
-                        f"HAL_ESP32_INPUT_ONLY_OUTPUT_ENABLED: 纯输入脚 {input_only_macros[io_m]} 的 can_output 必须为 0"
-                    )
 
     # 4. 未实现/未绑定外设诚实返回码核验
     if "PINBRIDGE_ERR_NOT_IMPLEMENTED" not in cleaned_code and "PINBRIDGE_STATUS_UNSUPPORTED" not in cleaned_code:

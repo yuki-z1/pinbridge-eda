@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .l4_pin_constraints import is_pin_input_only
-from .verifier import parse_8051_port_bit, parse_gpio_port_bit
+from .verifier import _ch32_swio, _esp_gpio_bit, parse_8051_port_bit, parse_gpio_port_bit
 
 SUPPORTED_HAL_TARGETS = ("generic", "stm32", "stc51", "esp32", "ch32")
 
@@ -752,12 +752,12 @@ def render_esp32_hal_c(analysis: dict[str, Any]) -> str:
         if not _is_hal_pin_eligible(p):
             skipped_protected.append(f"{pin_num}/{pin_name}")
             continue
-        parsed = parse_gpio_port_bit(pin_name)
-        if parsed is None or parsed[0] != "GPIO":
+        input_only = is_pin_input_only(mcu_name, pin_name)
+        gpio_bit = _esp_gpio_bit(pin_name, classic=input_only)
+        if gpio_bit is None:
             skipped_non_esp.append(f"{pin_num}/{pin_name}")
             continue
-        _, gpio_bit = parsed
-        can_output = 0 if is_pin_input_only(mcu_name, pin_name) else 1
+        can_output = 0 if input_only else 1
         ident = ident_map[(pin_num, net)]
         map_entries.append(
             f"    {{ {ident}_NUM, GPIO_NUM_{gpio_bit}, {can_output}, {_c_str(net)} }},"
@@ -955,6 +955,9 @@ def render_ch32_hal_c(analysis: dict[str, Any]) -> str:
         net = str(p.get("net") or "")
         pin_name = str(p.get("pin_name") or "")
         if not pin_num.isdigit():
+            continue
+        if _ch32_swio(model, pin_name):
+            skipped_protected.append(f"{pin_num}/{pin_name} (PD1/SWIO)")
             continue
         if not _is_hal_pin_eligible(p):
             skipped_protected.append(f"{pin_num}/{pin_name}")
