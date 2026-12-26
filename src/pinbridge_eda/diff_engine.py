@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import difflib
 import json
+import re
+from collections import Counter, defaultdict
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -43,27 +46,60 @@ def _load_snapshot(project_path: str | Path, board: str | None = None) -> dict[s
 
 def _aggregate_components_by_designator(topology: dict[str, Any]) -> dict[str, dict[str, str]]:
     """按位号聚合器件语义属性（兼容多单元器件，忽略内部 ID 与坐标）。"""
-    by_des: dict[str, dict[str, str]] = {}
+    by_des = defaultdict(lambda: defaultdict(set))
     for comp in (topology.get("components") or {}).values():
         des = str(comp.get("designator") or "").strip()
         if not des:
             continue
-        entry = by_des.setdefault(
-            des,
-            {
-                "designator": des,
-                "name": "",
-                "footprint": "",
-                "lcsc_id": "",
-                "value": "",
-            },
-        )
         for field in ("name", "footprint", "lcsc_id", "value"):
             raw = (comp.get("attributes") or {}).get("Value") if field == "value" else comp.get(field)
             val = str(raw if raw is not None else "").strip()
-            if val and not entry[field]:
-                entry[field] = val
-    return by_des
+            if field == "lcsc_id" and re.fullmatch(r"c\d+", val):
+                val = val.upper()
+            by_des[des][field].add(val)
+    # 页序不能决定多单元器件的属性，也不能丢掉后续单元的差异。
+    return {
+        des: {"designator": des, **{k: " / ".join(sorted(values - {""})) for k, values in fields.items()}}
+        for des, fields in by_des.items()
+    }
+
+
+def _count_movements(old: dict[str, Any], new: dict[str, Any], excluded: set[str]) -> int:
+    """按位号计数。多单元以引脚、接网及旋转角匹配，仅坐标变化才计入。"""
+    def placements(topo: dict[str, Any]) -> dict[str, dict[tuple, Counter]]:
+        auto = {name: _canonical_net_key(name, topo) for name, entry in topo["nets"].items() if entry.get("auto")}
+        grouped = defaultdict(lambda: defaultdict(Counter))
+        for comp in topo["components"].values():
+            des = str(comp.get("designator") or "").strip()
+            if not des or des in excluded or comp.get("x") is None or comp.get("y") is None:
+                continue
+            pins = tuple(sorted(
+                (str(p["pin_num"]), str(p.get("pin_name") or ""), auto.get(p.get("net"), p.get("net") or ""))
+                for p in comp.get("pins") or []
+            ))
+            grouped[des][pins, comp.get("rotation", 0)][comp["x"], comp["y"]] += 1
+        return grouped
+
+    before, after = placements(old), placements(new)
+    return sum(
+        before[des].keys() == after[des].keys()
+        and all(counts.total() == after[des][key].total() for key, counts in before[des].items())
+        and before[des] != after[des]
+        for des in before.keys() & after.keys()
+    )
+
+
+_RC_REF = re.compile(r"^[RC](?:\d|_)", re.I)
+_SCALE = {"": 0, "R": 0, "k": 3, "K": 3, "M": 6, "m": -3, "u": -6, "µ": -6, "μ": -6, "n": -9, "p": -12}
+
+
+def _passive_value(des: str, value: str) -> Decimal | str:
+    """只合并明确的等值写法，保留大小写敏感的 SI 前缀及未知规格。"""
+    unit = r"(?:Ω|(?i:ohms?))?" if des.upper().startswith("R") else "[Ff]?"
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([RkKMmuµμnp]?)" + unit, value)
+    if not match or (des.upper().startswith("C") and (match[2] == "R" or value.isdigit())):
+        return value
+    return Decimal(f"{match[1]}e{_SCALE[match[2]]}")
 
 
 def _members(entry: dict[str, Any]) -> set[str]:
@@ -81,13 +117,12 @@ def _canonical_net_key(net_name: str | None, topology: dict[str, Any]) -> str | 
     return str(net_name)
 
 
-def _canonical_peers(peers: list[dict[str, Any]] | None) -> list[tuple[str, str, str]]:
-    """提取排序去重后的对端器件引脚语义签名。"""
+def _canonical_peers(peers: list[dict[str, Any]] | None) -> list[tuple[str, str]]:
+    """对端按位号和脚号识别，物料名称变化仅计入 BOM。"""
     items = {
         (
             str(p.get("designator") or ""),
             str(p.get("pin_num") or ""),
-            str(p.get("name") or ""),
         )
         for p in (peers or [])
     }
@@ -113,16 +148,26 @@ def _diff_components(
         elif c1 is not None and c2 is not None:
             field_diffs: dict[str, dict[str, str]] = {}
             for field in ("name", "footprint", "lcsc_id", "value"):
+                if _RC_REF.match(des) and (field == "value" or (
+                    field == "name" and c1["name"] == c1["value"] and c2["name"] == c2["value"]
+                )):
+                    if _passive_value(des, c1[field]) == _passive_value(des, c2[field]):
+                        continue
                 if c1[field] != c2[field]:
                     field_diffs[field] = {"before": c1[field], "after": c2[field]}
             if field_diffs:
-                changes.append(
-                    {
-                        "designator": des,
-                        "change": "modified",
-                        "fields": field_diffs,
-                    }
-                )
+                categories = []
+                if "footprint" in field_diffs:
+                    categories.append("封装变更")
+                if "lcsc_id" in field_diffs:
+                    categories.append("立创 C 码变更")
+                if "value" in field_diffs:
+                    categories.append("阻容值变更" if _RC_REF.match(des) else "器件值变更")
+                changes.append({
+                    "designator": des, "change": "modified", "fields": field_diffs,
+                    "categories": categories or ["器件名称变更"],
+                    "severity": "warning" if "footprint" in field_diffs or "lcsc_id" in field_diffs else "info",
+                })
     return changes
 
 
@@ -137,30 +182,25 @@ def _collect_diff_warnings(
         if ch.get("change") != "modified":
             continue
         fields = ch.get("fields") or {}
-        if "footprint" not in fields:
+        des = ch["designator"]
+        lcsc = v1_comps[des]["lcsc_id"]
+        if not lcsc or lcsc != v2_comps[des]["lcsc_id"]:
             continue
-        des = str(ch.get("designator") or "").strip()
-        fp_before = str((fields.get("footprint") or {}).get("before") or "").strip()
-        fp_after = str((fields.get("footprint") or {}).get("after") or "").strip()
-        c1 = v1_comps.get(des) or {}
-        c2 = v2_comps.get(des) or {}
-        lcsc1 = str(c1.get("lcsc_id") or "").strip()
-        lcsc2 = str(c2.get("lcsc_id") or "").strip()
-        if fp_before and fp_after and fp_before != fp_after and lcsc1 and lcsc1 == lcsc2:
-            warnings.append(
-                {
-                    "code": "FOOTPRINT_LCSC_MISMATCH",
-                    "severity": "warning",
-                    "designator": des,
-                    "footprint_before": fp_before,
-                    "footprint_after": fp_after,
-                    "lcsc_id": lcsc2,
-                    "message": (
-                        f"器件 {des} 封装由 {fp_before} 变更为 {fp_after}，"
-                        f"但立创物料 C 码仍为 {lcsc2}（未同步更新），打样/SMT 贴片前请核对封装与料号一致性"
-                    ),
-                }
-            )
+        for field, label in (("footprint", "封装"), ("value", "器件值")):
+            change = fields.get(field)
+            if not change or not change["before"] or not change["after"]:
+                continue
+            ch["severity"] = "warning"
+            ch["categories"].append("料号失配")
+            warnings.append({
+                "code": f"{field.upper()}_LCSC_MISMATCH", "severity": "warning", "designator": des,
+                f"{field}_before": change["before"], f"{field}_after": change["after"], "lcsc_id": lcsc,
+                "message": (
+                    f"器件 {des} {label}由 {change['before']} 变更为 {change['after']}，"
+                    f"但立创物料 C 码仍为 {lcsc}（未同步更新），打样/SMT 贴片前请核对{label}与料号一致性"
+                ),
+            })
+            break  # 同一器件只报一次，优先保留原封装告警。
     return warnings
 
 
@@ -320,48 +360,34 @@ def _diff_mcu_and_pins(
                 "after_net": p2.get("net"),
                 "before_role": role1,
                 "after_role": role2,
-                "before_peers": [f"{d}.{pn}" for d, pn, _ in peers1],
-                "after_peers": [f"{d}.{pn}" for d, pn, _ in peers2],
+                "before_peers": [f"{d}.{pn}" for d, pn in peers1],
+                "after_peers": [f"{d}.{pn}" for d, pn in peers2],
             }
         )
 
     # 检测同一显式信号网络在主控上发生的换脚（如 LED_STATUS 从 PA0 改连到 PA2）
-    def _signal_map(mcu: dict[str, Any] | None, topo: dict[str, Any]) -> dict[str, dict[str, str]]:
-        mapping: dict[str, dict[str, str]] = {}
-        if not mcu:
-            return mapping
-        nets_dict = topo.get("nets") or {}
-        for p in mcu.get("pins") or []:
-            net = p.get("net")
-            if not net or p.get("role") == "POWER":
-                continue
-            if (nets_dict.get(net) or {}).get("auto"):
-                continue
-            mapping.setdefault(
-                net,
-                {
-                    "pin_num": str(p["pin_num"]),
-                    "pin_name": str(p["pin_name"]),
-                    "role": str(p["role"]),
-                },
-            )
+    def _signal_map(mcu: dict[str, Any] | None, topo: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        mapping = defaultdict(dict)
+        for pin in (mcu or {}).get("pins") or []:
+            net = pin.get("net")
+            if net and pin.get("role") != "POWER" and not topo["nets"].get(net, {}).get("auto"):
+                mapping[net][str(pin["pin_num"])] = pin
         return mapping
 
     sig1 = _signal_map(v1_mcu, v1_topo)
     sig2 = _signal_map(v2_mcu, v2_topo)
     remapped_signals: list[dict[str, Any]] = []
-    for net_name in sorted(set(sig1) & set(sig2)):
-        if sig1[net_name]["pin_num"] != sig2[net_name]["pin_num"]:
-            remapped_signals.append(
-                {
-                    "net": net_name,
-                    "from_pin": sig1[net_name]["pin_num"],
-                    "from_pin_name": sig1[net_name]["pin_name"],
-                    "to_pin": sig2[net_name]["pin_num"],
-                    "to_pin_name": sig2[net_name]["pin_name"],
-                    "role": sig2[net_name]["role"],
-                }
-            )
+    for net_name in sorted(sig1.keys() & sig2.keys()):
+        old, new = sig1[net_name], sig2[net_name]
+        removed, added = old.keys() - new.keys(), new.keys() - old.keys()
+        # 排除同网脚顺序变化、扇出增减与无法唯一配对的多对多替换。
+        if len(removed) == len(added) == 1:
+            src, dst = removed.pop(), added.pop()
+            remapped_signals.append({
+                "net": net_name, "from_pin": src, "from_pin_name": old[src]["pin_name"],
+                "to_pin": dst, "to_pin_name": new[dst]["pin_name"], "role": new[dst]["role"],
+                "severity": "high", "category": "高危换脚",
+            })
 
     return mcu_change, pin_changes, remapped_signals
 
@@ -454,6 +480,16 @@ def diff_projects(
     net_changes = _diff_explicit_nets(v1_snap["topology"], v2_snap["topology"])
     mcu_change, pin_changes, remapped_signals = _diff_mcu_and_pins(v1_snap, v2_snap)
 
+    excluded = {change["designator"] for change in component_changes}
+    for snap in (v1_snap, v2_snap):
+        if pin_changes and snap["analysis"].get("mcu"):
+            excluded.add(snap["analysis"]["mcu"]["designator"])
+        for change in net_changes:
+            entry = snap["topology"]["nets"].get(change["net"], {})
+            excluded.update(pin["designator"] for pin in entry.get("pins", []))
+    moved = _count_movements(v1_snap["topology"], v2_snap["topology"], excluded)
+    categories = Counter(label for ch in component_changes for label in ch.get("categories", []))
+
     has_semantic_changes = bool(
         component_changes
         or mcu_change["replaced"]
@@ -475,6 +511,11 @@ def diff_projects(
     header_patch = ""
     patch_added = 0
     patch_removed = 0
+    if v1_header is not None and v2_header is not None and v1_header_path is None and not pin_changes:
+        # 对端料值与遍历次序只影响自动生成的注释，保留用户指定头文件的逐行比较。
+        peer_note = re.compile(r"^/\* \[.*? -> 对端: .*? \*/$", re.MULTILINE)
+        if peer_note.sub("", v1_header) == peer_note.sub("", v2_header):
+            v1_header = v2_header
     if v1_header is not None and v2_header is not None:
         diff_lines = list(
             difflib.unified_diff(
@@ -518,6 +559,12 @@ def diff_projects(
             "remapped_signals": len(remapped_signals),
             "net_changes": len(net_changes) + len(auto_changes),
             "warnings": len(diff_warnings),
+            "high_risk_remaps": len(remapped_signals),
+            "lcsc_mismatches": categories["料号失配"],
+            "lcsc_changes": categories["立创 C 码变更"],
+            "footprint_changes": categories["封装变更"],
+            "passive_value_changes": categories["阻容值变更"],
+            "ignored_movements": moved,
         },
         "mcu_change": mcu_change,
         "component_changes": component_changes,
@@ -548,6 +595,13 @@ def render_diff_markdown(diff_res: dict[str, Any]) -> str:
         f"- **信号换脚重映射**：{counts.get('remapped_signals', 0)} 项",
         f"- **网络变更**：{counts.get('net_changes', 0)} 项",
     ]
+    if "ignored_movements" in counts:
+        lines.extend([
+            f"- **高危换脚** {counts['high_risk_remaps']} 项，**料号失配待核查** {counts['lcsc_mismatches']} 个器件",
+            f"- **封装变更** {counts['footprint_changes']} 个，**立创 C 码变更** {counts['lcsc_changes']} 个，"
+            f"**阻容值变更** {counts['passive_value_changes']} 个",
+            f"- **纯位移忽略** {counts['ignored_movements']} 个器件（按位号去重）",
+        ])
     if diff_warnings:
         lines.append(f"- **对比告警**：{len(diff_warnings)} 项")
     if diff_res.get("report_only"):
@@ -616,6 +670,8 @@ def render_diff_markdown(diff_res: dict[str, Any]) -> str:
             else:
                 before = cch.get("before") or {}
                 detail = f"移除 `{before.get('name', '')}` ({before.get('footprint', '')})"
+            if cch.get("categories"):
+                detail = "、".join(cch["categories"]) + " — " + detail
             lines.append(f"| `{cch['designator']}` | `{cch['change']}` | {detail} |")
         lines.append("")
         section_no += 1
