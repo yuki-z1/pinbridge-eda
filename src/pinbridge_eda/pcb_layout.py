@@ -226,8 +226,16 @@ def _arc(start, end, sweep):
     if not (math.isfinite(cx) and math.isfinite(cy)):
         return [end]
     n = max(1, min(720, math.ceil(abs(sweep)/5)))
+    # Include cardinal extrema even when a five-degree step misses them.
+    start_angle = math.degrees(math.atan2(y-cy, x-cx))
+    sign = 1 if sweep > 0 else -1
+    steps = {abs(sweep)*i/n for i in range(1, n)}
+    for axis in (0, 90, 180, 270):
+        delta = (sign*(axis-start_angle)) % 360
+        if 0 < delta < abs(sweep):
+            steps.add(delta)
     return [(cx+a, cy+b) for a, b in
-            (_rotate(x-cx, y-cy, sweep*i/n) for i in range(1, n))] + [end]
+            (_rotate(x-cx, y-cy, sign*t) for t in sorted(steps))] + [end]
 
 
 def _path(data):
@@ -236,10 +244,19 @@ def _path(data):
     if isinstance(data[0], dict):
         return [(num(p.get("x")), num(p.get("y"))) for p in data if isinstance(p, dict)]
     if isinstance(data[0], list):
-        return [tuple(map(num, p)) for p in data if len(p) == 2]
+        return [tuple(map(num, p)) for p in data if isinstance(p, list) and len(p) == 2]
     if data[0] == "R" and len(data) >= 5:
         x, y, w, h = map(num, data[1:5])
-        return _rect(x+w/2, y-h/2, w, h, num(data[5]) if len(data)>5 else 0)
+        angle = num(data[5]) if len(data) > 5 else 0
+        radius = min(w/2, h/2, num(data[6])) if len(data) > 6 else 0
+        if radius <= 0:
+            return _rect(x+w/2, y-h/2, w, h, angle)
+        points = []
+        for i, (sx, sy) in enumerate(((1, 1), (-1, 1), (-1, -1), (1, -1))):
+            for deg in range(90*i, 90*i+91, 5):
+                a, b = _rotate(radius, 0, deg)
+                points.append((sx*(w/2-radius)+a, sy*(h/2-radius)+b))
+        return _transform(points + [points[0]], angle, x+w/2, y-h/2)
     if data[0] == "CIRCLE" and len(data) >= 4:
         x, y, r = map(num, data[1:4])
         return [(x+a, y+b) for a, b in (_rotate(r, 0, i) for i in range(0, 361, 5))]
@@ -248,8 +265,12 @@ def _path(data):
     while i < len(data):
         if data[i] in ("L", "M"):
             i += 1
-        elif data[i] == "ARC" and points and i+3 < len(data):
-            points.extend(_arc(points[-1], (num(data[i+2]), num(data[i+3])), num(data[i+1])))
+        elif data[i] in ("ARC", "CARC"):
+            if i+3 >= len(data):
+                break
+            end = (num(data[i+2]), num(data[i+3]))
+            if points:
+                points.extend(_arc(points[-1], end, num(data[i+1])))
             i += 4
         elif data[i] == "Z" and points:
             points.append(points[0])
@@ -262,10 +283,93 @@ def _path(data):
     return points
 
 
+def _paths(data):
+    """Distinguish a point list from an array of independent contours."""
+    if not isinstance(data, list) or not data:
+        return []
+    if isinstance(data[0], list) and not all(
+        isinstance(p, list) and len(p) == 2 and not isinstance(p[0], (list, dict))
+        for p in data
+    ):
+        return [pts for ring in data if len(pts := _path(ring)) >= 2]
+    points = _path(data)
+    return [points] if len(points) >= 2 else []
+
+
+def _pours(records):
+    """Resolved copper takes precedence over the uncut POUR boundary."""
+    pours = dict(records.get("POUR", []))
+    resolved = set()
+    for key, data in records.get("POURED", []):
+        parent = data.get("pourId") or data.get("parentId") or key
+        if key.startswith("["):
+            try:
+                parts = json.loads(key)
+            except ValueError:
+                parts = None
+            if isinstance(parts, list) and len(parts) == 2 and parts[0] == "POURED":
+                parent = str(parts[1])
+        source = pours.get(parent, {})
+        layer = data.get("layerId", source.get("layerId"))
+        # A stale result without its source has no reliable layer.
+        if layer is None:
+            continue
+        for shape in data.get("pourFill", [data]) or []:
+            if not isinstance(shape, dict) or not (shape.get("path") or shape.get("points")):
+                continue
+            resolved.add(parent)
+            yield key, dict(shape, layerId=layer, width=shape.get("strokeWidth", shape.get("width")))
+    for key, data in pours.items():
+        if key not in resolved:
+            yield key, data
+
+
+def _join_outlines(segments):
+    """Join unambiguous endpoints in either direction, allowing rounding in mil."""
+    tolerance = .001
+    ends = defaultdict(list)
+
+    def cell(p):
+        return tuple(math.floor(v/tolerance) if math.isfinite(v/tolerance) else v for v in p)
+
+    def adjacent(p):
+        x, y = cell(p)
+        for dx, dy in product((-1, 0, 1), repeat=2):
+            for i, end in ends.get((x+dx, y+dy), ()):
+                if math.dist(p, segments[i]["points"][end]) <= tolerance:
+                    yield i, end
+
+    for i, g in enumerate(segments):
+        pts = g["points"]
+        if math.dist(pts[0], pts[-1]) > tolerance:
+            for end in (0, -1):
+                ends[cell(pts[end])].append((i, end))
+    used = set()
+    for i, g in enumerate(segments):
+        if i in used:
+            continue
+        used.add(i)
+        pts = list(g["points"])
+        for _ in range(2):
+            while math.dist(pts[0], pts[-1]) > tolerance:
+                matches = [(j, end) for j, end in adjacent(pts[-1]) if j not in used]
+                if len(matches) != 1:
+                    break
+                j, end = matches[0]
+                used.add(j)
+                other = segments[j]["points"]
+                pts.extend(other[1:] if end == 0 else other[-2::-1])
+            if math.dist(pts[0], pts[-1]) <= tolerance:
+                pts[-1] = pts[0]
+                break
+            pts.reverse()
+        yield dict(g, points=pts, bbox=_box(pts))
+
+
 def _documents(path, warnings):
     rows = []
     head = {}
-    with path.open(encoding="utf-8-sig") as stream:
+    with path.open(encoding="utf-8-sig", errors="replace") as stream:
         for line_no, line in enumerate(stream, 1):
             if not line.strip():
                 continue
@@ -273,10 +377,10 @@ def _documents(path, warnings):
                 raw, inner = line.split("||", 1)
                 header = json.loads(raw)
                 value = json.loads(_strip_inner_line(inner.strip()) or "null")
-            except ValueError:
+            except (ValueError, RecursionError):
                 warnings.append(f"{path.name} 第 {line_no} 行无法解析")
                 continue
-            if not isinstance(header, dict):
+            if not isinstance(header, dict) or "type" not in header:
                 warnings.append(f"{path.name} 第 {line_no} 行缺少记录头")
                 continue
             if header.get("type") == "DOCHEAD":
@@ -345,9 +449,11 @@ def _board_filter(profile, board, root: Path) -> set[str] | None:
             ids = {name for _, keys in _entries(refs) for name in keys}
         else:
             ids = {str(refs)}
+        # Do not expand a shared page title transitively into another board's UUID.
+        explicit = ids.copy()
         for pcb, keys in pcbs:
             owner = pcb.get("board") or pcb.get("boardUuid") or pcb.get("boardId") or pcb.get("boardName")
-            if ids & keys or str(owner) in names:
+            if explicit & keys or str(owner) in names:
                 ids.update(keys)
         if ids:
             return ids
@@ -363,8 +469,12 @@ def extract_pcb_layout(project_path: str | Path, board: str | None = None) -> di
         with open_epro2_as_eprj3_dir(project_path) as directory:
             return extract_pcb_layout(directory, board)
     target = Path(project_path)
-    root, _ = _resolve_project_root(target)
-    index = target if target.is_file() else next(root.glob("*.eprj3"), None)
+    single = target.is_file() and target.suffix.lower() == ".epcb2"
+    if single:
+        root, index = target.parent, None
+    else:
+        root, _ = _resolve_project_root(target)
+        index = target if target.is_file() else next(root.glob("*.eprj3"), None)
     layout = dict(has_pcb=False, pcb_skipped=True, warnings=[], board_bbox=None,
                   **{key: [] for key in GROUPS})
     profile = {}
@@ -376,7 +486,13 @@ def extract_pcb_layout(project_path: str | Path, board: str | None = None) -> di
     selected = _board_filter(profile, board, root)
     if selected is None:
         return layout
-    paths = sorted((root/"pcb").rglob("*.epcb2"))
+    pcbs = profile.get("pcbs")
+    known_ids = set()
+    if isinstance(pcbs, dict):
+        known_ids.update(pcbs)
+    for meta, _ in _entries(pcbs):
+        known_ids.update(str(meta[k]) for k in ("uuid", "id") if meta.get(k))
+    paths = [target] if single else sorted((root/"pcb").rglob("*.epcb2"))
     if selected:
         paths.sort(key=lambda path: path.stem not in selected)
     for path in paths:
@@ -399,15 +515,20 @@ def extract_pcb_layout(project_path: str | Path, board: str | None = None) -> di
             elif kind == "PCB" and board_records is None:
                 records = _records(rows)
                 title = _first(records, "META").get("title")
-                if selected and not selected.intersection((path.stem, head.get("uuid"), title)):
+                uid = str(head.get("uuid") or "")
+                keys = (uid,) if uid in known_ids else (path.stem, uid, title)
+                if selected and not selected.intersection(keys):
                     continue
-                if not any(records[k] for k in ("COMPONENT", "PAD", "LINE", "POLY")):
+                if not any(records[k] for k in ("COMPONENT", "PAD", "VIA", "LINE", "ARC",
+                                                "POLY", "PATH", "POUR", "POURED", "FILL")):
                     continue
                 board_records = records
         if board_records is not None:
-            layout.update(has_pcb=True, pcb_skipped=False)
             _populate(layout, board_records, footprints, devices)
-            return layout
+            if any(layout[k] for k in GROUPS):
+                layout.update(has_pcb=True, pcb_skipped=False)
+                return layout
+            layout["board_bbox"] = None
     return layout
 
 
@@ -451,19 +572,27 @@ def _populate(layout, records, footprints, devices=None):
             # With no package outline, independently angled pads can themselves
             # form a narrow diagonal body. Only use this fit if it is tighter.
             axis = _pad_axis(max(pads, key=lambda p: _area(p["bbox"])))
-        if axis % 90:
+        use_hull = not comp["has_l48"] and len(pads) >= 3
+        if axis % 90 or use_hull:
             # Use the actual frame vertices and pad outlines, never unrotate a world AABB.
             vertices = [pt for g in bodies for pt in g["points"]]
             for p in pads:
                 vertices.extend(_pad_polygon(p, 0))
-            if vertices:
+            if use_hull:
+                # A sparse footprint can leave large empty corners inside its AABB.
+                hull = _hull(vertices)
+                if _poly_area(hull) > 0:
+                    comp["body_hull"] = hull
+            if vertices and axis % 90:
                 local = _box(_local(vertices, x, y, axis))
                 if comp["angle"] % 90 or _area(local) < _area(body):
                     comp.update(local_body_bbox=local, body_angle=axis)
         layout["components"].append(comp)
     _geometry(layout, records)
-    boxes = [g["bbox"] for group in GROUPS for g in layout[group]]
-    layout["board_bbox"] = _union(g["bbox"] for g in layout["outlines"]) if layout["outlines"] else _union(boxes or [_box([(0,0)])])
+    layout["outlines"] = list(_join_outlines(layout["outlines"]))
+    closed = [g for g in layout["outlines"] if g["points"][0] == g["points"][-1]]
+    bounds = closed or layout["outlines"] or list(chain.from_iterable(layout[k] for k in GROUPS))
+    layout["board_bbox"] = _union(g["bbox"] for g in bounds) if bounds else _box([(0, 0)])
 
 
 def _geometry(layout, records, comp=None):
@@ -480,11 +609,15 @@ def _geometry(layout, records, comp=None):
         u, v = _rotate(num(x)-ox, sign*(num(y)-oy), rotation)
         return comp["x"]+u, comp["y"]+v
 
-    for kind in ("PAD", "VIA", "LINE", "ARC", "POLY", "FILL", "STRING", "ATTR"):
-        for key, d in records.get(kind, []):
+    # REGION (including PROHIBIT) is a constraint, never a copper primitive.
+    for kind in ("PAD", "VIA", "LINE", "ARC", "POLY", "PATH", "FILL", "POUR", "STRING", "ATTR"):
+        for key, d in (_pours(records) if kind == "POUR" else records.get(kind, [])):
             layer = int(num(d.get("layerId"), 12))
             if bottom:
                 layer = FLIP.get(layer, layer)
+            copper = layer in (1, 2) or 15 <= layer <= 46
+            if kind == "POUR" and not copper:
+                continue
             owner = comp["id"] if comp else d.get("parentId")
             g = dict(layer=layer, layerId=layer, owner=owner, id=key)
             angle = rotation + sign*num(d.get("padAngle", d.get("angle", d.get("rotation"))))
@@ -547,24 +680,31 @@ def _geometry(layout, records, comp=None):
             if kind in ("LINE", "ARC"):
                 a = (num(d.get("startX")), num(d.get("startY")))
                 b = (num(d.get("endX")), num(d.get("endY")))
-                points = [a] + (_arc(a, b, num(d.get("angle"))) if kind == "ARC" else [b])
+                paths = [[a] + (_arc(a, b, num(d.get("angle"))) if kind == "ARC" else [b])]
             else:
-                points = _path(d.get("path") or d.get("points"))
-            if len(points) < 2:
-                continue
-            points = [world(*p) for p in points]
-            g.update(points=points, bbox=_box(points), width=num(d.get("width")) or 1, fill=kind=="FILL")
-            if comp and layer in (48, 9, 10, 3, 4):
-                frames.append(g)
-            if layer in (3, 4):
-                layout["silk_lines"].append(g)
-            elif layer == 11:
-                layout["outlines"].append(g)
-            elif layer in (1, 2) or 15 <= layer <= 30:
-                layout["traces"].append(g)
-            elif layer in (9, 10, 48):
-                layout["shapes"].append(g)
+                paths = _paths(d.get("path") or d.get("points"))
+            fill = kind in ("FILL", "POUR") and d.get("fill", True)
+            contours = [[world(*p) for p in path] for path in paths]
+            for points in contours:
+                if (fill or d.get("closed")) and points[-1] != points[0]:
+                    points.append(points[0])
+            width = num(d.get("width"), 1)
+            for points in (contours[:1] if fill else contours):
+                shape = dict(g, points=points, bbox=_box(points), width=width if fill else width or 1, fill=fill)
+                if fill and len(contours) > 1:
+                    shape.update(contours=contours, bbox=_box(chain.from_iterable(contours)))
+                if comp and layer in (48, 9, 10, 3, 4):
+                    frames.append(shape)
+                if layer in (3, 4):
+                    layout["silk_lines"].append(shape)
+                elif layer == 11:
+                    layout["outlines"].append(shape)
+                elif copper:
+                    layout["traces"].append(shape)
+                elif layer in (9, 10, 48):
+                    layout["shapes"].append(shape)
     return frames
+
 
 def _candidate(c):
     if len(c["pads"]) < 2:
@@ -579,8 +719,10 @@ def _body_polygon(c):
     local = c.get("local_body_bbox")
     if local and min(_size(local)) > 0:
         angle = c.get("body_angle", c.get("angle", 0))
-        return _transform(_corners(_inset(local, 4, .35)), angle, c["x"], c["y"])
-    return _corners(_inset(c["body_bbox"], 4, .35))
+        polygon = _transform(_corners(_inset(local, 4, .35)), angle, c["x"], c["y"])
+    else:
+        polygon = _corners(_inset(c["body_bbox"], 4, .35))
+    return _clip(c["body_hull"], polygon) if c.get("body_hull") else polygon
 
 
 def _pad_pairs(a, b, common):
@@ -632,7 +774,11 @@ def _collision(a, b, *, with_area=False):
         return
     x, y = _inset(s,4,.35), _inset(l,4,.35)
     hit = _intersection(x, y)
-    if hit and min(_size(hit)) >= 12 and _area(hit) >= threshold*min(_area(x), _area(y)):
+    required = threshold*min(_area(x), _area(y))
+    if hit and min(_size(hit)) >= 12 and _area(hit) >= required:
+        if a.get("body_hull") or b.get("body_hull"):
+            overlap = _poly_overlap(_body_polygon(a), _body_polygon(b), 12, required)
+            return result("body_overlap", *overlap) if overlap else None
         return result("body_overlap", hit, _area(hit))
 
 
@@ -844,6 +990,12 @@ def _draw(path, layout, view, markers, title, *, is_crop: bool = False):
         return (g for g in layout[group] if _intersection(g["bbox"], view))
 
     def line(g, color, opacity=1):
+        if g.get("contours"):
+            rings = ["M " + " ".join(f"{a:.5f},{-b:.5f}" for a, b in ring) + " Z"
+                     for ring in g["contours"]]
+            put(panel, "path", d=" ".join(rings), fill=color, fill_rule="evenodd",
+                stroke=color, stroke_width=g["width"], opacity=opacity)
+            return
         points = " ".join(f"{a:.5f},{-b:.5f}" for a,b in g["points"])
         put(panel, "polyline", points=points, fill=color if g["fill"] else "none",
             stroke=color, stroke_width=g["width"], stroke_linejoin="round",
