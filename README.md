@@ -454,10 +454,10 @@ SYNTAX_FALLBACK: {"ok": true, "compiler": null, "compiler_checked": false, "comp
 
 | 回归范围 | 结果 |
 | --- | --- |
-| 当前回归基线（23 个模块） | 390 项单测 |
-| 其中四个专项模块 | Pages 展台 15 项、真实 PCB 几何边界 14 项、拓扑结构 1 项、L4 引脚约束 24 项 |
+| 当前回归基线（25 个模块） | 433 项单测 |
+| 其中六个专项模块 | Pages 展台 15 项、真实 PCB 几何边界 14 项、拓扑结构 1 项、L4 引脚约束 24 项、固件结构 4 项、跨芯片校验边界 39 项 |
 
-Wave 2 合并后，由主控按全量回归实测结果统一校准模块数、单测总数与展台快照。
+Wave 2 合并后已按全量回归实测结果统一校准模块数、单测总数与展台快照。
 
 - **PCB 几何**。隔离 `.epcb2` 图页，改进板框拼接与稀疏封装的凸包判断。47 页参考板的本体疑似重叠误报减少 84.6%，剩余 12 条仍需原厂 DRC 终审。
 - **[GitHub Pages 展台](https://yuki-z1.github.io/pinbridge-eda/)**。零 CDN，免安装查看 6 套公开样例、Diff 6 桶统计与跨芯片 L4 摘要，也可复制 `pinbridge doctor` 的离线诊断命令。
@@ -583,7 +583,7 @@ pinbridge-eda/
 │               ├── firmware_pipeline.py # 固件生成与校验
 │               ├── export_diff_bridge.py # 导出、改版与画布高亮
 │               └── _facade_deps.py      # 门面依赖解析
-├── tests/                         # 当前基线 23 个测试模块
+├── tests/                         # 25 个测试模块（433 项单测）
 ├── .gitignore
 ├── LICENSE                        # MIT 开源协议
 ├── pyproject.toml
