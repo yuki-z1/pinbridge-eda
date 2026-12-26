@@ -17,7 +17,9 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from pinbridge_eda.epro2_loader import Epro2FormatError, is_epro2_path, is_legacy_epro_path, open_epro2_as_eprj3_dir
+from pinbridge_eda.epro2_loader import (
+    Epro2FormatError, _footprint_uuid, _load_json, is_epro2_path, is_legacy_epro_path, open_epro2_as_eprj3_dir,
+)
 
 _TEMPLATE_RE = re.compile(r"^=\{(.+?)\}$")
 _HEX16_RE = re.compile(r"^(?:[0-9a-f]{16}|[0-9a-f]{32})$", re.IGNORECASE)
@@ -296,17 +298,18 @@ def _parse_device_name_json(raw_device_name: Any) -> str:
     if not raw_device_name:
         return ""
     if isinstance(raw_device_name, dict):
-        return str(raw_device_name.get("name") or "").strip()
+        name = raw_device_name.get("name")
+        return str(name).strip() if isinstance(name, (str, int, float)) and not isinstance(name, bool) else ""
     if isinstance(raw_device_name, str):
         stripped = raw_device_name.strip()
         if not stripped.startswith("{"):
             return raw_device_name
         try:
-            obj = json.loads(stripped)
+            obj = _load_json(stripped)
             if isinstance(obj, dict):
-                return str(obj.get("name") or "").strip()
+                return _parse_device_name_json(obj)
         except json.JSONDecodeError:
-            return raw_device_name
+            return ""
         return raw_device_name
     return ""
 
@@ -527,7 +530,10 @@ def _parse_embedded_symbol(rows: list[tuple[dict[str, Any], Any]]) -> tuple[str,
     part_ids: set[str] = set()
     for idx, (pin_id, pin_data) in enumerate(records_by_type.get("PIN", []), start=1):
         p_attrs = attr_map.get(pin_id, {})
-        pin_num = str(p_attrs.get("Pin Number") or p_attrs.get("Pin Name") or idx).strip()
+        raw_num = p_attrs.get("Pin Number")
+        pin_num = str(raw_num).strip() if raw_num is not None else ""
+        if not pin_num:
+            pin_num = str(p_attrs.get("Pin Name") or idx).strip()
         pin_name = str(p_attrs.get("Pin Name") or pin_num).strip()
         pin_type = str(p_attrs.get("Pin Type") or "Undefined").strip()
         part_id = str(pin_data.get("partId") or "")
@@ -633,7 +639,7 @@ def parse_log_document(path: str | Path) -> ParsedLogDocument:
 
 
 def _parse_log_pages(file_path: Path) -> list[ParsedLogDocument]:
-    """Keep PCB pages separate while sharing the container's embedded library."""
+    """Keep pages separate while sharing the container's embedded library."""
     doc = ParsedLogDocument(path=str(file_path))
 
     sub_docs: list[list[tuple[dict[str, Any], Any]]] = []
@@ -653,7 +659,7 @@ def _parse_log_pages(file_path: Path) -> list[ParsedLogDocument]:
 
             outer_raw, inner_raw = stripped.split("||", 1)
             try:
-                outer = json.loads(outer_raw)
+                outer = _load_json(outer_raw)
             except (json.JSONDecodeError, RecursionError) as exc:
                 msg = exc.msg if isinstance(exc, json.JSONDecodeError) else "JSON 嵌套层级过深"
                 doc.warnings.append(
@@ -680,7 +686,7 @@ def _parse_log_pages(file_path: Path) -> list[ParsedLogDocument]:
                 continue
 
             try:
-                inner: Any = json.loads(inner_clean)
+                inner: Any = _load_json(inner_clean)
             except (json.JSONDecodeError, RecursionError) as exc:
                 msg = exc.msg if isinstance(exc, json.JSONDecodeError) else "JSON 嵌套层级过深"
                 doc.warnings.append(
@@ -688,28 +694,23 @@ def _parse_log_pages(file_path: Path) -> list[ParsedLogDocument]:
                 )
                 continue
 
-            # 限制极深嵌套载荷进入后续 dataclass/asdict 递归导致 RecursionError
-            depth_stack = [(inner, 0)]
-            too_deep = False
-            while depth_stack:
-                cur_obj, cur_depth = depth_stack.pop()
-                if cur_depth > 128:
-                    too_deep = True
-                    break
-                if isinstance(cur_obj, dict):
-                    for child_v in cur_obj.values():
-                        if isinstance(child_v, (dict, list)):
-                            depth_stack.append((child_v, cur_depth + 1))
-                elif isinstance(cur_obj, list):
-                    for child_v in cur_obj:
-                        if isinstance(child_v, (dict, list)):
-                            depth_stack.append((child_v, cur_depth + 1))
-            if too_deep:
-                doc.warnings.append(
-                    ParseWarning(file=str(file_path), line=line_no, message="内层载荷 JSON 嵌套层级过深，已跳过")
-                )
+            if (rec_type == "ATTR" and isinstance(inner, dict)
+                    and (inner.get("key") or inner.get("name")) in ("Pin Number", "Pin Name", "Pin Type")
+                    and isinstance(inner.get("value", inner.get("val")), (dict, list, bool))):
+                doc.warnings.append(ParseWarning(file=str(file_path), line=line_no, message="引脚属性类型无效，已跳过"))
                 continue
-
+            # Reject invalid geometry before it can fall back to a false connection at (0, 0).
+            if isinstance(inner, dict) and rec_type in (
+                "CANVAS", "PIN", "COMPONENT", "LINE", "BUSENTRY", "ATTR", "NO_CONNECT", "NOCONNECT"
+            ):
+                coords = ("x", "y", "dotX", "dotY", "originX", "originY", "startX", "startY",
+                          "endX", "endY", "x1", "y1", "x2", "y2", "dotX1", "dotY1", "dotX2",
+                          "dotY2", "dx", "dy", "rotation")
+                if any(not abs(_to_float(inner[k], math.nan)) <= 1e150
+                       for k in coords if inner.get(k) not in (None, "")):
+                    doc.warnings.append(ParseWarning(file=str(file_path), line=line_no,
+                                                     message=f"{rec_type} 坐标或角度无效，已跳过"))
+                    continue
             if rec_type == "DOCHEAD":
                 current_rows = [(outer, inner)]
                 sub_docs.append(current_rows)
@@ -724,11 +725,12 @@ def _parse_log_pages(file_path: Path) -> list[ParsedLogDocument]:
 
     pages = []
     embedded = []
-    if file_path.suffix.lower() == ".epcb2":
+    page_type = {".epcb2": "PCB", ".esch2": "SCH_PAGE"}.get(file_path.suffix.lower())
+    if page_type:
         for rows in sub_docs:
             head, data = rows[0]
             if (head.get("type") == "DOCHEAD" and isinstance(data, dict)
-                    and str(data.get("docType")).upper() == "PCB"):
+                    and str(data.get("docType")).upper() == page_type):
                 pages.append(rows)
             else:
                 embedded.append(rows)
@@ -901,41 +903,30 @@ def _parse_main_document(doc: ParsedLogDocument, rows: list[tuple[dict[str, Any]
         footprint = ""
         resolved_fp_from_uuid = ""
         for cand in raw_fp_candidates:
+            if isinstance(cand, (list, bool)):
+                continue
             if isinstance(cand, dict) or str(cand or "").strip().startswith("{"):
                 c_str = _parse_device_name_json(cand).strip()
                 if not c_str or c_str.startswith("{"):
-                    raw_json_obj = cand if isinstance(cand, dict) else None
-                    if raw_json_obj is None:
-                        try:
-                            parsed_fp_obj = json.loads(str(cand).strip())
-                            if isinstance(parsed_fp_obj, dict):
-                                raw_json_obj = parsed_fp_obj
-                        except json.JSONDecodeError:
-                            raw_json_obj = None
-                    if isinstance(raw_json_obj, dict):
-                        fp_uuid = str(raw_json_obj.get("uuid") or "").strip()
-                        if fp_uuid and not resolved_fp_from_uuid and fp_uuid in doc.embedded_footprints:
-                            resolved_fp_from_uuid = str(doc.embedded_footprints[fp_uuid].get("title") or "").strip()
+                    fp_uuid = _footprint_uuid(cand)
+                    if not resolved_fp_from_uuid and fp_uuid in doc.embedded_footprints:
+                        resolved_fp_from_uuid = doc.embedded_footprints[fp_uuid]["title"]
                     continue
             else:
                 c_str = str(cand or "").strip()
             if not c_str:
                 continue
-            if _HEX16_RE.match(c_str):
+            if _HEX16_RE.match(c_str) or c_str in doc.embedded_footprints:
                 if not resolved_fp_from_uuid and c_str in doc.embedded_footprints:
                     resolved_fp_from_uuid = str(doc.embedded_footprints[c_str].get("title") or "").strip()
                 continue
             footprint = c_str
             break
         if not footprint:
-            fallback_fp = resolved_fp_from_uuid or str(
-                comp_data.get("footprint") or merged_attrs.get("Footprint") or merged_attrs.get("Supplier Footprint") or ""
-            ).strip()
-            if fallback_fp.startswith("{"):
-                fallback_fp = _parse_device_name_json(fallback_fp).strip()
-                if fallback_fp.startswith("{"):
-                    fallback_fp = ""
-            footprint = fallback_fp
+            direct_fp = doc.embedded_footprints.get(_footprint_uuid(comp_data.get("footprintUuid")), {})
+            footprint = resolved_fp_from_uuid or direct_fp.get("title") or next(
+                (v.strip() for v in raw_fp_candidates[:3] if isinstance(v, str) and _HEX16_RE.match(v.strip())), ""
+            )
         lcsc_id = str(
             comp_data.get("lcscId")
             or merged_attrs.get("Supplier Part")
@@ -1129,10 +1120,10 @@ def discover_child_projects(
             idx_file = index_files[0]
             proj_name = sub.name
             try:
-                raw_meta = json.loads(idx_file.read_text(encoding="utf-8"))
+                raw_meta = _load_json(idx_file.read_text(encoding="utf-8-sig"))
                 if isinstance(raw_meta, dict) and str(raw_meta.get("name") or "").strip():
                     proj_name = str(raw_meta["name"]).strip()
-            except (OSError, json.JSONDecodeError):
+            except (OSError, ValueError):
                 pass
             discovered.append(
                 {
@@ -1258,6 +1249,8 @@ def _redact_temp_root_in_result(result: dict[str, Any], tmp_root: Path, archive_
         for doc in result.get(group_key) or []:
             if isinstance(doc, dict) and doc.get("path"):
                 doc["path"] = _rewrite(doc["path"])
+                for warn in doc.get("warnings", []):
+                    warn["file"] = _rewrite(warn["file"])
     for warn in result.get("warnings") or []:
         if isinstance(warn, dict) and warn.get("file"):
             warn["file"] = _rewrite(warn["file"])
@@ -1274,7 +1267,7 @@ def _rank_active_boards(
             continue
         b_title = str(b_item.get("title") or b_uid).strip() or str(b_uid)
         raw_z = b_item.get("zIndex")
-        z_idx = float(raw_z) if isinstance(raw_z, (int, float)) else 999999.0
+        z_idx = _to_float(raw_z, 999999.0)
         board_stats[str(b_uid)] = {
             "uuid": str(b_uid),
             "title": b_title,
@@ -1321,7 +1314,7 @@ def _parse_eprj3_directory(
         )
     else:
         try:
-            raw_meta = json.loads(index_files[0].read_text(encoding="utf-8-sig"))
+            raw_meta = _load_json(index_files[0].read_text(encoding="utf-8-sig"))
             if isinstance(raw_meta, dict):
                 project_meta = raw_meta
             else:
@@ -1370,17 +1363,17 @@ def _parse_eprj3_directory(
     panels: list[dict[str, Any]] = []
 
     for esch_file in esch_files:
-        parsed = parse_log_document(esch_file)
-        warnings.extend(asdict(w) for w in parsed.warnings)
-        if parsed.deleted:
-            continue
         sch_dir_name = esch_file.parent.name
-        if bound_sch_titles and sch_dir_name not in bound_sch_titles and not parsed.components:
-            continue
-        sch_dict = {"schematic": sch_dir_name, **parsed.to_dict()}
-        if sch_dir_name in sch_name_to_board:
-            sch_dict["board_uuid"] = sch_name_to_board[sch_dir_name]
-        schematics.append(sch_dict)
+        for parsed in _parse_log_pages(esch_file):
+            warnings.extend(asdict(w) for w in parsed.warnings)
+            if parsed.deleted:
+                continue
+            if bound_sch_titles and sch_dir_name not in bound_sch_titles and not parsed.components:
+                continue
+            sch_dict = {"schematic": sch_dir_name, **parsed.to_dict()}
+            if sch_dir_name in sch_name_to_board:
+                sch_dict["board_uuid"] = sch_name_to_board[sch_dir_name]
+            schematics.append(sch_dict)
 
     for epcb_file in epcb_files:
         for parsed in _parse_log_pages(epcb_file):

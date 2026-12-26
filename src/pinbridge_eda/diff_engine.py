@@ -12,6 +12,7 @@ from typing import Any
 
 from pinbridge_eda.eprj3_parser import parse_eprj3_project
 from pinbridge_eda.firmware_gen import render_board_pins_h
+from pinbridge_eda.topology.signal_rules import _pin_number_key as _pin_sort_key
 from pinbridge_eda.topology_engine import (
     build_project_topology,
     extract_mcu_pinmap,
@@ -27,7 +28,7 @@ def _load_snapshot(project_path: str | Path, board: str | None = None) -> dict[s
         raise ValueError(f"工程缺少原理图，无法对比: {project_path}")
     topology = build_project_topology(parsed)
     mcu = extract_mcu_pinmap(topology)
-    diagnostics = run_schematic_diagnostics(parsed, topology)
+    diagnostics = run_schematic_diagnostics(parsed, topology, mcu=mcu)
     analysis = {
         "project_name": topology["project_name"],
         "parse_warnings": parsed["warnings"],
@@ -51,8 +52,12 @@ def _aggregate_components_by_designator(topology: dict[str, Any]) -> dict[str, d
         des = str(comp.get("designator") or "").strip()
         if not des:
             continue
+        attrs = comp.get("attributes") or {}
+        mpn = attrs.get("Manufacturer Part") or attrs.get("MPN") or attrs.get("Manufacturer Part Number")
+        if mpn:
+            by_des[des]["mpn"].add(str(mpn).strip())
         for field in ("name", "footprint", "lcsc_id", "value"):
-            raw = (comp.get("attributes") or {}).get("Value") if field == "value" else comp.get(field)
+            raw = attrs.get("Value") if field == "value" else comp.get(field)
             val = str(raw if raw is not None else "").strip()
             if field == "lcsc_id" and re.fullmatch(r"c\d+", val):
                 val = val.upper()
@@ -95,8 +100,13 @@ _SCALE = {"": 0, "R": 0, "k": 3, "K": 3, "M": 6, "m": -3, "u": -6, "µ": -6, "μ
 
 def _passive_value(des: str, value: str) -> Decimal | str:
     """只合并明确的等值写法，保留大小写敏感的 SI 前缀及未知规格。"""
-    unit = r"(?:Ω|(?i:ohms?))?" if des.upper().startswith("R") else "[Ff]?"
-    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([RkKMmuµμnp]?)" + unit, value)
+    resistor = des.upper().startswith("R")
+    unit = r"(?:Ω|(?i:ohms?))?" if resistor else "[Ff]?"
+    prefix = "[RkKMm]" if resistor else "[muµμnp]"
+    embedded = re.fullmatch(r"(\d*)(" + prefix + r")(\d+)\s*" + unit, value)
+    if embedded:
+        return Decimal(f"{embedded[1] or '0'}.{embedded[3]}e{_SCALE[embedded[2]]}")
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([RkKMmuµμnp]?)\s*" + unit, value)
     if not match or (des.upper().startswith("C") and (match[2] == "R" or value.isdigit())):
         return value
     return Decimal(f"{match[1]}e{_SCALE[match[2]]}")
@@ -129,10 +139,6 @@ def _canonical_peers(peers: list[dict[str, Any]] | None) -> list[tuple[str, str]
     return sorted(items)
 
 
-def _pin_sort_key(pin_num: str) -> tuple[int, Any]:
-    return (0, int(pin_num)) if pin_num.isdigit() else (1, pin_num)
-
-
 def _diff_components(
     v1_comps: dict[str, dict[str, str]],
     v2_comps: dict[str, dict[str, str]],
@@ -147,26 +153,29 @@ def _diff_components(
             changes.append({"designator": des, "change": "removed", "before": c1})
         elif c1 is not None and c2 is not None:
             field_diffs: dict[str, dict[str, str]] = {}
-            for field in ("name", "footprint", "lcsc_id", "value"):
+            for field in ("name", "footprint", "lcsc_id", "value", "mpn"):
                 if _RC_REF.match(des) and (field == "value" or (
-                    field == "name" and c1["name"] == c1["value"] and c2["name"] == c2["value"]
+                    field == "name" and (not c1["value"] or c1["name"] == c1["value"])
+                    and (not c2["value"] or c2["name"] == c2["value"])
                 )):
                     if _passive_value(des, c1[field]) == _passive_value(des, c2[field]):
                         continue
-                if c1[field] != c2[field]:
-                    field_diffs[field] = {"before": c1[field], "after": c2[field]}
+                if c1.get(field, "") != c2.get(field, ""):
+                    field_diffs[field] = {"before": c1.get(field, ""), "after": c2.get(field, "")}
             if field_diffs:
                 categories = []
                 if "footprint" in field_diffs:
                     categories.append("封装变更")
                 if "lcsc_id" in field_diffs:
                     categories.append("立创 C 码变更")
+                if "mpn" in field_diffs:
+                    categories.append("制造商料号变更")
                 if "value" in field_diffs:
                     categories.append("阻容值变更" if _RC_REF.match(des) else "器件值变更")
                 changes.append({
                     "designator": des, "change": "modified", "fields": field_diffs,
                     "categories": categories or ["器件名称变更"],
-                    "severity": "warning" if "footprint" in field_diffs or "lcsc_id" in field_diffs else "info",
+                    "severity": "warning" if {"footprint", "lcsc_id", "mpn"} & field_diffs.keys() else "info",
                 })
     return changes
 
@@ -310,7 +319,7 @@ def _diff_mcu_and_pins(
                         "before_role": None,
                         "after_role": p2.get("role"),
                         "before_peers": [],
-                        "after_peers": [f"{x['designator']}.{x['pin_num']}" for x in (p2.get("peers") or [])],
+                        "after_peers": [f"{d}.{pn}" for d, pn in _canonical_peers(p2.get("peers"))],
                     }
                 )
             continue
@@ -325,7 +334,7 @@ def _diff_mcu_and_pins(
                         "after_net": None,
                         "before_role": p1.get("role"),
                         "after_role": None,
-                        "before_peers": [f"{x['designator']}.{x['pin_num']}" for x in (p1.get("peers") or [])],
+                        "before_peers": [f"{d}.{pn}" for d, pn in _canonical_peers(p1.get("peers"))],
                         "after_peers": [],
                     }
                 )
@@ -421,7 +430,7 @@ def _collect_highlight_targets(
         if after_net and after_net in v2_nets and not v2_nets[after_net].get("auto"):
             target_nets.add(after_net)
         for peer_ref in pch.get("after_peers") or []:
-            des = peer_ref.split(".", 1)[0]
+            des = peer_ref.rsplit(".", 1)[0]
             if des in v2_comps:
                 target_comps.add(des)
 

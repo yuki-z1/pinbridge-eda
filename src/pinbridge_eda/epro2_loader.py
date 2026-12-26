@@ -11,11 +11,14 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import re
+import stat
 import struct
 import tempfile
 import zipfile
 import zlib
+from itertools import chain
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -49,6 +52,48 @@ def is_legacy_epro_path(path: str | Path) -> bool:
     return Path(path).suffix.lower() == ".epro"
 
 
+def _load_json(text: str) -> Any:
+    """Apply the same limits before copying, re-encoding or indexing any log payload."""
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError:
+        raise
+    except (ValueError, RecursionError) as exc:
+        raise json.JSONDecodeError("JSON 数值或嵌套层级超限", text, 0) from exc
+    check_escapes = "\\u" in text
+    stack = [(value, 0)]
+    while stack:
+        obj, depth = stack.pop()
+        if isinstance(obj, (list, dict)):
+            if depth > 128:
+                raise json.JSONDecodeError("JSON 嵌套层级过深", text, 0)
+            children = obj.values() if isinstance(obj, dict) else obj
+            if check_escapes:
+                strings = chain(obj, children) if isinstance(obj, dict) else children
+                if any(isinstance(s, str) and re.search(r"[\ud800-\udfff]", s) for s in strings):
+                    raise json.JSONDecodeError("JSON 字符串包含无效代理码", text, 0)
+            for child in children:
+                if isinstance(child, (dict, list)):
+                    stack.append((child, depth + 1))
+                elif isinstance(child, float) and not math.isfinite(child):
+                    raise json.JSONDecodeError("JSON 含非有限数值", text, 0)
+        elif isinstance(obj, float) and not math.isfinite(obj):
+            raise json.JSONDecodeError("JSON 含非有限数值", text, 0)
+    return value
+
+
+def _footprint_uuid(value: Any) -> str:
+    """Accept a bare reference, a footprint object or its JSON string."""
+    if isinstance(value, str) and value.lstrip().startswith("{"):
+        try:
+            value = _load_json(value)
+        except json.JSONDecodeError:
+            return ""
+    if isinstance(value, dict):
+        value = value.get("uuid")
+    return value.strip() if isinstance(value, str) else ""
+
+
 def _validate_zip_entry_name(name: str) -> None:
     """校验 ZIP 条目名称是否存在路径穿越（Zip Slip）、绝对路径或空字节风险。"""
     raw = str(name or "")
@@ -63,7 +108,7 @@ def _validate_zip_entry_name(name: str) -> None:
             code="EPRO2_ZIP_SLIP",
         )
     parts = re.split(r"[/\\]+", raw)
-    if any(part == ".." for part in parts):
+    if any(part == ".." or _WIN_DRIVE_RE.match(part) for part in parts):
         raise Epro2FormatError(
             f"检测到 .epro2 归档包含路径穿越条目（{raw}），已触发 Zip Slip 安全拦截。",
             code="EPRO2_ZIP_SLIP",
@@ -122,26 +167,28 @@ def _validate_raw_zip_names(zf: zipfile.ZipFile, infos: list[zipfile.ZipInfo]) -
     if fp is None:
         raise Epro2FormatError(".epro2 归档已关闭。")
 
-    def check_name(length: int) -> None:
+    def check_name(length: int) -> bytes:
         name = fp.read(length)
         if len(name) != length:
             raise Epro2FormatError(".epro2 归档文件名不完整。")
         if b"\x00" in name:
             raise Epro2FormatError(".epro2 归档文件名含空字节。", code="EPRO2_ZIP_SLIP")
+        return name
 
     # zipfile 已解析 Zip64 和前置数据偏移。按中央目录顺序读取，跳过扩展字段和注释。
     position = fp.tell()
     try:
         fp.seek(zf.start_dir)
+        names = []
         for _ in infos:
             header = fp.read(zipfile.sizeCentralDir)
             if len(header) != zipfile.sizeCentralDir or not header.startswith(zipfile.stringCentralDir):
                 raise Epro2FormatError(".epro2 中央目录条目损坏。")
             name_len, extra_len, comment_len = struct.unpack_from("<HHH", header, 28)
-            check_name(name_len)
+            names.append(check_name(name_len))
             fp.seek(extra_len + comment_len, 1)
 
-        for info in infos:
+        for info, name in zip(infos, names):
             if not 0 <= info.header_offset <= zf.start_dir - zipfile.sizeFileHeader:
                 raise Epro2FormatError(".epro2 本地文件头偏移越界。")
             fp.seek(info.header_offset)
@@ -151,7 +198,19 @@ def _validate_raw_zip_names(zf: zipfile.ZipFile, infos: list[zipfile.ZipInfo]) -
             name_len, extra_len = struct.unpack_from("<HH", header, 26)
             if fp.tell() + name_len + extra_len > zf.start_dir:
                 raise Epro2FormatError(".epro2 本地文件头长度越界。")
-            check_name(name_len)
+            if check_name(name_len) != name:
+                raise Epro2FormatError(".epro2 本地文件名与中央目录不一致。")
+            flags, method = struct.unpack_from("<HH", header, 6)
+            if flags & 1:
+                raise Epro2FormatError(".epro2 本地文件头标记为加密。", code="EPRO2_ENCRYPTED")
+            if method != info.compress_type or fp.tell() + extra_len + info.compress_size > zf.start_dir:
+                raise Epro2FormatError(".epro2 压缩方式不一致或文件数据越界。")
+            # Streaming writers put sizes in a data descriptor. ZIP64 uses sentinels.
+            if not flags & 8:
+                crc, compressed, size = struct.unpack_from("<III", header, 14)
+                if (crc != info.CRC or compressed not in (info.compress_size, 0xFFFFFFFF)
+                        or size not in (info.file_size, 0xFFFFFFFF)):
+                    raise Epro2FormatError(".epro2 本地文件大小或校验码与中央目录不一致。")
     finally:
         fp.seek(position)
 
@@ -168,10 +227,18 @@ def _validate_epro2_archive(zf: zipfile.ZipFile) -> tuple[zipfile.ZipInfo, zipfi
     _validate_raw_zip_names(zf, infos)
     total_uncompressed = 0
     epru_candidates: list[tuple[int, str, zipfile.ZipInfo]] = []
-    project2_info: zipfile.ZipInfo | None = None
+    project2_files: dict[str, zipfile.ZipInfo] = {}
+    seen_names: set[str] = set()
 
     for info in infos:
         _validate_zip_entry_name(info.filename)
+        if stat.S_ISLNK(info.external_attr >> 16):
+            raise Epro2FormatError(".epro2 含符号链接条目。", code="EPRO2_ZIP_SLIP")
+        norm_name = "/".join(p for p in info.filename.replace("\\", "/").split("/") if p not in ("", "."))
+        low_name = norm_name.lower()
+        if low_name in seen_names:
+            raise Epro2FormatError(".epro2 含重复路径条目。")
+        seen_names.add(low_name)
         if info.flag_bits & 0x1:
             raise Epro2FormatError(
                 "该 .epro2 工程压缩包已设置密码加密，暂不支持直接解析；请在嘉立创EDA专业版中导出无密码的 .epro2 或 .eprj3 文件夹工程。",
@@ -202,15 +269,13 @@ def _validate_epro2_archive(zf: zipfile.ZipFile) -> tuple[zipfile.ZipInfo, zipfi
                     code="EPRO2_TOO_LARGE",
                 )
 
-        norm_name = info.filename.replace("\\", "/").lstrip("./")
-        low_name = norm_name.lower()
         if low_name.startswith("__macosx/"):
             continue
         if low_name.endswith(".epru"):
             depth = norm_name.count("/")
             epru_candidates.append((depth, low_name, info))
-        elif low_name == "project2.json" or (project2_info is None and low_name.endswith("/project2.json")):
-            project2_info = info
+        elif low_name.rpartition("/")[2] == "project2.json":
+            project2_files[low_name.rpartition("/")[0]] = info
 
     if not epru_candidates:
         raise Epro2FormatError(
@@ -219,7 +284,10 @@ def _validate_epro2_archive(zf: zipfile.ZipFile) -> tuple[zipfile.ZipInfo, zipfi
         )
 
     epru_candidates.sort(key=lambda item: (item[0], item[1]))
-    return epru_candidates[0][2], project2_info
+    _, name, epru_info = epru_candidates[0]
+    parent = name.rpartition("/")[0]
+    project2_info = project2_files.get(parent) or project2_files.get("")
+    return epru_info, project2_info or next(iter(project2_files.values()), None)
 
 
 def _sanitize_rel_name(raw: str, fallback: str) -> str:
@@ -247,7 +315,7 @@ def _parse_epru_line(line: str) -> tuple[dict[str, Any], Any] | None:
         return None
     outer_raw, inner_raw = line.split("||", 1)
     try:
-        outer = json.loads(outer_raw)
+        outer = _load_json(outer_raw)
     except json.JSONDecodeError:
         return None
     if not isinstance(outer, dict) or "type" not in outer:
@@ -256,11 +324,17 @@ def _parse_epru_line(line: str) -> tuple[dict[str, Any], Any] | None:
     if inner_clean.endswith("|"):
         inner_clean = inner_clean[:-1].rstrip()
     if not inner_clean:
+        if outer["type"] == "DOCHEAD":
+            raise Epro2FormatError(".epru 文档头为空。")
         return outer, ""
     try:
-        inner = json.loads(inner_clean)
-    except json.JSONDecodeError:
+        inner = _load_json(inner_clean)
+    except json.JSONDecodeError as exc:
+        if outer["type"] == "DOCHEAD":
+            raise Epro2FormatError(".epru 文档头 JSON 损坏。") from exc
         return None
+    if outer["type"] == "DOCHEAD" and (not isinstance(inner, dict) or not isinstance(inner.get("docType"), str)):
+        raise Epro2FormatError(".epru 文档头缺少有效类型。")
     return outer, inner
 
 
@@ -315,6 +389,8 @@ def unpack_epru_text_to_eprj3_dir(
         dt = str(d.get("docType") or "")
         uid = str(d.get("uuid") or "")
         if dt and uid:
+            if (dt, uid) in by_type_uuid:
+                raise Epro2FormatError(f".epru 存在重复的 {dt} 文档 UUID，无法确定引用。")
             by_type_uuid[(dt, uid)] = d
         by_type.setdefault(dt, []).append(d)
 
@@ -326,7 +402,7 @@ def unpack_epru_text_to_eprj3_dir(
             fp_u = attrs.get("Footprint")
             device_deps[str(dev.get("uuid") or "")] = (
                 str(sym_u) if sym_u else None,
-                str(fp_u) if fp_u else None,
+                _footprint_uuid(fp_u) or None,
             )
 
     blob_doc = by_type.get("BLOB", [None])[0]
@@ -368,22 +444,23 @@ def unpack_epru_text_to_eprj3_dir(
         for outer, inner in doc["records"]:
             rtype = outer.get("type")
             if rtype == "ATTR" and isinstance(inner, dict):
-                k = inner.get("key")
-                v = inner.get("value")
-                if isinstance(v, str) and v:
+                k = inner.get("key") or inner.get("name")
+                v = inner.get("value", inner.get("val"))
+                if k in ("Footprint", "FootprintName"):
+                    add_fp(_footprint_uuid(v))
+                elif isinstance(v, str) and v:
                     if k == "Device":
                         add_dev(v)
                     elif k == "Symbol":
                         add_sym(v)
-                    elif k == "Footprint":
-                        add_fp(v)
             elif rtype == "COMPONENT" and isinstance(inner, dict):
-                footprint = inner.get("footprintUuid")
-                if isinstance(footprint, str) and footprint.strip():
-                    add_fp(footprint.strip())
+                add_fp(_footprint_uuid(inner.get("footprintUuid")))
+                add_fp(_footprint_uuid(inner.get("footprint")))
                 attrs = inner.get("attrs")
                 if isinstance(attrs, dict):
-                    for k, fn in (("Device", add_dev), ("Symbol", add_sym), ("Footprint", add_fp)):
+                    add_fp(_footprint_uuid(attrs.get("Footprint")))
+                    add_fp(_footprint_uuid(attrs.get("FootprintName")))
+                    for k, fn in (("Device", add_dev), ("Symbol", add_sym)):
                         val = attrs.get(k)
                         if isinstance(val, str) and val:
                             fn(val)
@@ -404,6 +481,17 @@ def unpack_epru_text_to_eprj3_dir(
                     break
 
         return sym_uuids, fp_uuids, dev_uuids, needs_blob
+
+    # Shared library records get copied into every referencing page.
+    remaining = MAX_EPRO2_TOTAL_UNCOMPRESSED_BYTES
+
+    def write_doc(path: Path, lines: list[str]) -> None:
+        nonlocal remaining
+        data = ("\n".join(lines) + "\n").encode("utf-8")
+        remaining -= len(data)
+        if remaining < 0:
+            raise Epro2FormatError(".epru 展开文档总大小超限。", code="EPRO2_TOO_LARGE")
+        path.write_bytes(data)
 
     boards_profile: dict[str, Any] = {}
     for b in by_type.get("BOARD", []):
@@ -437,9 +525,7 @@ def unpack_epru_text_to_eprj3_dir(
         }
         sch_dir = out_dir / "sch" / safe_title
         sch_dir.mkdir(parents=True, exist_ok=True)
-        (sch_dir / f"{safe_title}.ecfg").write_text(
-            "\n".join(s["lines"]) + "\n", encoding="utf-8", newline="\n"
-        )
+        write_doc(sch_dir / f"{safe_title}.ecfg", s["lines"])
 
     sheets_profile: dict[str, Any] = {}
     used_pages_by_sch: dict[str, set[str]] = {}
@@ -480,7 +566,7 @@ def unpack_epru_text_to_eprj3_dir(
 
         out_path = out_dir / "sch" / sch_title / f"{safe_page_title}.esch2"
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8", newline="\n")
+        write_doc(out_path, out_lines)
 
     pcbs_profile: dict[str, Any] = {}
     pcb_dir = out_dir / "pcb"
@@ -512,7 +598,7 @@ def unpack_epru_text_to_eprj3_dir(
         out_lines.extend(pcb["lines"])
 
         out_path = pcb_dir / f"{safe_title}.epcb2"
-        out_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8", newline="\n")
+        write_doc(out_path, out_lines)
 
     panels_profile: dict[str, Any] = {}
     panel_dir = out_dir / "panel"
@@ -529,7 +615,7 @@ def unpack_epru_text_to_eprj3_dir(
             "zIndex": meta.get("zIndex"),
         }
         out_path = panel_dir / f"{safe_title}.epan2"
-        out_path.write_text("\n".join(pan["lines"]) + "\n", encoding="utf-8", newline="\n")
+        write_doc(out_path, pan["lines"])
 
     cfg_doc = by_type.get("CONFIG", [None])[0]
     universal_cfg: dict[str, Any] = {}
@@ -644,7 +730,7 @@ def open_epro2_as_eprj3_dir(archive_path: str | Path) -> Iterator[Path]:
                 if project2_info is not None:
                     p2_bytes = _read_zip_member_bounded(zf, project2_info, 4 * 1024 * 1024)
                     try:
-                        raw_p2 = json.loads(p2_bytes.decode("utf-8"))
+                        raw_p2 = _load_json(p2_bytes.decode("utf-8"))
                         if isinstance(raw_p2, dict):
                             project2_meta = raw_p2
                     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -654,7 +740,8 @@ def open_epro2_as_eprj3_dir(archive_path: str | Path) -> Iterator[Path]:
                         ) from exc
         except Epro2FormatError:
             raise
-        except (zipfile.BadZipFile, EOFError, OSError, zlib.error) as exc:
+        except (zipfile.BadZipFile, EOFError, OSError, zlib.error, NotImplementedError,
+                ValueError, struct.error, OverflowError) as exc:
             raise Epro2FormatError(
                 f"文件 {target.name} 不是有效的 .epro2 压缩包或已损坏：{exc}",
                 code="EPRO2_CORRUPTED",

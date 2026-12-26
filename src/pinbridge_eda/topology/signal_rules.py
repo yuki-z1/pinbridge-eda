@@ -57,6 +57,14 @@ _CLOCK_DIGIT_TOKEN_GROUPS = (
 _MCU_ALPHA_PORT_PIN_RE = re.compile(r"^P([A-K])(\d{1,2})$", re.IGNORECASE)
 
 
+def _pin_number_key(number: str) -> tuple:
+    """Natural pin order without unbounded integer conversion or equal-key ties."""
+    if number.isascii() and number.isdecimal():
+        digits = number.lstrip("0") or "0"
+        return 0, len(digits), digits, number
+    return 1, number
+
+
 def _damerau_levenshtein_le1(a: str, b: str) -> bool:
     """判断两字符串是否仅差 1 次增/删/改或 1 次相邻字符换位。"""
     if a == b:
@@ -162,6 +170,7 @@ _PWR_TOKENS = frozenset(
     {
         "VCC",
         "VDD",
+        "VEE",
         "AVCC",
         "AVDD",
         "DVCC",
@@ -188,7 +197,8 @@ _PWR_EXCLUDE_RE = re.compile(
     r"^(?:EN|CTRL|PG|PGOOD|FLT|FAULT|DET|ADC|MON|SENSE|SW|ENABLE|CONTROL|DETECT|MONITOR|STATUS|PRESENT)\d*$",
     re.IGNORECASE,
 )
-_PWR_VOLTAGE_RE = re.compile(r"^\+?\d+(?:[._P]\d+)?V$|^V\d+(?:P\d+)?$")
+_PWR_VOLTAGE_RE = re.compile(r"^\+?\d+(?:[._P]\d+)?V\d*$|^V\d+(?:P\d+)?$")
+_SUPPLY_PREFIX = re.compile(r"^(?:(?:A|D|P|IO)?(?:VCC|VDD)|VBUS|VBAT)")
 
 
 def _split_net_tokens(net_name: str | None) -> list[str]:
@@ -211,7 +221,7 @@ def _is_ground_net(net_name: str | None) -> bool:
     if upper in _GND_TOKENS:
         return True
     tokens = _split_net_tokens(upper)
-    return any(tok in _GND_TOKENS for tok in tokens)
+    return any(tok in _GND_TOKENS or _CORE_GND_PIN_RE.fullmatch(tok) for tok in tokens)
 
 
 def _is_power_rail_net(net_name: str | None) -> bool:
@@ -222,13 +232,13 @@ def _is_power_rail_net(net_name: str | None) -> bool:
     tokens = _split_net_tokens(upper)
     if not tokens:
         return False
-    if any(_PWR_EXCLUDE_RE.fullmatch(tok) for tok in tokens):
+    if any(_PWR_EXCLUDE_RE.fullmatch(_SUPPLY_PREFIX.sub("", tok)) for tok in tokens):
         return False
     for tok in tokens:
         clean_tok = tok.lstrip("+")
         if clean_tok in _PWR_TOKENS:
             return True
-        if clean_tok.startswith(("VCC", "VDD", "AVCC", "AVDD", "DVCC", "DVDD", "VBUS", "VBAT")):
+        if _SUPPLY_PREFIX.match(clean_tok):
             return True
         if _PWR_VOLTAGE_RE.match(clean_tok):
             return True
@@ -295,14 +305,14 @@ _CLOCK_HW_TOKENS = (
     "LSE_OUT",
 )
 _CHIP_RESET_TOKENS = ("NRST", "XRSN", "CHIP_PU", "CHIP_EN")
-_RESET_BOOT0_TOKENS = _CHIP_RESET_TOKENS + ("RESET", "NRESET", "RST", "MCLR", "BOOT0")
+_RESET_BOOT0_TOKENS = _CHIP_RESET_TOKENS + ("RESET", "NRESET", "RESETN", "RST", "RSTN", "MCLR", "BOOT0", "BOOT_0")
 _VREF_ANALOG_PIN_RE = re.compile(
     r"(?<![A-Z0-9_])(?:VREF(?:HI|LO)[A-D]?|VREF_ADC|DSI_REXT|CSI_REXT|FB_DCDC|EN_DCDC)(?![A-Z0-9_])",
     re.IGNORECASE,
 )
 _ESP_MCU_NAME_RE = re.compile(r"(?:ESP32|ESP8266|ESP[-_]?12|ESP[-_]?WROOM|ESP[-_]?WROVER)", re.IGNORECASE)
 _USB_DIFF_NET_RE = re.compile(
-    r"(?:^|[^A-Z0-9])(?:USB[12]?_?D[PMN](?:[+-]|\b|_)|USBD[+-]|USBD_[PM]|OTG(?:_FS|_HS)?_?D[PMN]|CC[12])(?:$|[^A-Z0-9])",
+    r"(?<![A-Z0-9])(?:(?:USB[12]?|OTG)(?:_FS|_HS)?_?D_?(?:[PMN]|[+-])|D[+-]|CC[12])(?![A-Z0-9])",
     re.IGNORECASE,
 )
 _USB_HW_TOKENS = (
@@ -447,7 +457,7 @@ _CORE_POWER_PIN_RE = re.compile(
     r"^(?:VCC|VDD|AVCC|AVDD|DVCC|DVDD|PVDD|IOVDD|VDDIO|VDD_CORE)(?:\d+|[A-Z]?)(?:_(?:\d+|IO|CORE|\d+V\d*))?$",
     re.IGNORECASE,
 )
-_CORE_GND_PIN_RE = re.compile(r"^(?:GND|VSS|AGND|DGND|PGND|SGND|GNDA|GNDD|VSSA|VSSD)\d*$", re.IGNORECASE)
+_CORE_GND_PIN_RE = re.compile(r"^(?:[ADPS]?GND|GND[AD]|(?:A|D|P|IO)?VSS[AD]?)(?:_?\d+)?$", re.IGNORECASE)
 _AUX_POWER_PIN_TOKENS = frozenset({"VBAT", "VREF", "VREF+", "VREF-", "VBUS", "VOUT"})
 _STRICT_PWR_PIN_EXACT = frozenset({"3V3", "3.3V", "5V", "5.0V", "1V8", "1.8V", "12V", "24V", "VIN"})
 
@@ -474,6 +484,13 @@ def _is_strict_power_or_gnd_pin(pin_name: str) -> tuple[bool, bool]:
     return False, False
 
 
+def _is_reset_net(name: str | None) -> bool:
+    # A peripheral's reset input (for example LCD_RESET_N) can be driven by a GPIO.
+    return _has_hw_token(name, _CHIP_RESET_TOKENS + ("BOOT0", "BOOT_0", "MCLR")) or bool(
+        re.fullmatch(r"[!~#/]?(?:(?:MCU|CPU|SYS)[_-])?N?R(?:ESE|S)T(?:[_-]?[NL]|#)?", name or "", re.I)
+    )
+
+
 def _is_software_gpio(
     pin_name: str,
     net_name: str | None,
@@ -483,9 +500,7 @@ def _is_software_gpio(
     mcu_name: str = "",
 ) -> bool:
     """结合复用能力与实际连接外设/网络判断引脚是否允许软件 GPIO 操作。"""
-    if role in {"POWER", "RF", "ANALOG"}:
-        return False
-    if role == "RESET_BOOT" and _has_hw_token(pin_name, ("MD",)):
+    if role in {"POWER", "RF", "ANALOG", "SWD", "CLOCK", "USB", "RESET_BOOT"}:
         return False
     if _is_esp_chip_enable_pin(pin_name, mcu_name):
         return False
@@ -494,7 +509,7 @@ def _is_software_gpio(
     segments = _split_pin_segments(pin_name)
     has_alias = any(_GPIO_ALIAS_RE.match(seg) for seg in segments)
     pin_str = str(pin_name or "")
-    net_str = str(net_name or "")
+    net_str = _strip_auto_net_scope_prefix(net_name)
 
     # 1. 无普通 GPIO 复用名的纯专用脚（NRST/BOOT0/电源/地/无复用晶振或调试脚）直接置 False
     if not has_alias:
@@ -502,10 +517,11 @@ def _is_software_gpio(
             return False
         if _has_hw_token(pin_str, _RESET_BOOT0_TOKENS + _CLOCK_HW_TOKENS + _DEBUG_HW_TOKENS):
             return False
-        if role in {"RESET_BOOT", "CLOCK", "SWD"}:
+        if _has_hw_token(pin_str, ("BOOT", "BOOT1", "BOOT_1")):
             return False
 
-    if _has_hw_token(pin_str, _CHIP_RESET_TOKENS) or _has_hw_token(net_str, _CHIP_RESET_TOKENS + ("BOOT0",)):
+    if (_has_hw_token(pin_str, _RESET_BOOT0_TOKENS) or _is_reset_net(net_str)
+            or _USB_DIFF_NET_RE.search(net_str) or _has_hw_token(pin_str, _USB_HW_TOKENS)):
         return False
 
     # 2. 具备 GPIO 复用能力的晶振脚/下载口：结合实际网络名或对端器件判断是否按专用硬件连接
@@ -517,7 +533,7 @@ def _is_software_gpio(
         if is_osc_net or any(_is_crystal_peer(p) for p in peers_list):
             return False
         if not has_debug_alias:
-            return role != "SWD"
+            return True
 
     if has_debug_alias:
         is_dbg_net = _has_hw_token(net_str, _DEBUG_HW_TOKENS + ("SWD", "DBG", "DEBUG"))
@@ -540,7 +556,7 @@ def _is_software_gpio(
     is_usb_net = _has_hw_token(net_str, _USB_HW_TOKENS) or bool(_USB_DIFF_NET_RE.search(net_str))
     is_periph_net = _has_hw_token(net_str, _PERIPH_NET_TOKENS)
     has_usb_peer = any(_is_usb_connector_peer(p) for p in peers_list)
-    if role == "USB" or is_usb_net:
+    if is_usb_net:
         return False
     if has_usb_pin_alias and has_usb_peer:
         return False
@@ -561,11 +577,14 @@ def _classify_signal_role(
     """根据引脚名、网络名与对端器件类型推断信号功能角色。"""
     net_name = _strip_auto_net_scope_prefix(net_name)
     # 芯片复位和使能优先于按键等对端线索；开关电源和参考脚须排除 GPIO 复用名。
-    if _has_hw_token(pin_name, _CHIP_RESET_TOKENS) or _has_hw_token(net_name, _CHIP_RESET_TOKENS) or _is_esp_chip_enable_pin(pin_name, mcu_name):
+    if (_has_hw_token(pin_name, _RESET_BOOT0_TOKENS) or _is_reset_net(net_name)
+            or _is_esp_chip_enable_pin(pin_name, mcu_name)):
         return "RESET_BOOT"
     if _has_hw_token(pin_name, ("ANT", "RF_ANT")):
         return "RF"
     has_alias = _has_gpio_alias(pin_name)
+    if not has_alias and _has_hw_token(pin_name, ("BOOT", "BOOT1", "BOOT_1")):
+        return "RESET_BOOT"
     if not has_alias:
         if _has_hw_token(pin_name, ("VSW", "VFBSW", "VCL", "VREGENZ")) or _VCAP_PIN_RE.search(pin_name or ""):
             return "POWER"
@@ -574,7 +593,18 @@ def _classify_signal_role(
     has_md = _has_hw_token(pin_name, ("MD",))
     if has_md and (not has_alias or _has_hw_token(net_name, ("MD", "BOOT", "BOOT0"))):
         return "RESET_BOOT"
+    if _has_hw_token(pin_name, _USB_HW_TOKENS) or (
+        _USB_DIFF_NET_RE.search(pin_name) and (not has_alias or _has_hw_token(pin_name, ("D+", "D-"))
+                                               or "USB" in pin_name.upper())
+    ):
+        return "USB"
     if not net_name:
+        if _is_strict_power_or_gnd_pin(pin_name)[0] or _is_ground_net(pin_name) or _is_power_rail_net(pin_name):
+            return "POWER"
+        if _has_hw_token(pin_name, _DEBUG_HW_TOKENS):
+            return "SWD"
+        if _has_hw_token(pin_name, _CLOCK_HW_TOKENS):
+            return "CLOCK"
         return "UNCONNECTED"
     combined = f"{pin_name} {net_name}".upper()
     peers_upper = " ".join(peer_designators).upper()
@@ -593,36 +623,38 @@ def _classify_signal_role(
         )
         if is_usb_net or (any(_is_usb_connector_peer(p) for p in peers_list) and not is_periph_net):
             return "USB"
-    elif bool(_USB_DIFF_NET_RE.search(combined)) or any(k in combined for k in ("DM", "DP", "CC1", "CC2")):
+    elif bool(_USB_DIFF_NET_RE.search(combined)) or _has_hw_token(combined, ("DM", "DP", "CC1", "CC2")):
         return "USB"
     if has_alias:
         is_dbg_net = _has_hw_token(net_name, _DEBUG_HW_TOKENS + ("SWD", "DBG", "DEBUG"))
         is_periph_net = _has_hw_token(net_name, _PERIPH_NET_TOKENS)
         pin_has_dbg_alias = _has_hw_token(pin_name, _DEBUG_HW_TOKENS)
-        if is_dbg_net or (
+        if is_dbg_net or (pin_has_dbg_alias and _has_hw_token(net_name, ("CLK", "DIO"))) or (
             any(_is_debug_header_peer(p, allow_generic_header=pin_has_dbg_alias) for p in peers_list)
             and not is_periph_net
         ):
             return "SWD"
     elif _has_hw_token(combined, _DEBUG_HW_TOKENS + ("SWD",)):
         return "SWD"
+    if (_has_hw_token(net_name, _CLOCK_HW_TOKENS + ("OSC", "HSE", "LSE", "XTAL"))
+            or any(_is_crystal_peer(p) for p in peers_list)):
+        return "CLOCK"
+    if re.fullmatch(r"N\$\d+", net_name):
+        if _has_hw_token(pin_name, _DEBUG_HW_TOKENS):
+            return "SWD"
+        if _has_hw_token(pin_name, _CLOCK_HW_TOKENS):
+            return "CLOCK"
     if _has_signal_token(combined, ("SCL", "SDA", "I2C")):
         return "I2C"
-    if _has_signal_token(combined, ("SCLK", "SCK", "MOSI", "MISO", "SPI", "NSS", "CS", "CSN")):
+    if _has_signal_token(combined, ("SCLK", "SCK", "MOSI", "MISO", "SPI", "NSS", "CS", "CSN", "NCS")):
         return "SPI"
     if re.search(r"(?:^|[^A-Z0-9])LED(?:_|$)", str(net_name or "").upper()):
         return "LED"
     if any(k in combined for k in ("UART", "USART", "TXD", "RXD", "_TX", "_RX", "TX_", "RX_")):
         return "UART"
-    if has_alias:
-        if _has_hw_token(net_name, _CLOCK_HW_TOKENS + ("OSC", "HSE", "LSE", "XTAL")) or any(
-            _is_crystal_peer(p) for p in peers_list
-        ):
-            return "CLOCK"
-    elif any(k in combined for k in ("OSC", "XTAL", "HSE", "LSE")) or any(_is_crystal_peer(p) for p in peers_list):
+    if not has_alias and any(k in combined for k in ("OSC", "XTAL", "HSE", "LSE")):
         return "CLOCK"
-    # MD 复用脚已按网络词元判定，不能再因 REBOOT_LED 等子串命中 BOOT。
-    if any(k in combined for k in ("NRST", "RESET", "RST")) or (not has_md and "BOOT" in combined):
+    if not has_md and _has_hw_token(combined, ("BOOT",)):
         return "RESET_BOOT"
     if any(k in combined for k in ("KEY", "BTN", "BUTTON")) or any(p.startswith("SW") for p in peer_designators):
         return "BUTTON"

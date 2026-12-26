@@ -9,7 +9,7 @@ from typing import Any
 from pinbridge_eda.eprj3_parser import _parse_device_name_json
 
 from .polarity_analyzer import _analyze_pin_polarity
-from .signal_rules import _MCU_PIN_PORT_RE, _classify_signal_role, _is_software_gpio
+from .signal_rules import _MCU_PIN_PORT_RE, _classify_signal_role, _is_software_gpio, _pin_number_key
 
 _MCU_KEYWORDS = (
     "STM32",
@@ -149,7 +149,7 @@ def _extract_mcu_text_signals(comp: dict[str, Any]) -> tuple[bool, bool, bool]:
         )
     ).upper()
     desc_text = str(attrs.get("Description") or "").upper()
-    has_cpu_attrs = any(k in attrs for k in ("CPU Core", "Program Storage Size", "Program Memory Type"))
+    has_cpu_attrs = any(str(attrs.get(k) or "").strip() for k in ("CPU Core", "Program Storage Size", "Program Memory Type"))
     is_explicit_non_mcu = _is_explicit_non_mcu_ic(comp)
     has_primary_kw = any(kw in primary_text for kw in _MCU_KEYWORDS)
     has_desc_kw = any(kw in desc_text for kw in _MCU_KEYWORDS) and is_ic_des and not is_explicit_non_mcu
@@ -179,31 +179,47 @@ def _score_mcu_component(comp: dict[str, Any]) -> int:
     return score
 
 
+def _mcu_groups(topology: dict[str, Any]) -> list[dict[str, Any]]:
+    """Use the same merged records and tie-breaks for the picker and pin map."""
+    grouped = {}
+    for cid, comp in (topology.get("components") or {}).items():
+        des = str(comp.get("designator") or "").strip()
+        key = (des.upper(), "" if des else cid)
+        if key not in grouped:
+            grouped[key] = dict(designator=des, name="", footprint="", lcsc_id="", attributes={}, pins=[], ids=set())
+        entry = grouped[key]
+        for field in ("name", "footprint", "lcsc_id"):
+            if not entry[field] and comp.get(field):
+                entry[field] = str(comp[field]).strip()
+        attrs = comp.get("attributes")
+        if isinstance(attrs, dict):
+            for ak, av in attrs.items():
+                if not entry["attributes"].get(ak):
+                    entry["attributes"][ak] = av
+        entry["pins"].extend(comp.get("pins") or [])
+        entry["ids"].add(comp.get("id", cid))
+
+    for entry in grouped.values():
+        des = entry["designator"].upper()
+        cpu, keyword, peripheral = _extract_mcu_text_signals(entry)
+        ic = not des or des.startswith(("U", "IC"))
+        entry["score"] = _score_mcu_component(entry)
+        entry["eligible"] = len(entry["pins"]) >= 8 and entry["score"] >= 20 and (
+            cpu or (keyword and (ic or not peripheral)) or (ic and not peripheral and _has_mcu_pin_evidence(entry))
+        )
+    return sorted(grouped.values(), key=lambda g: (
+        not g["eligible"], -g["score"], -len(g["pins"]), g["designator"].upper()
+    ))
+
+
 def list_mcu_candidates(topology: dict[str, Any], limit: int = 10) -> list[dict[str, Any]]:
     """按位号聚合器件并列出候选主控芯片列表，供命令行与网页工作台手动切换主控。"""
-    components = topology.get("components") or {}
-    grouped: dict[str, dict[str, Any]] = {}
-    for comp in components.values():
-        des = str(comp.get("designator") or "").strip()
-        if not des:
-            continue
-        entry = grouped.get(des)
-        if entry is None:
-            grouped[des] = {
-                "designator": des,
-                "name": comp.get("name") or "",
-                "footprint": comp.get("footprint") or "",
-                "lcsc_id": comp.get("lcsc_id") or "",
-                "attributes": dict(comp.get("attributes") or {}),
-                "pins": list(comp.get("pins") or []),
-            }
-        else:
-            entry["pins"].extend(comp.get("pins") or [])
-
     candidates: list[dict[str, Any]] = []
-    for entry in grouped.values():
+    for entry in _mcu_groups(topology):
+        if not entry["designator"]:
+            continue
         pins = entry["pins"]
-        score = _score_mcu_component(entry)
+        score = entry["score"]
         des = entry["designator"]
         if len(pins) >= 4 or des.upper().startswith("U") or score >= 45:
             connected = sum(1 for p in pins if p.get("net") is not None)
@@ -218,7 +234,6 @@ def list_mcu_candidates(topology: dict[str, Any], limit: int = 10) -> list[dict[
                     "score": score,
                 }
             )
-    candidates.sort(key=lambda item: (-item["score"], -item["total_pins"], item["designator"]))
     return candidates[:limit]
 
 
@@ -227,107 +242,31 @@ def extract_mcu_pinmap(
     mcu_designator: str | None = None,
 ) -> dict[str, Any] | None:
     """自动识别或按指定位号提取主控 MCU 全部引脚连接与对端外设摘要。"""
-    components = topology.get("components") or {}
     nets = topology.get("nets") or {}
-
-    selected_comps: list[dict[str, Any]] = []
+    groups = _mcu_groups(topology)
     if mcu_designator:
         want = mcu_designator.strip().upper()
-        for comp in components.values():
-            if str(comp.get("designator") or "").strip().upper() == want:
-                selected_comps.append(comp)
-        if not selected_comps:
-            available = sorted(
-                {str(c.get("designator") or "").strip() for c in components.values() if c.get("designator")}
-            )
+        best_comp = next((g for g in groups if g["designator"].upper() == want), None)
+        if best_comp is None:
+            available = sorted(g["designator"] for g in groups if g["designator"])
             hint = f"可选器件位号: {', '.join(available[:12])}" if available else "当前工程无可用器件"
             raise ValueError(f"未在工程中找到指定主控位号 '{mcu_designator}'（{hint}）")
-        best_comp = selected_comps[0]
-        merged_pins = [p for c in selected_comps for p in (c.get("pins") or [])]
-        merged_ids = {c["id"] for c in selected_comps}
     else:
-        grouped_auto: dict[str, dict[str, Any]] = {}
-        fallback_list: list[list[dict[str, Any]]] = []
-        for comp in components.values():
-            des = str(comp.get("designator") or "").strip()
-            if not des:
-                fallback_list.append([comp])
-                continue
-            key = des.upper()
-            bucket = grouped_auto.get(key)
-            if bucket is None:
-                grouped_auto[key] = {
-                    "designator": des,
-                    "name": str(comp.get("name") or "").strip(),
-                    "footprint": str(comp.get("footprint") or "").strip(),
-                    "lcsc_id": str(comp.get("lcsc_id") or "").strip(),
-                    "attributes": dict(comp.get("attributes") or {}),
-                    "pins": list(comp.get("pins") or []),
-                    "comps": [comp],
-                }
-            else:
-                for field in ("name", "footprint", "lcsc_id"):
-                    if not bucket[field] and comp.get(field):
-                        bucket[field] = str(comp.get(field) or "").strip()
-                for ak, av in (comp.get("attributes") or {}).items():
-                    if ak not in bucket["attributes"] or not bucket["attributes"][ak]:
-                        bucket["attributes"][ak] = av
-                bucket["pins"].extend(comp.get("pins") or [])
-                bucket["comps"].append(comp)
-
-        candidate_groups: list[dict[str, Any]] = list(grouped_auto.values())
-        for grp in fallback_list:
-            c0 = grp[0]
-            candidate_groups.append(
-                {
-                    "designator": c0.get("designator") or "",
-                    "name": c0.get("name") or "",
-                    "footprint": c0.get("footprint") or "",
-                    "lcsc_id": c0.get("lcsc_id") or "",
-                    "attributes": dict(c0.get("attributes") or {}),
-                    "pins": list(c0.get("pins") or []),
-                    "comps": grp,
-                }
-            )
-
-        best_score = -1
-        best_group: dict[str, Any] | None = None
-        for grp in candidate_groups:
-            pins = grp.get("pins") or []
-            if len(pins) < 8:
-                continue
-            des_upper = str(grp.get("designator") or "").strip().upper()
-            has_cpu_attrs, has_mcu_kw, is_explicit_non_mcu = _extract_mcu_text_signals(grp)
-            is_ic_des = not des_upper or des_upper.startswith(("U", "IC"))
-            if not (
-                has_cpu_attrs
-                or has_mcu_kw
-                or (is_ic_des and not is_explicit_non_mcu and _has_mcu_pin_evidence(grp))
-            ):
-                continue
-            score = _score_mcu_component(grp)
-            if score > best_score:
-                best_score = score
-                best_group = grp
-        if best_group is None or best_score < 20:
+        best_comp = next((g for g in groups if g["eligible"]), None)
+        if best_comp is None:
             return None
-        best_comp = best_group
-        merged_pins = list(best_group.get("pins") or [])
-        merged_ids = {c["id"] for c in best_group["comps"]}
+    merged_pins = best_comp["pins"]
+    merged_ids = best_comp["ids"]
 
     mcu_des = best_comp["designator"]
     pin_mappings: list[dict[str, Any]] = []
     components_by_des: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for comp in components.values():
+    for comp in (topology.get("components") or {}).values():
         des = str(comp.get("designator") or "").strip().upper()
         if des:
             components_by_des[des].append(comp)
 
-    def _pin_sort_key(p: dict[str, Any]) -> tuple[int, Any]:
-        num = str(p.get("pin_num") or "")
-        return (0, int(num)) if num.isdigit() else (1, num)
-
-    for pin in sorted(merged_pins, key=_pin_sort_key):
+    for pin in sorted(merged_pins, key=lambda p: _pin_number_key(str(p.get("pin_num") or ""))):
         net_name = pin.get("net")
         peers: list[dict[str, str]] = []
         if net_name and net_name in nets:
@@ -344,6 +283,16 @@ def extract_mcu_pinmap(
                 )
         peer_des_list = [p["designator"] for p in peers]
         role = _classify_signal_role(pin["pin_name"], net_name, peer_des_list, peers=peers, mcu_name=best_comp["name"])
+        if str(pin.get("pin_type") or "").strip().upper() in {"POWER", "POWER INPUT", "POWER OUTPUT"}:
+            role = "POWER"
+        elif role not in {"POWER", "RESET_BOOT", "SWD", "CLOCK", "USB", "RF", "ANALOG"}:
+            for alias in nets.get(net_name, {}).get("aliases", []):
+                if alias == net_name:
+                    continue
+                other = _classify_signal_role(pin["pin_name"], alias, peer_des_list, peers=peers, mcu_name=best_comp["name"])
+                if other in {"POWER", "RESET_BOOT", "SWD", "CLOCK", "USB"}:
+                    role = other
+                    break
         software_gpio = _is_software_gpio(pin["pin_name"], net_name, role, peers=peers, mcu_name=best_comp["name"])
         polarity_summary, drive_hints = _analyze_pin_polarity(
             pin,

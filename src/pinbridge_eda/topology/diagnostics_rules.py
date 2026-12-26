@@ -217,6 +217,13 @@ def run_schematic_diagnostics(
     for net_name, entry in nets.items():
         if entry.get("auto"):
             continue
+        aliases = sorted(set(entry.get("aliases") or [net_name]))
+        if (any(_is_ground_net(n) and _is_strict_power_or_gnd_pin(n)[0] for n in aliases)
+                and any(_is_power_rail_net(n) and _is_strict_power_or_gnd_pin(n)[0] for n in aliases)):
+            issues.append({
+                "code": "POWER_GND_SHORT", "severity": "error", "targets": aliases,
+                "message": f"同一连通网络同时包含供电和地标签 {', '.join(aliases)}，请核对短接与跨页连接",
+            })
         upper = net_name.upper()
         if net_name in global_nets or upper in {"NC", "DNC"} or upper.startswith("NC_") or upper.endswith("_NC"):
             continue
@@ -243,12 +250,23 @@ def run_schematic_diagnostics(
             des = str(comp.get("designator") or "").strip()
             if des:
                 sym = syms.get(comp.get("symbol_uuid") or "", {})
-                seen_designators[des].append(
+                part = comp.get("part_id") or ""
+                if sym.get("multipart") and part and not any(p.get("part_id") == part for p in sym.get("pins", [])):
+                    issues.append({
+                        "code": "UNKNOWN_SYMBOL_PART", "severity": "error", "targets": [des],
+                        "message": f"{des} 引用的单元 {part} 在多单元符号中没有对应引脚",
+                    })
+                attrs = comp.get("attributes") or {}
+                seen_designators[des.upper()].append(
                     {
-                        "id": comp["id"],
+                        "designator": des,
                         "symbol_uuid": comp.get("symbol_uuid") or "",
-                        "part_id": comp.get("part_id") or "",
+                        "part_id": part,
                         "multipart": bool(sym.get("multipart", False)),
+                        "footprint": str(comp.get("footprint") or "").strip().upper(),
+                        "lcsc_id": str(comp.get("lcsc_id") or "").strip().upper(),
+                        "mpn": str(attrs.get("Manufacturer Part") or attrs.get("MPN")
+                                   or attrs.get("Manufacturer Part Number") or "").strip(),
                     }
                 )
             else:
@@ -261,16 +279,24 @@ def run_schematic_diagnostics(
             p_cls = comp.get("part_class") or "Unknown"
             part_class_counts[p_cls] += 1
 
-    for des, entries in seen_designators.items():
+    for entries in seen_designators.values():
         if len(entries) <= 1:
             continue
+        des = entries[0]["designator"]
         # 多单元符号共享 symbol_uuid 且 part_id 不同为合法拆分子单元
         same_multi_sym = (
-            all(e["multipart"] for e in entries)
+            all(e["multipart"] and e["part_id"] and e["designator"] == des for e in entries)
             and len({e["symbol_uuid"] for e in entries}) == 1
             and len({e["part_id"] for e in entries}) == len(entries)
         )
-        if not same_multi_sym:
+        if same_multi_sym:
+            conflicts = [k for k in ("footprint", "lcsc_id", "mpn") if len({e[k] for e in entries if e[k]}) > 1]
+            if conflicts:
+                issues.append({
+                    "code": "MULTIPART_ATTRIBUTE_CONFLICT", "severity": "error", "targets": [des],
+                    "message": f"{des} 多个单元的 {', '.join(conflicts)} 属性互相冲突，请核对物料",
+                })
+        else:
             issues.append(
                 {
                     "code": "DUPLICATE_DESIGNATOR",
@@ -485,6 +511,18 @@ def run_schematic_diagnostics(
 
     for entry in grouped_comps_diag.values():
         entry["kind"] = _classify_component_kind(entry)
+        des = entry["designator"]
+        if len(seen_designators.get(des.upper(), ())) > 1:
+            pin_nets: dict[str, set[str]] = defaultdict(set)
+            for pin in entry["pins"]:
+                if pin.get("pin_num") and pin.get("net"):
+                    pin_nets[str(pin["pin_num"])].add(pin["net"])
+            for num, names in sorted(pin_nets.items()):
+                if len(names) > 1:
+                    issues.append({
+                        "code": "MULTIPART_PIN_CONFLICT", "severity": "error", "targets": [des, *sorted(names)],
+                        "message": f"{des}.{num} 在多个单元中接入不同网络 {', '.join(sorted(names))}",
+                    })
 
     mcu_des_str = str((mcu or {}).get("designator") or "").strip()
     mcu_des_upper = mcu_des_str.upper()
