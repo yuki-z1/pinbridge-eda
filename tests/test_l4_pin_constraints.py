@@ -1,4 +1,4 @@
-"""L4 确定性硬件引脚约束初筛单元测试（声明式家族规则表、零盲猜、零误报）。"""
+"""L4 硬件引脚约束初筛单元测试。"""
 
 from __future__ import annotations
 
@@ -10,10 +10,68 @@ from pinbridge_eda.firmware_gen import (
     render_markdown_report,
 )
 from pinbridge_eda.l4_pin_constraints import (
+    build_l4_summary,
     detect_mcu_constraint_profile,
     evaluate_l4_pin_constraints,
     is_pin_input_only,
+    list_supported_l4_profiles,
 )
+
+
+class TestL4Profiles(unittest.TestCase):
+    def test_named_profiles_and_precedence(self):
+        samples = {
+            "esp32_classic": ("ESP32",), "esp32_s3": ("ESP32-S3",), "esp32_c3": ("ESP8685",),
+            "esp32_c6": ("ESP32-C6",), "esp32_p4": ("ESP32-P4",),
+            "stm32_generic": ("STM32", "STM32F103C8T6"), "ch32v": ("CH32V", "CH32V203C8T6", "CH32V306"),
+            "rp2040_rp2350": ("RP2040", "RP2350"), "stc89c52_8051": ("8051", "STC89C52RC"),
+            "nrf52": ("nRF52840",),
+            "gd32f30x": ("GD32F30x", "GD32F303"), "gd32f4xx": ("GD32F4xx", "GD32F470", "GD32F450"),
+            "stm32g0": ("STM32G030", "STM32G031", "STM32G070", "STM32G071", "STM32G0B1"),
+            "stm32f4": ("STM32F407",), "stm32h7": ("STM32H743",),
+            "ti_mspm0": ("MSPM0G3507", "MSPM0L1306"), "at32f4xx": ("AT32F435",),
+            "stc8h_stc32g": ("STC8H 8051", "STC32G", "STC8G", "STC8A"),
+            "ch32v00x": tuple(f"CH32V00{n}" for n in range(2, 8)),
+            "ch32v103": ("CH32V103C8T6",), "ch32v30x": ("CH32V303", "CH32V305", "CH32V307", "CH32V308"),
+            "esp32_s2": ("ESP32-S2", "ESP32_S2", "ESP32 S2", "ESP32S2"),
+            "esp32_h2": ("ESP32-H2", "ESP32_H2", "ESP32 H2", "ESP32H2"),
+            "avr_atmega328p": ("ATmega328", "ATmega328P-AU"),
+        }
+        profiles = list_supported_l4_profiles()
+        self.assertEqual(len(profiles), 24)
+        ids = [p["profile_id"] for p in profiles]
+        self.assertEqual(len(set(ids)), 24)
+        self.assertNotIn("generic_pin_name_only", ids)
+        self.assertCountEqual(ids, samples.keys())
+        for profile in profiles:
+            self.assertEqual(set(profile), {"profile_id", "profile_label_zh"})
+            self.assertTrue(profile["profile_label_zh"])
+            for chip in samples[profile["profile_id"]]:
+                with self.subTest(chip=chip):
+                    self.assertEqual(detect_mcu_constraint_profile(chip.lower()), profile)
+        for chip in ("ESP32-S31", "ESP32-S21", "ESP32-H20", "GD32F350", "ATmega32"):
+            self.assertEqual(detect_mcu_constraint_profile(chip)["profile_id"], "generic_pin_name_only", chip)
+
+    def test_empty_summary(self):
+        for value in (None, {}, evaluate_l4_pin_constraints(None)):
+            self.assertEqual(build_l4_summary(value), {
+                "status": "not_applicable", "profile_id": "none", "checked_pins": 0,
+                "error_count": 0, "warning_count": 0, "total_hits": 0, "rules": [],
+            })
+
+    def test_summary_groups_by_rule_code_and_severity(self):
+        error = {"rule_id": "Z", "code": "X", "severity": "error"}
+        warning = dict(error, severity="warning")
+        first = dict(warning, rule_id="A")
+        second = dict(first, code="Y")
+        self.assertEqual(build_l4_summary({
+            "profile_id": "demo", "status": "fail", "checked_pins": "3",
+            "errors": [error, error], "warnings": [warning, second, first, warning],
+        }), {
+            "profile_id": "demo", "status": "fail", "checked_pins": 3,
+            "error_count": 2, "warning_count": 4, "total_hits": 6,
+            "rules": [dict(error, count=2), dict(first, count=1), dict(second, count=1), dict(warning, count=2)],
+        })
 
 
 class TestL4PinConstraints(unittest.TestCase):
@@ -204,7 +262,7 @@ class TestL4PinConstraints(unittest.TestCase):
             ],
         }
         r003 = evaluate_l4_pin_constraints(v003)
-        self.assertEqual(r003["profile_id"], "ch32v")
+        self.assertEqual(r003["profile_id"], "ch32v00x")
         self.assertEqual(len(r003["warnings"]), 1, r003)
         self.assertEqual(r003["warnings"][0]["code"], "CH32V003_SWIO_LOCKOUT_RISK")
         self.assertEqual(r003["warnings"][0]["rule_id"], "L4_CH32V003_PD1_SWIO_HIGH_RISK")
@@ -347,7 +405,187 @@ class TestL4PinConstraints(unittest.TestCase):
 class TestElectricalReview(unittest.TestCase):
     def check_pin(self, chip, name, net="SIG", role="GPIO", hints=(), **fields):
         pin = {"pin_name": name, "net": net, "role": role, "drive_hints": hints, **fields}
-        return evaluate_l4_pin_constraints({"name": chip, "pins": [pin]})
+        result = evaluate_l4_pin_constraints({"name": chip, "pins": [pin]})
+        for severity in ("error", "warning"):
+            for hit in result[severity + "s"]:
+                self.assertEqual(hit["severity"], severity)
+                self.assertIn(hit["basis"], {"family_deterministic", "drive_hints", "pin_name_heuristic"})
+                self.assertEqual((hit["pin_num"], hit["pin_name"], hit["net"]), (pin.get("pin_num", ""), name, net))
+                self.assertTrue(hit["rule_id"].startswith("L4_"))
+                self.assertTrue(hit["code"])
+                self.assertTrue(hit["message_zh"])
+        return result
+
+    def warning(self, chip, name, code, **fields):
+        result = self.check_pin(chip, name, **fields)
+        self.assertEqual(result["errors"], [], result)
+        self.assertEqual([hit["code"] for hit in result["warnings"]], [code], result)
+        return result["warnings"][0]
+
+    def clean(self, chip, name, **fields):
+        result = self.check_pin(chip, name, **fields)
+        self.assertEqual(result["status"], "pass", result)
+
+    def test_swd_jtag_and_backup_matrix(self):
+        for chip in ("GD32F303", "GD32F470", "GD32F450", "STM32F407", "STM32H743", "AT32F435",
+                     "CH32V103", "CH32V307"):
+            with self.subTest(chip=chip):
+                for pin in ("PA13/SWDIO", "PA14"):
+                    self.warning(chip, pin, "DEBUG_PIN_REPURPOSED", role="LED")
+                    self.clean(chip, pin, role="SWD")
+                for pin in ("PB3", "PB4"):
+                    self.clean(chip, pin, role="DEBUG")
+                    if chip.startswith("CH32"):
+                        self.clean(chip, pin, role="SPI")
+                    else:
+                        self.warning(chip, pin, "JTAG_DEFAULT_PIN_REMAP_REQUIRED", role="SPI")
+                for pin in ("PC13", "PC14", "PC15-OSC32_OUT"):
+                    self.clean(chip, pin, role="BUTTON")
+                    if chip in {"GD32F303", "STM32F407"}:
+                        self.warning(chip, pin, "WEAK_DRIVE_BACKUP_DOMAIN_PIN", role="LED")
+                    else:
+                        self.clean(chip, pin, role="LED")
+
+    def test_boot_aliases_are_family_specific(self):
+        for chip, boot1, pb2 in (
+            ("GD32F303", True, False), ("GD32F470", True, True), ("STM32F407", True, True),
+            ("STM32H743", False, False), ("STM32G031", False, False), ("AT32F435", True, False),
+            ("CH32V103", False, False), ("CH32V203", False, False), ("CH32V307", True, True),
+        ):
+            for pin, expected in (("BOOT0", True), ("BOOT1", boot1), ("PB2/BOOT1", boot1), ("PB2", pb2)):
+                with self.subTest(chip=chip, pin=pin):
+                    if expected:
+                        self.warning(chip, pin, "BOOT_PIN_REPURPOSED", role="BUTTON")
+                    else:
+                        self.clean(chip, pin)
+                    self.clean(chip, pin, role="RESET_BOOT")
+                    self.clean(chip, pin, net="MCU_BOOT1")
+
+    def test_dedicated_pin_errors_require_misuse_and_no_port_alias(self):
+        for chip in ("GD32F303", "GD32F470", "STM32G030", "STM32F407", "STM32H743",
+                     "AT32F435", "CH32V003", "CH32V103", "CH32V307", "MSPM0G3507", "STC8H", "ATmega328P"):
+            names = ["NRST"]
+            if chip == "STM32H743":
+                names.extend(("VCAP", "VCAP1", "VCAP_2"))
+            if chip == "STC8H":
+                names.append("RST")
+            elif chip == "ATmega328P":
+                names.append("RESET")
+            elif chip not in {"CH32V003", "MSPM0G3507"}:
+                names.extend(("OSC_IN", "OSC_OUT", "OSC32_IN", "OSC32_OUT"))
+                self.clean(chip, "PF0-OSC_IN", software_gpio=True)
+            for pin in names:
+                with self.subTest(chip=chip, pin=pin):
+                    self.clean(chip, pin, role="RESET_BOOT", software_gpio=False)
+                    for role, gpio in (("GPIO", True), ("LED", False)):
+                        result = self.check_pin(chip, pin, role=role, software_gpio=gpio)
+                        self.assertEqual([e["code"] for e in result["errors"]], ["DEDICATED_PIN_MISCLASSIFIED_GPIO"])
+                        self.assertEqual(result["warnings"], [])
+
+    def test_5v_pullups_require_drive_hints(self):
+        for chip in ("GD32F303", "GD32F470", "STM32G030", "STM32F407", "STM32H743",
+                     "MSPM0G3507", "AT32F435", "CH32V103", "CH32V307"):
+            with self.subTest(chip=chip):
+                self.clean(chip, "PA0", net="5V", hints=["external_pullup:3V3"])
+                for net, bus in (("I2C1_SDA", "I2C"), ("INT", "IO")):
+                    hit = self.warning(chip, "PA0", "PULLUP_5V_TOLERANCE_CHECK", net=net,
+                                       hints=["external_pullup:VCC5V", "external_pullup:+5V"])
+                    self.assertEqual(hit["basis"], "drive_hints")
+                    self.assertTrue(hit["rule_id"].endswith(f"_{bus}_5V_PULLUP"))
+                    self.assertIn("人工核查", hit["message_zh"])
+                    if chip == "STM32H743":
+                        for text in ("原厂 PDF", "FT/TT/TT_a", "VDD"):
+                            self.assertIn(text, hit["message_zh"])
+
+    def test_stm32g0_combines_swclk_boot0_without_jtag(self):
+        for pin in ("PA14", "PA14-BOOT0", "PA14/SWCLK/BOOT0"):
+            hit = self.warning("STM32G030", pin, "SWCLK_BOOT0_PIN_REPURPOSED", role="LED")
+            for term in ("SWCLK", "BOOT0", "调试", "采样"):
+                self.assertIn(term, hit["message_zh"])
+            for role in ("SWD", "DEBUG", "RESET_BOOT"):
+                self.clean("STM32G071", pin, role=role)
+            for net in ("MCU_SWCLK", "SWD_CLK", "BOOT0"):
+                self.clean("STM32G071", pin, net=net, role="BUTTON")
+        self.warning("STM32G031", "PA13", "DEBUG_PIN_REPURPOSED")
+        for pin in ("PB3", "PB4", "PA140"):
+            self.clean("STM32G0B1", pin, role="LED")
+
+    def test_mspm0_bsl_and_swd(self):
+        for chip in ("MSPM0G3507", "MSPM0L1306"):
+            for pin in ("PA19", "PA20/SWCLK"):
+                self.warning(chip, pin, "DEBUG_PIN_REPURPOSED")
+                self.clean(chip, pin, role="SWD")
+            for pin in ("PA18", "BSL", "PA18/BSL_INVOKE"):
+                hit = self.warning(chip, pin, "BOOT_PIN_REPURPOSED")
+                self.assertIn("BSL", hit["message_zh"])
+                self.clean(chip, pin, net="BSL_INVOKE")
+                self.clean(chip, pin, role="RESET_BOOT")
+            for pin in ("PA13", "PA14", "PA1/NRST"):
+                self.clean(chip, pin, software_gpio=True)
+
+    def test_stc_isp_reset_and_no_legacy_p0_rule(self):
+        for chip in ("STC8H", "STC32G", "STC8A", "STC8G"):
+            for pin in ("P3.0/RXD", "P3.1"):
+                hit = self.warning(chip, pin, "ISP_PIN_REPURPOSED")
+                self.assertIn("隔离", hit["message_zh"])
+                self.clean(chip, pin, role="UART")
+            self.warning(chip, "P5.4/RST", "RESET_PIN_MUX_NOTICE", software_gpio=True)
+            self.clean(chip, "P5.4", net="MCU_RST")
+            self.clean(chip, "P5.4", role="RESET_BOOT")
+            self.clean(chip, "P0.0", role="OUTPUT")
+
+    def test_ch32v00x_swio_alias_and_pd7_reset(self):
+        for pin in ("PD1", "SWIO", "PD1/SWIO"):
+            hit = self.warning("CH32V003", pin, "CH32V003_SWIO_LOCKOUT_RISK")
+            self.assertEqual(hit["rule_id"], "L4_CH32V003_PD1_SWIO_HIGH_RISK")
+            self.clean("CH32V003", pin, net="SWIO")
+        self.warning("CH32V003", "PD7/NRST", "RESET_PIN_MUX_NOTICE", role="LED", software_gpio=True)
+        self.clean("CH32V003", "PD7/NRST", net="NRST")
+        self.clean("CH32V003", "PA13")
+        for chip in ("CH32V103", "CH32V203", "CH32V307"):
+            self.clean(chip, "PD1")
+            self.clean(chip, "PD7")
+
+    def test_s2_and_h2_boot_bias_usb_and_input_only(self):
+        for chip, high, low, floating, usb in (
+            ("ESP32-S2", 0, (45, 46), (), (19, 20)),
+            ("ESP32-H2", 9, (), (2, 8, 25), (26, 27)),
+        ):
+            code = "STRAPPING_PIN_BOOT_SENSITIVE"
+            for pin in (high, *low):
+                hint = "external_pulldown" if pin == high else "external_pullup:3V3"
+                hit = self.warning(chip, f"GPIO{pin}", code, role="RESET_BOOT", hints=[hint])
+                self.assertTrue(hit["rule_id"].endswith("_PULL_CONFLICT"))
+                self.clean(chip, f"GPIO{pin}", role="RESET_BOOT")
+            for pin in floating:
+                hit = self.warning(chip, f"IO{pin}", code, hints=["external_pullup:3V3"])
+                self.assertIn("浮空", hit["message_zh"])
+                self.assertNotIn("相反", hit["message_zh"])
+            for pin in usb:
+                self.warning(chip, f"GPIO{pin}", "USB_JTAG_PIN_REPURPOSED")
+                self.clean(chip, f"GPIO{pin}", role="USB", net="USB_DP")
+            self.clean(chip, "GPIO7", role="LED")
+            self.clean(chip, "GPIO34", role="LED")
+        self.assertTrue(is_pin_input_only("ESP32-S2", "GPIO46"))
+        self.assertFalse(is_pin_input_only("ESP32-S3", "GPIO46"))
+        hit = self.warning("ESP32-S2", "IO46", "STRAPPING_PIN_BOOT_SENSITIVE", role="LED")
+        for text in ("纯输入", "输出", "核对"):
+            self.assertIn(text, hit["message_zh"])
+
+    def test_avr_reset_fuse_isp_and_bootloader(self):
+        chip = "ATmega328P"
+        for pin in ("PC6", "PC6/RESET"):
+            hit = self.warning(chip, pin, "RESET_PIN_MUX_NOTICE", software_gpio=True)
+            self.assertIn("熔丝", hit["message_zh"])
+            self.clean(chip, pin, net="RESET")
+        for pin in ("PB3/MOSI", "PB4", "PB5/SCK"):
+            self.warning(chip, pin, "ISP_PIN_REPURPOSED")
+            for role in ("SPI", "DEBUG"):
+                self.clean(chip, pin, role=role)
+        for pin in ("PD0/RXD", "PD1/TXD"):
+            self.warning(chip, pin, "UART_BOOTLOADER_PIN_REPURPOSED")
+            self.clean(chip, pin, role="UART")
+        self.clean(chip, "PC5", role="LED")
 
     def test_pull_conflicts_even_on_reset_boot(self):
         for chip, name, pull, family in (

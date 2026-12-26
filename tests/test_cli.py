@@ -12,7 +12,9 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-from pinbridge_eda.cli import main
+from pinbridge_eda.cli import _compact_analyze_payload, main
+from pinbridge_eda.l4_pin_constraints import evaluate_l4_pin_constraints
+from pinbridge_eda.mcp_server import _build_l4_summary
 
 if __package__:  # python -m unittest tests/test_cli.py
     from . import test_eprj3_parser
@@ -364,6 +366,54 @@ class TestUnifiedCli(unittest.TestCase):
                 self.assertEqual(code, 2)
                 self.assertIn("合规拦截", json.loads(out)["error"])
 
+    def test_analyze_l4_summary_matches_mcp_in_all_modes(self) -> None:
+        examples = Path(__file__).resolve().parents[1] / "examples"
+        for name, profile, checked, warnings in (
+            ("01_normal_stm32_board", "stm32_generic", 14, 0),
+            ("06_esp32_strapping_demo", "esp32_classic", 8, 3),
+        ):
+            argv = ["analyze", str(examples / name), "--json"]
+            code, full, err = _run_cli(argv)
+            self.assertEqual(code, 0, err)
+            data = json.loads(full)
+            expected = _build_l4_summary(evaluate_l4_pin_constraints(data["mcu"]))
+            self.assertEqual(data["l4_summary"], expected)
+            self.assertEqual(expected["profile_id"], profile)
+            self.assertEqual(expected["checked_pins"], checked)
+            self.assertEqual(expected["warning_count"], warnings)
+            self.assertEqual(expected["total_hits"], warnings)
+            self.assertEqual(sum(rule["count"] for rule in expected["rules"]), warnings)
+            for mode in ("--compact", "--review"):
+                with self.subTest(project=name, mode=mode):
+                    code, output, err = _run_cli([*argv, mode])
+                    self.assertEqual(code, 0, err)
+                    slim = json.loads(output)
+                    self.assertNotIn("l4_constraints", slim)
+                    self.assertEqual(slim.pop("l4_summary"), expected)
+                    if mode == "--compact" and profile == "stm32_generic":
+                        size = len(output.strip().encode("utf-8"))
+                        # 同路径、同序列化参数，仅扣除新增字段，避免绝对路径长度影响增量。
+                        previous = json.dumps(slim, ensure_ascii=False, separators=(",", ":"))
+                        self.assertLessEqual(size - len(previous.encode("utf-8")), 160)
+                        self.assertLess(size * 10, len(full.encode("utf-8")))
+
+    def test_l4_summary_before_peer_compression_and_passthrough(self) -> None:
+        mcu = {"name": "ESP32-S2", "pins": [
+            {"pin_name": "GPIO0", "net": "BOOT", "role": "RESET_BOOT", "peers": [{"pin_name": "DOUT"}]},
+            {"pin_name": "GPIO45", "net": "SIG", "role": "LED"},
+            {"pin_name": "USB_DM", "net": "USB_DM", "role": "GPIO", "software_gpio": True},
+        ]}
+        expected = _build_l4_summary(evaluate_l4_pin_constraints(mcu))
+        self.assertEqual([(r["severity"], r["count"]) for r in expected["rules"]], [("error", 1), ("warning", 2)])
+        for mode in ("--compact", "--review"):
+            with patch("pinbridge_eda.cli.analyze_project", return_value={"mcu": mcu}):
+                code, output, err = _run_cli(["analyze", ".", mode, "--json"])
+            self.assertEqual(code, 0, err)
+            self.assertEqual(json.loads(output)["l4_summary"], expected)
+            supplied = {"custom": ["keep"]}
+            slim = _compact_analyze_payload({"l4_summary": supplied}, keep_review=mode == "--review")
+            self.assertEqual(slim["l4_summary"], {"custom": ["keep"]})
+
     def test_analyze_compact_mode_and_multi_project_parent_prompt(self) -> None:
         repo_root = Path(__file__).resolve().parent.parent
         ex01 = repo_root / "examples" / "01_normal_stm32_board"
@@ -499,6 +549,13 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertEqual(code_pa, 0)
             self.assertIn("未检测到主控 MCU", out_pa)
             self.assertIn("--mcu", out_pa)
+            for mode in ("--compact", "--review"):
+                code, output, err = _run_cli(["analyze", str(passive_dir), mode, "--json"])
+                self.assertEqual(code, 0, err)
+                passive = json.loads(output)
+                self.assertIsNone(passive["mcu"])
+                self.assertEqual(passive["l4_summary"], _build_l4_summary(None))
+                self.assertNotIn("l4_constraints", passive)
 
             code_pg, out_pg, _ = _run_cli(["generate", str(passive_dir), "--out", str(root / "out_passive")])
             self.assertEqual(code_pg, 1)
