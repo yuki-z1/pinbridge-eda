@@ -1,6 +1,8 @@
 # PinBridge-EDA 公开可复现测试样例集
 
-本目录提供 **4 套开箱即用的离线 `.eprj3` 样例（正常 / 植错 / 改版 / 合成）**，无需个人工程即可复现。01–03 用于原理图体检、固件生成、异常阻断和改版 Diff。04 是手工合成的 PCB 排版初筛与 SVG 演示样例，禁止据此打样或上电。
+本目录提供 **6 套开箱即用的离线 `.eprj3` 样例**，无需个人工程即可复现。01–03 用于原理图体检、固件生成、异常阻断和改版 Diff。04 用于 PCB 排版初筛与 SVG 演示，禁止据此打样或上电。05 和 06 用于对照 CH32V203 与 ESP32 的引脚约束和 HAL 生成结果。
+
+> 05、06 均为**纯手写 MIT 教学与门禁验证样例，禁止直接打样或通电**。
 
 ---
 
@@ -80,6 +82,36 @@ python -m pinbridge_eda pcb-view examples/04_pcb_layout_demo --out-dir outputs/0
 - 打开输出目录中的 `pcb_overview.svg`。红色虚线框 #1 标出 R2 与 C3 的 NRST 焊盘重叠（`crop_1_overlap.svg`），橙色虚线框 #2 标出 R3 丝印压住自身 1 号焊盘（`crop_2_silk.svg`）。
 
 也可运行 `python -m pinbridge_eda web` 启动本地工作台，选择 `examples/04_pcb_layout_demo` 工程目录。
+
+---
+
+### 5. [`05_riscv_ch32v203_board`](05_riscv_ch32v203_board/)（CH32V203 与 RISC-V HAL）
+
+完整的 LQFP-48 主控连接 I2C2 温湿度传感器、串口和调试排针。预期解析告警和原理图诊断均为 0，生成结果的 L4 规则集为 `ch32v`，校验覆盖 10/10 个信号脚。
+
+```powershell
+$env:PYTHONPATH = "src"
+python -m pinbridge_eda analyze examples/05_riscv_ch32v203_board --compact --json
+python -m pinbridge_eda generate examples/05_riscv_ch32v203_board --hal ch32 --out outputs/ex05 --json
+python -m pinbridge_eda verify examples/05_riscv_ch32v203_board --header outputs/ex05/board_pins.h --source outputs/ex05/bringup_test.c --hal ch32 --hal-source outputs/ex05/hal/ch32_hal.c --json
+```
+
+### 6. [`06_esp32_strapping_demo`](06_esp32_strapping_demo/)（ESP32 启动配置与纯输入脚）
+
+预期解析告警为 0，无错误级诊断。查看 `generate --json` 的 `l4_constraints`，GPIO0、GPIO2、GPIO12 各有一条启动采样提醒。GPIO12 的外部上拉冲突是刻意植入的。校验覆盖 8/8 个信号脚，生成的 HAL 禁止 GPIO34 输出，允许 GPIO23 输出。
+
+```powershell
+$env:PYTHONPATH = "src"
+python -m pinbridge_eda analyze examples/06_esp32_strapping_demo --compact --json
+python -m pinbridge_eda generate examples/06_esp32_strapping_demo --hal esp32 --out outputs/ex06 --json
+python -m pinbridge_eda verify examples/06_esp32_strapping_demo --header outputs/ex06/board_pins.h --source outputs/ex06/bringup_test.c --hal esp32 --hal-source outputs/ex06/hal/esp32_hal.c --json
+```
+
+在仓库根目录设置好 `PYTHONPATH` 后，可用一条命令回归两套样例。
+
+```powershell
+python -m unittest discover -s tests -p "test_cross_chip_examples.py" -v
+```
 
 ---
 
