@@ -9,6 +9,7 @@ from .topology_plan import (
     _all_signal_pins,
     _bringup_gpio_targets,
     _build_pin_ident_map,
+    _c_comment_text,
     _c_string_literal,
     _is_pin_software_gpio,
     _parse_gpio_port_bit,
@@ -34,8 +35,8 @@ def render_board_pins_h(analysis: dict[str, Any]) -> str:
         "/*",
         f" * PinBridge-EDA 自动生成硬件引脚映射头文件",
         f" * 生成来源: 本机按原理图网表提取（非大模型生成）",
-        f" * 目标工程: {proj_name}",
-        f" * 主控芯片: {mcu['designator']} ({mcu['name']}, {mcu.get('footprint', '')})",
+        _c_comment_text(f" * 目标工程: {proj_name}"),
+        _c_comment_text(f" * 主控芯片: {mcu['designator']} ({mcu['name']}, {mcu.get('footprint', '')})"),
         " * 规范: 封装物理脚号 (*_NUM / *_PACKAGE_PIN) 与 MCU GPIO 端口位号 (*_GPIO_PORT / *_GPIO_BIT / *_GPIO_MASK) 严格分离，严禁将封装脚号直接传给 HAL GPIO 位掩码参数",
         " * 警告: 本文件由真实原理图网表自动提取并经引脚网表一致性门禁核对，请勿手工伪造 @pinbridge 标记",
         " */",
@@ -63,9 +64,10 @@ def render_board_pins_h(analysis: dict[str, Any]) -> str:
 
         is_sw_gpio = facade_function(_is_pin_software_gpio)(p)
         hw_note = "" if is_sw_gpio else " 【专用硬件脚，禁止软件 GPIO 操作】"
-        safe_net_tag = net.replace("*/", "* /").replace("/*", "/ *")
-        lines.append(f"/* [{role}] {mcu['designator']}.{pin_num} ({pin_name}) -> 对端: {peers_desc or '无'}{hw_note} */")
-        lines.append(f"#define {prefix}_NUM {pin_literal} /* @pinbridge pin={pin_num} net={safe_net_tag} */")
+        desc = f"[{role}] {mcu['designator']}.{pin_num} ({pin_name}) -> 对端: {peers_desc or '无'}{hw_note}"
+        lines.append(f"/* {_c_comment_text(desc)} */")
+        tag = _c_comment_text(f"@pinbridge pin={pin_num} net={net}")
+        lines.append(f"#define {prefix}_NUM {pin_literal} /* {tag} */")
         lines.append(f"#define {prefix}_PACKAGE_PIN {pin_literal}")
         if is_sw_gpio:
             gpio_info = parse_gpio(pin_name)
@@ -101,8 +103,7 @@ def render_bringup_test_c(analysis: dict[str, Any], *, use_hal_header: bool = Fa
     )
 
     def comment(text: str) -> str:
-        safe = " ".join(text.splitlines()).replace("/*", "/ *").replace("*/", "* /")
-        return f"/* {safe} */"
+        return f"/* {_c_comment_text(text)} */"
 
     lines = [
         "/* 生成来源: 本机按原理图网表提取（非大模型生成） */",
@@ -183,7 +184,7 @@ def render_bringup_test_c(analysis: dict[str, Any], *, use_hal_header: bool = Fa
             pin_num = str(p["pin_num"])
             ident = ident_map[(pin_num, net)]
             if p["role"] == "BUTTON":
-                lines.append(f"    rc = pinbridge_gpio_init({ident}_NUM, 0); /* {net} */")
+                lines.append(f"    rc = pinbridge_gpio_init({ident}_NUM, 0); {comment(net)}")
                 lines.append("    if (rc == PINBRIDGE_ERR_NOT_IMPLEMENTED) {")
                 lines.append("        unsupported += 1;")
                 lines.append("    } else if (rc != PINBRIDGE_OK) {")
@@ -203,17 +204,17 @@ def render_bringup_test_c(analysis: dict[str, Any], *, use_hal_header: bool = Fa
 
                 pin_name = str(p.get("pin_name") or "")
                 if is_pin_input_only(str(mcu.get("name") or ""), pin_name):
-                    lines.append(f"    /* {net} ({pin_name}): input-only pin cannot drive LED output. */")
+                    lines.append("    " + comment(f"{net} ({pin_name}): input-only pin cannot drive LED output."))
                     lines.append(f"    pinbridge_log({c_string('Input-only pin cannot drive output [MANUAL_CHECK]: ' + net)});")
                     lines.append("    manual_pending += 1;")
                 else:
                     active_level = facade_function(_resolve_led_active_level)(p)
                     if active_level is None:
-                        lines.append(f"    /* {net}: LED polarity unknown. Confirm schematic before enabling output. */")
+                        lines.append("    " + comment(f"{net}: LED polarity unknown. Confirm schematic before enabling output."))
                         lines.append(f"    pinbridge_log({c_string('LED polarity unknown [MANUAL_CHECK]: ' + net)});")
                         lines.append("    manual_pending += 1;")
                     else:
-                        lines.append(f"    rc = pinbridge_gpio_init({ident}_NUM, 1); /* {net} */")
+                        lines.append(f"    rc = pinbridge_gpio_init({ident}_NUM, 1); {comment(net)}")
                         lines.append("    if (rc == PINBRIDGE_ERR_NOT_IMPLEMENTED) {")
                         lines.append("        unsupported += 1;")
                         lines.append("    } else if (rc != PINBRIDGE_OK) {")

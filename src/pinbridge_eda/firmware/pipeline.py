@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from contextlib import ExitStack
 from pathlib import Path
@@ -28,6 +27,7 @@ from pinbridge_eda.pin_overrides import apply_pin_overrides_to_analysis
 from pinbridge_eda.llm_client import (
     LlmClientError,
     _extract_code_block,
+    _runtime_secrets,
     _unwrap_markdown_fence,
     build_bringup_source_prompt,
     build_engineering_report_prompt,
@@ -53,6 +53,8 @@ from .renderers import (
 from .storage_and_gate import (
     FirmwareStorageError,
     _FirmwareStage,
+    _guard_output_path,
+    _guard_pcb_outputs,
     _write_output,
     _commit_files_transactional,
     prepend_llm_source_banner,
@@ -79,8 +81,10 @@ def _generate_bringup_with_llm(
         try:
             resp = llm_client_fn(messages)
         except Exception as exc:  # noqa: BLE001
-            rounds.append({"attempt": attempt_idx, "ok": False, "error": str(exc), "fallback": True,
-                           "errors": [str(exc)], "constraint_ok": False, "constraint_errors": []})
+            # 自定义客户端的异常文本可能含有不在环境变量中的凭据。
+            error = f"模型调用失败（{type(exc).__name__}）"
+            rounds.append({"attempt": attempt_idx, "ok": False, "error": error, "fallback": True,
+                           "errors": [error], "constraint_ok": False, "constraint_errors": []})
             stage.write(fallback_text)
             return fallback_text, rounds, True
 
@@ -181,6 +185,9 @@ def generate_firmware_bundle(
         analysis, override_summary = facade_function(apply_pin_overrides_to_analysis)(analysis, resolved_overrides)
     out_path = Path(out_dir)
     try:
+        _guard_output_path(out_path)
+        if pcb_view_dir:
+            _guard_pcb_outputs(Path(pcb_view_dir), 8)
         out_path.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise facade_function(FirmwareStorageError)("OUTPUT_DIR_UNWRITABLE", "mkdir", "output directory", exc) from exc
@@ -223,6 +230,22 @@ def generate_firmware_bundle(
     header_file = out_path / "board_pins.h"
     source_file = out_path / "bringup_test.c"
     report_file = out_path / "report.md"
+    targets = [header_file, source_file, report_file]
+    if llm_client_fn is not None:
+        targets.append(out_path / "llm_trace.json")
+    if hal_norm != "generic":
+        targets.append(out_path / "pinbridge_hal.h")
+        hal_names = ["generic.c", f"{hal_norm}_hal.c"]
+        if hal_norm in {"stm32", "ch32"}:
+            hal_names.append(f"Makefile.{hal_norm}.example")
+        elif hal_norm == "esp32":
+            hal_names.append("CMakeLists.txt.esp32.example")
+        targets.extend(out_path / "hal" / (name + suffix) for name in hal_names for suffix in ("", ".new"))
+    for target in targets:
+        try:
+            _guard_output_path(target)
+        except OSError as exc:
+            raise facade_function(FirmwareStorageError)("OUTPUT_WRITE_FAILED", "write", target.name, exc) from exc
     bringup_summary = facade_function(summarize_bringup_topology)(analysis)
 
     ordered_targets: list[str] = []
@@ -473,7 +496,8 @@ def generate_firmware_bundle(
                 preserved_previous_files=preserved_previous_files,
                 verification_breakdown=verification_breakdown,
             )
-            report_rounds.append({"attempt": 1, "ok": False, "error": str(exc), "fallback": True})
+            report_rounds.append({"attempt": 1, "ok": False, "error": f"模型调用失败（{type(exc).__name__}）",
+                                  "fallback": True})
 
         if trace_payload is not None:
             trace_payload["report_rounds"] = report_rounds
@@ -504,11 +528,7 @@ def generate_firmware_bundle(
 
     if trace_payload is not None:
         trace_file = out_path / "llm_trace.json"
-        runtime_secrets = [
-            value for name, value in os.environ.items()
-            if name.upper().endswith(("_API_KEY", "_ACCESS_TOKEN", "_SECRET")) and value
-        ]
-        sanitized_trace = facade_function(sanitize_secrets_in_obj)(trace_payload, runtime_secrets)
+        sanitized_trace = facade_function(sanitize_secrets_in_obj)(trace_payload, _runtime_secrets())
         facade_function(_write_output)(trace_file, json.dumps(sanitized_trace, ensure_ascii=False, indent=2))
         extra_files["llm_trace"] = str(trace_file)
 

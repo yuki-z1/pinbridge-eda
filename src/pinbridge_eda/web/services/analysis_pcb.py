@@ -22,6 +22,7 @@ from pinbridge_eda.eda_bridge import (
 )
 from pinbridge_eda.eprj3_parser import parse_eprj3_project
 from pinbridge_eda.epro2_loader import is_epro2_path
+from pinbridge_eda.firmware.storage_and_gate import _path_is_link_or_junction
 from pinbridge_eda.firmware_gen import translate_drc_violations
 from pinbridge_eda.pcb_layout import inspect_and_render_pcb_layout
 from pinbridge_eda.llm_client import NON_MULTIMODAL_NOTICE_ZH, resolve_model_vision_capability
@@ -221,8 +222,8 @@ atexit.register(cleanup_pcb_view_sessions)
 
 def _checked_svg(directory: Path, filename: str) -> Path:
     target = directory / filename
-    if (not _PCB_FILENAME.fullmatch(filename) or directory.is_symlink()
-            or target.is_symlink() or target.resolve().parent != directory.resolve()):
+    if (not _PCB_FILENAME.fullmatch(filename) or _path_is_link_or_junction(directory)
+            or _path_is_link_or_junction(target) or target.resolve().parent != directory.resolve()):
         raise PermissionError
     if not target.is_file():
         raise FileNotFoundError

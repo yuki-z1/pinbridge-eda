@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import tempfile
 import time
 from contextlib import ExitStack, suppress
@@ -12,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from ._facade_deps import facade_function
+from .topology_plan import _c_comment_text
 
 
 class FirmwareStorageError(OSError):
@@ -23,6 +25,47 @@ class FirmwareStorageError(OSError):
         if "/" in reason or "\\" in reason:
             reason = os.strerror(cause.errno) if cause.errno is not None else "I/O failure"
         super().__init__(f"{code} [{stage}] {target}: {type(cause).__name__} {reason}")
+
+
+def _path_is_link_or_junction(path: Path) -> bool:
+    try:
+        if path.is_symlink():
+            return True
+        if hasattr(path, "is_junction"):
+            return path.is_junction()
+        if os.name == "nt":  # Python 3.10 / 3.11
+            return path.lstat().st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return False
+
+
+def _is_linked_output(path: Path) -> bool:
+    if _path_is_link_or_junction(path):
+        return True
+    try:
+        info = path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    # HAL、Diff 和 PCB 直接写文件，硬链接会同步改动另一名称下的内容。
+    return stat.S_ISREG(info.st_mode) and info.st_nlink > 1
+
+
+def _guard_output_path(path: Path) -> None:
+    path = path.absolute()
+    if any(_path_is_link_or_junction(p) for p in reversed(path.parents)) or _is_linked_output(path):
+        raise PermissionError("输出路径禁止使用符号链接、硬链接或目录联接")
+
+
+def _guard_pcb_outputs(directory: Path, max_crops: int) -> None:
+    _guard_output_path(directory)
+    if directory.is_dir():
+        names = ["pcb_overview.svg"]
+        names.extend(f"crop_{i}_{tag}.svg" for i in range(1, max_crops + 1) for tag in ("silk", "overlap"))
+        if any(_is_linked_output(directory / name) for name in names):
+            raise PermissionError("PCB 输出文件禁止使用符号链接、硬链接或目录联接")
 
 
 def _cleanup_stage(tmp: tempfile.TemporaryDirectory) -> None:
@@ -67,6 +110,7 @@ class _FirmwareStage:
 
 def _atomic_write_text(path: Path, text: str | bytes) -> None:
     """同目录临时文件原子写入文本，并在 Windows 瞬时句柄占用时短暂退避重试。"""
+    _guard_output_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp: str | None = None
     try:
@@ -104,6 +148,7 @@ def _commit_files_transactional(header: Path, header_text: str, source: Path, so
     previous = {}
     for path in (header, source):
         try:
+            _guard_output_path(path)
             previous[path] = path.read_bytes()
         except FileNotFoundError:
             previous[path] = None
@@ -148,7 +193,7 @@ def prepend_llm_source_banner(content: str, model_name: str, is_markdown: bool =
             body,
             count=1,
         )
-        banner = f"/* 生成来源：大模型辅助生成（模型：{model_label}） · 仅供参考，通电与打样前请人工核对 */\n"
+        banner = f"/* 生成来源：大模型辅助生成（模型：{_c_comment_text(model_label)}） · 仅供参考，通电与打样前请人工核对 */\n"
     return banner + body
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import subprocess
 import sys
 import threading
@@ -14,6 +15,7 @@ from typing import Any
 from pinbridge_eda.cli_probe import find_lceda_cli, run_cli_command
 from pinbridge_eda.eda_bridge import LcedaBridgeError, find_matching_session, list_sessions
 from pinbridge_eda.epro2_loader import Epro2FormatError, MAX_EPRO2_ARCHIVE_BYTES, is_epro2_path
+from pinbridge_eda.firmware.storage_and_gate import _path_is_link_or_junction
 from pinbridge_eda.llm_client import MULTIMODAL_NOT_EXECUTED_NOTICE_ZH, NON_MULTIMODAL_NOTICE_ZH
 from pinbridge_eda.verifier import _detect_c_compiler
 from pinbridge_eda.web.storage import load_models_store, load_recent_projects
@@ -39,10 +41,14 @@ def _slugify(name: str) -> str:
 def validate_project_path(path_str: str) -> Path:
     """校验用户显式传入的工程目录、.eprj3 文件或 .epro2 工程压缩包，防误选超大目录。"""
     clean = (path_str or "").strip().strip('"').strip("'")
+    if "\x00" in clean:
+        raise ValueError("工程路径包含非法空字符")
     if not clean:
         raise ValueError("请先提供有效的工程目录、.eprj3 索引文件或 .epro2 工程文件路径")
 
     target = Path(clean)
+    if _path_is_link_or_junction(target):
+        raise ValueError("工程路径不能是符号链接或目录联接")
     if not target.exists():
         raise FileNotFoundError(f"工程路径不存在: {target}")
 
@@ -60,18 +66,25 @@ def validate_project_path(path_str: str) -> Path:
         raise ValueError(f"不支持的工程文件类型: {target.suffix}")
 
     scan_dir = target.parent if target.is_file() else target
+    if _path_is_link_or_junction(scan_dir):
+        raise ValueError("工程目录不能是符号链接或目录联接")
     if not scan_dir.is_dir():
         raise FileNotFoundError(f"工程目录不存在: {scan_dir}")
 
     file_count = 0
     total_bytes = 0
-    for item in scan_dir.rglob("*"):
-        if item.is_file():
-            file_count += 1
+    for root, dirs, files in os.walk(scan_dir, followlinks=False):
+        current = Path(root)
+        dirs[:] = [name for name in dirs if not _path_is_link_or_junction(current / name)]
+        for name in files:
             try:
-                total_bytes += item.stat().st_size
+                info = (current / name).lstat()
             except OSError:
-                pass
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            file_count += 1
+            total_bytes += info.st_size
             if file_count > MAX_PROJECT_FILES:
                 raise ValueError(f"所选目录文件数超过安全上限（>{MAX_PROJECT_FILES}），请确认未误选磁盘根目录或大仓库")
             if total_bytes > MAX_PROJECT_BYTES:

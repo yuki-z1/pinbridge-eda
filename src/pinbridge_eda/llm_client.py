@@ -6,6 +6,7 @@ import hashlib
 import http.client
 import json
 import os
+import posixpath
 import re
 import socket
 import time
@@ -193,6 +194,12 @@ def dedupe_model_ids(models: Iterable[Any]) -> list[str]:
     return result
 
 
+def _redact_url_credentials(text: str) -> str:
+    text = re.sub(r"(?i)(https?://)[^/?#@\s]+@", r"\1[REDACTED]@", text)
+    return re.sub(r"""(?i)(\b(?:api_key|apikey|key|access_token|token)=)[^&#\s"'<>]+""",
+                  r"\1[REDACTED]", text)
+
+
 def _sanitize_secret(text: str, api_key: str = "") -> str:
     """脱敏文本中可能误包含的明文 API Key、常见 sk- 密钥与 Bearer 凭据。"""
     cleaned = str(text or "")
@@ -201,7 +208,8 @@ def _sanitize_secret(text: str, api_key: str = "") -> str:
         cleaned = cleaned.replace(key_clean, "[REDACTED]")
     cleaned = re.sub(r"(?i)(Bearer\s+)[^\s,;\"']+", r"\1[REDACTED]", cleaned)
     cleaned = re.sub(r"(?i)(x-api-key[\"']?\s*[:=]\s*[\"']?)[^\s,;\"']+", r"\1[REDACTED]", cleaned)
-    cleaned = re.sub(r"(?i)\bsk-(?:sp-)?[A-Za-z0-9_-]{8,}\b", "[REDACTED]", cleaned)
+    cleaned = re.sub(r"(?i)\bsk-(?:ant-[\w-]+|[\w-]{8,})", "[REDACTED]", cleaned)
+    cleaned = _redact_url_credentials(cleaned)
     home = Path.home()
     for prefix in {str(home), home.as_posix(), str(home).replace("\\", "\\\\")}:
         if prefix != home.anchor:
@@ -214,6 +222,11 @@ def _sanitize_secret(text: str, api_key: str = "") -> str:
 
 _SENSITIVE_KEYS = {"apikey", "authorization", "xapikey", "accesstoken", "secret", "token",
                    "refreshtoken", "clientsecret", "password", "authtoken"}
+
+
+def _runtime_secrets() -> list[str]:
+    return [value for name, value in os.environ.items()
+            if name.upper().endswith(("_API_KEY", "_ACCESS_TOKEN", "_SECRET")) and value]
 
 
 def sanitize_secrets_in_obj(obj: Any, secrets: Iterable[str] = ()) -> Any:
@@ -242,16 +255,43 @@ class LlmClientError(RuntimeError):
     """大模型 HTTP 请求或响应解析异常。"""
 
 
+def _valid_http_url(url: str) -> bool:
+    if not isinstance(url, str) or not url or re.search(r"[\s\x00-\x1f\x7f\\]", url):
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        host = urllib.parse.unquote(parsed.hostname or "", errors="strict")
+        return bool(parsed.scheme in {"http", "https"} and parsed.netloc and host
+                    and not re.search(r"[\s\x00-\x1f\x7f\\/?#@]", host)
+                    and parsed.username is None and parsed.port != 0)
+    except ValueError:  # 非法 IPv6 方括号或端口
+        return False
+
+
+def _invalid_header_key(key: str) -> bool:
+    return not isinstance(key, str) or bool(re.search(r"[\x00-\x1f\x7f]|[^\x00-\xff]", key))
+
+
+def _endpoint_parts(url: str) -> tuple[str, str]:
+    try:
+        parsed = urllib.parse.urlsplit((url or "").strip())
+    except ValueError:
+        return "", ""
+    path = urllib.parse.unquote(parsed.path, errors="replace").lower()
+    host = urllib.parse.unquote(parsed.hostname or "").lower().rstrip(".")
+    return host, posixpath.normpath("/" + path.lstrip("/"))
+
+
 def is_subscription_api_key(api_key: str) -> bool:
     """大小写无关判断密钥是否属于 Coding Plan / Token Plan 订阅密钥（sk-sp-）。"""
-    return (api_key or "").strip().lower().startswith("sk-sp-")
+    key = (api_key or "").strip().strip("'\"").strip()
+    key = re.sub(r"(?i)^bearer\s+", "", key).strip("'\"").strip()
+    return key.lower().startswith("sk-sp-")
 
 
 def is_subscription_endpoint(base_url: str) -> bool:
     """判断给定 Base URL 是否为官方 Coding Plan / Token Plan 订阅专属端点。"""
-    parsed = urllib.parse.urlparse((base_url or "").strip().lower())
-    host = (parsed.hostname or "").lower()
-    path = parsed.path.rstrip("/").lower()
+    host, path = _endpoint_parts(base_url)
     if any(tag in host for tag in ("coding.dashscope", "coding-intl.dashscope", "token-plan")):
         return True
     if any(seg in path for seg in ("/apps/anthropic", "/api/coding", "/token-plan", "/coding/v")):
@@ -284,8 +324,7 @@ def check_subscription_endpoint_mismatch(
     is_sub_url = is_subscription_endpoint(url_clean) if url_clean else False
 
     if is_sub_key and not is_sub_url:
-        parsed = urllib.parse.urlparse(url_clean)
-        host = (parsed.hostname or "").lower()
+        host, _ = _endpoint_parts(url_clean)
         target_pid = "bytedance_doubao" if (provider_id == "bytedance_doubao" or "volces.com" in host) else "aliyun_qwen"
         sub_cfg = SUBSCRIPTION_ENDPOINTS[target_pid]
         proto_key = "anthropic" if protocol == "anthropic" else "openai"
@@ -312,9 +351,7 @@ def _is_native_anthropic_endpoint(base_url: str, protocol: str | None = None) ->
         return True
     if protocol == "openai":
         return False
-    parsed = urllib.parse.urlparse(base_url)
-    host = (parsed.hostname or "").lower()
-    path = parsed.path.rstrip("/").lower()
+    host, path = _endpoint_parts(base_url)
     if host == "api.anthropic.com" and "/openai" not in path and "/chat/completions" not in path:
         return True
     if "/apps/anthropic" in path:
@@ -327,6 +364,27 @@ def _is_native_anthropic_endpoint(base_url: str, protocol: str | None = None) ->
 def _open_url(req: urllib.request.Request, timeout: int = 12):
     """封装标准库 urlopen 以便单测精准隔离而不影响本地测试客户端。"""
     return urllib.request.urlopen(req, timeout=timeout)
+
+
+def _model_opener(proxy_url: str | None):
+    if proxy_url is None:
+        return urllib.request.build_opener()
+    proxy = proxy_url.strip()
+    return urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy} if proxy else {}))
+
+
+def _model_endpoint(base_url: str, suffix: str) -> str:
+    parts = urllib.parse.urlsplit(base_url)
+    path = parts.path.rstrip("/")
+    return parts._replace(path=path if path.endswith(suffix) else path + suffix).geturl()
+
+
+def _add_auth(req: urllib.request.Request, key: str, is_anthropic: bool) -> None:
+    # 凭据只发给配置的端点，不随 urllib 重定向转发。
+    if is_anthropic:
+        req.add_unredirected_header("x-api-key", key)
+    else:
+        req.add_unredirected_header("Authorization", f"Bearer {key}")
 
 
 def _extract_discovered_model_ids(payload: Any) -> list[str]:
@@ -362,6 +420,7 @@ def discover_models(
     provider_id: str | None = None,
     protocol: str | None = None,
     timeout_sec: int = 12,
+    proxy_url: str | None = None,
 ) -> dict[str, Any]:
     """拉取远端可用模型清单（去重并按字母序排序），不支持 /models 时温和提示改用手动添加。"""
     pid = str(provider_id or "").strip()
@@ -379,6 +438,11 @@ def discover_models(
             "reason": reason,
             "message": _sanitize_secret(message, key_clean),
         }
+
+    if not _valid_http_url(effective_url):
+        return _fallback("invalid_base_url", "未检测到有效的 API 地址；若需填写模型，请使用下方手动添加模型 ID。")
+    if _invalid_header_key(api_key or ""):
+        return _fallback("invalid_api_key", "API 密钥包含非法请求头字符。")
 
     mismatch = check_subscription_endpoint_mismatch(
         key_clean,
@@ -398,48 +462,43 @@ def discover_models(
             "message": _sanitize_secret(str(mismatch.get("reason") or ""), key_clean),
         }
 
-    parsed_url = urllib.parse.urlparse(effective_url)
-    if not effective_url or parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc:
-        return _fallback(
-            "invalid_base_url",
-            "未检测到有效的 API 地址；若需填写模型，请使用下方手动添加模型 ID。",
-        )
-
     if not key_clean:
         return _fallback(
             "missing_api_key",
             "请先填写 API 密钥后再检测；若当前接口不支持自动拉取模型列表，请使用下方手动添加模型 ID。",
         )
 
-    endpoint = effective_url.rstrip("/")
-    models_url = endpoint if endpoint.endswith("/models") else f"{endpoint}/models"
+    models_url = _model_endpoint(effective_url, "/models")
     is_anthropic = _is_native_anthropic_endpoint(effective_url, protocol=protocol)
     headers: dict[str, str] = {"Accept": "application/json"}
     if is_anthropic:
-        headers["x-api-key"] = key_clean
         headers["anthropic-version"] = "2023-06-01"
-    else:
-        headers["Authorization"] = f"Bearer {key_clean}"
 
-    req = urllib.request.Request(models_url, method="GET", headers=headers)
     try:
-        with _open_url(req, timeout=timeout_sec) as resp:
-            body_text = resp.read().decode("utf-8", errors="replace")
+        req = urllib.request.Request(models_url, method="GET", headers=headers)
+        _add_auth(req, key_clean, is_anthropic)
+        open_url = _open_url if proxy_url is None else _model_opener(proxy_url).open
+        with open_url(req, timeout=timeout_sec) as resp:
+            body = resp.read()
     except urllib.error.HTTPError as exc:
         code = getattr(exc, "code", 0)
+        try:
+            exc.close()
+        except (OSError, http.client.HTTPException):
+            pass
         return _fallback(
             f"http_{code}",
             "当前接口不支持自动拉取模型列表，请使用下方手动添加模型 ID。",
         )
-    except (urllib.error.URLError, TimeoutError, OSError):
+    except (OSError, http.client.HTTPException, ValueError):
         return _fallback(
             "network_error",
             "当前接口不支持自动拉取模型列表，请使用下方手动添加模型 ID。",
         )
 
     try:
-        payload = json.loads(body_text)
-    except json.JSONDecodeError:
+        payload = json.loads(body.decode("utf-8"))
+    except (ValueError, RecursionError):
         return _fallback(
             "invalid_json",
             "当前接口不支持自动拉取模型列表，请使用下方手动添加模型 ID。",
@@ -476,7 +535,7 @@ def _extract_message_text(raw_content: Any) -> str:
                 parts.append(blk)
             elif isinstance(blk, dict):
                 btype = blk.get("type")
-                if btype in {None, "text", "output_text"} and blk.get("text") is not None:
+                if btype in (None, "text", "output_text") and blk.get("text") is not None:
                     parts.append(str(blk.get("text")))
         return "".join(parts)
     return str(raw_content)
@@ -487,6 +546,7 @@ def _parse_sse_stream_lines(
     is_anthropic: bool,
     fallback_model: str = "",
     deadline: float | None = None,
+    api_key: str = "",
 ) -> tuple[str, str, dict[str, Any], bool, bool, str | None]:
     """逐行解析 OpenAI / Anthropic SSE 流式响应，忽略思维链并记录结束与截断状态。"""
     parts: list[str] = []
@@ -501,7 +561,10 @@ def _parse_sse_stream_lines(
             hit_deadline = True
             break
         if isinstance(raw_line, bytes):
-            line = raw_line.decode("utf-8", errors="replace").strip()
+            try:
+                line = raw_line.decode("utf-8").strip()
+            except UnicodeDecodeError:
+                raise LlmClientError("模型流式响应非有效 UTF-8") from None
         else:
             line = str(raw_line or "").strip()
         if not line or line.startswith(":"):
@@ -516,10 +579,14 @@ def _parse_sse_stream_lines(
             break
         try:
             evt = json.loads(data_str)
-        except json.JSONDecodeError:
-            continue
+        except (ValueError, RecursionError):
+            raise LlmClientError("模型流式响应事件非有效 JSON") from None
         if not isinstance(evt, dict):
             raise LlmClientError("模型流式响应事件结构异常（非 JSON 对象）")
+        if evt.get("error"):
+            err_obj = evt["error"]
+            err_msg = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)
+            raise LlmClientError(_sanitize_secret(f"模型流式返回错误: {err_msg or '未知错误'}", api_key))
 
         if is_anthropic:
             etype = str(evt.get("type") or "")
@@ -532,7 +599,7 @@ def _parse_sse_stream_lines(
                         usage.update(msg["usage"])
             elif etype == "content_block_delta":
                 delta = evt.get("delta") or {}
-                if isinstance(delta, dict) and delta.get("type") in {None, "text_delta"} and delta.get("text") is not None:
+                if isinstance(delta, dict) and delta.get("type") in (None, "text_delta") and delta.get("text") is not None:
                     parts.append(str(delta.get("text")))
             elif etype == "message_delta":
                 delta = evt.get("delta")
@@ -542,19 +609,11 @@ def _parse_sse_stream_lines(
                     usage.update(evt["usage"])
             elif etype == "message_stop":
                 saw_done = True
-            elif evt.get("error"):
-                err_obj = evt.get("error")
-                err_msg = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)
-                raise LlmClientError(f"模型流式返回错误: {err_msg or '未知错误'}")
         else:
             if evt.get("model"):
                 resolved_model = str(evt["model"])
             if isinstance(evt.get("usage"), dict):
                 usage = evt["usage"]
-            if evt.get("error"):
-                err_obj = evt.get("error")
-                err_msg = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)
-                raise LlmClientError(f"模型流式返回错误: {err_msg or '未知错误'}")
             choices = evt.get("choices")
             if choices is not None:
                 if not isinstance(choices, list):
@@ -613,6 +672,10 @@ def chat_completion(
     max_tokens: int | None = None,
 ) -> dict[str, Any]:
     """使用标准库 urllib 调用 OpenAI 兼容或原生 Anthropic Messages 接口（只要流式持续输出绝不中断）。"""
+    if not _valid_http_url(base_url):
+        raise LlmClientError("API 地址格式无效，需以 http:// 或 https:// 开头且包含有效主机名")
+    if _invalid_header_key(api_key):
+        raise LlmClientError("API 密钥包含非法请求头字符")
     mismatch = check_subscription_endpoint_mismatch(api_key, base_url, protocol=protocol)
     if mismatch.get("mismatch"):
         raise LlmClientError(
@@ -620,11 +683,9 @@ def chat_completion(
         )
 
     is_anthropic = _is_native_anthropic_endpoint(base_url, protocol=protocol)
-    endpoint = base_url.rstrip("/")
+    endpoint = _model_endpoint(base_url, "/messages" if is_anthropic else "/chat/completions")
 
     if is_anthropic:
-        if not endpoint.endswith("/messages"):
-            endpoint = f"{endpoint}/messages"
         system_parts = [m["content"] for m in messages if m.get("role") == "system" and m.get("content")]
         chat_messages = [
             {"role": m.get("role", "user"), "content": m.get("content", "")}
@@ -642,12 +703,9 @@ def chat_completion(
         headers = {
             "Content-Type": "application/json",
             "Accept": "text/event-stream, application/json",
-            "x-api-key": api_key,
             "anthropic-version": "2023-06-01",
         }
     else:
-        if not endpoint.endswith("/chat/completions"):
-            endpoint = f"{endpoint}/chat/completions"
         base_body_dict = {
             "model": model,
             "messages": messages,
@@ -658,16 +716,12 @@ def chat_completion(
         headers = {
             "Content-Type": "application/json",
             "Accept": "text/event-stream, application/json",
-            "Authorization": f"Bearer {api_key}",
         }
 
-    handlers: list[Any] = []
-    if proxy_url is not None:
-        if proxy_url.strip():
-            handlers.append(urllib.request.ProxyHandler({"http": proxy_url.strip(), "https": proxy_url.strip()}))
-        else:
-            handlers.append(urllib.request.ProxyHandler({}))
-    opener = urllib.request.build_opener(*handlers)
+    try:
+        opener = _model_opener(proxy_url)
+    except (ValueError, OSError, http.client.HTTPException):
+        raise LlmClientError("无法初始化模型 HTTP 客户端，请检查代理配置") from None
 
     policy = (retry_policy or "default").strip().lower()
     max_attempts = 1 if policy == "none" else (3 if policy == "all" else 2)
@@ -703,10 +757,10 @@ def chat_completion(
         body_dict = dict(base_body_dict)
         if use_stream:
             body_dict["stream"] = True
-        payload = json.dumps(body_dict, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(endpoint, data=payload, method="POST", headers=headers)
-
         try:
+            payload = json.dumps(body_dict, ensure_ascii=False).encode("utf-8")
+            req = urllib.request.Request(endpoint, data=payload, method="POST", headers=headers)
+            _add_auth(req, api_key, is_anthropic)
             with opener.open(req, timeout=req_timeout) as resp:
                 resp_headers = getattr(resp, "headers", None)
                 ctype = ""
@@ -727,6 +781,7 @@ def chat_completion(
                         is_anthropic=is_anthropic,
                         fallback_model=model,
                         deadline=deadline,
+                        api_key=api_key,
                     )
                     _validate_sse_completion(hit_deadline, saw_done, finish_reason, total_budget)
                     latency_ms = round((time.perf_counter() - started) * 1000, 1)
@@ -737,10 +792,12 @@ def chat_completion(
                         "latency_ms": latency_ms,
                     }
 
-                body_text = resp.read().decode("utf-8", errors="replace")
+                body_text = resp.read().decode("utf-8")
         except urllib.error.HTTPError as exc:
             try:
                 err_body = _sanitize_secret(exc.read().decode("utf-8", errors="replace"), api_key)
+            except (http.client.HTTPException, OSError, ValueError):
+                err_body = "无法读取 HTTP 错误响应"
             finally:
                 try:
                     exc.close()
@@ -765,7 +822,7 @@ def chat_completion(
                 attempt += 1
                 time.sleep(1.0)
                 continue
-            raise LlmClientError(f"HTTP {exc.code} 请求失败: {err_body[:300]}") from exc
+            raise LlmClientError(f"HTTP {exc.code} 请求失败: {err_body[:300]}") from None
         except (TimeoutError, socket.timeout, http.client.IncompleteRead, urllib.error.URLError, OSError) as exc:
             attempt_elapsed = time.perf_counter() - attempt_started
             has_full_retry_budget = (deadline is None) or ((deadline - time.perf_counter()) > 15.0)
@@ -776,9 +833,11 @@ def chat_completion(
             if _is_timeout_exc(exc):
                 raise LlmClientError(
                     f"模型连续 {timeout_sec}s 无任何新数据返回（已耗时 {int(attempt_elapsed)}s），可能上游服务或代理卡断。建议重试或在「模型设置」切换更稳定的模型。"
-                ) from exc
+                ) from None
             reason_txt = getattr(exc, "reason", None) or str(exc)
-            raise LlmClientError(_sanitize_secret(f"网络连接失败: {reason_txt}", api_key)) from exc
+            raise LlmClientError(_sanitize_secret(f"网络连接失败: {reason_txt}", api_key)) from None
+        except (http.client.HTTPException, ValueError) as exc:
+            raise LlmClientError(f"模型 HTTP 请求或响应无效: {type(exc).__name__}") from None
 
         stripped_text = body_text.lstrip()
         if stripped_text.startswith("data:"):
@@ -787,6 +846,7 @@ def chat_completion(
                 is_anthropic=is_anthropic,
                 fallback_model=model,
                 deadline=deadline,
+                api_key=api_key,
             )
             _validate_sse_completion(hit_deadline, saw_done, finish_reason, total_budget)
             latency_ms = round((time.perf_counter() - started) * 1000, 1)
@@ -800,8 +860,8 @@ def chat_completion(
         latency_ms = round((time.perf_counter() - started) * 1000, 1)
         try:
             data = json.loads(body_text)
-        except json.JSONDecodeError as exc:
-            raise LlmClientError(f"响应非有效 JSON: {exc.msg}") from exc
+        except (ValueError, RecursionError):
+            raise LlmClientError("响应非有效 JSON") from None
 
         if not isinstance(data, dict):
             raise LlmClientError("模型响应 JSON 顶层结构异常（非对象）")
@@ -820,7 +880,7 @@ def chat_completion(
             content = "".join(
                 str(b.get("text") or "")
                 for b in blocks
-                if isinstance(b, dict) and b.get("type") in {None, "text", "output_text"}
+                if isinstance(b, dict) and b.get("type") in (None, "text", "output_text")
             )
         else:
             choices = data.get("choices")
@@ -1329,6 +1389,7 @@ def enhance_with_verification_loop(
 
     attempts: list[dict[str, Any]] = []
     trace_rounds: list[dict[str, Any]] = []
+    runtime_secrets = _runtime_secrets()
     header_code = ""
 
     for attempt_idx in range(1, max_retries + 2):
@@ -1360,10 +1421,10 @@ def enhance_with_verification_loop(
                 "model": resp.get("model"),
                 "latency_ms": resp.get("latency_ms"),
                 "usage": resp.get("usage", {}),
-                "raw_output_preview": _sanitize_secret(raw_content)[:2000],
+                "raw_output_preview": sanitize_secrets_in_obj(raw_content, runtime_secrets)[:2000],
                 "preview_truncated": len(raw_content) > 2000,
                 "extracted_header_sha256": hashlib.sha256(header_code.encode("utf-8")).hexdigest(),
-                "extracted_header_code": sanitize_secrets_in_obj(header_code),
+                "extracted_header_code": sanitize_secrets_in_obj(header_code, runtime_secrets),
                 "extracted_header_lines": len(header_code.splitlines()) if header_code else 0,
                 "verification": verify_res,
                 "feedback_sent": feedback_sent,

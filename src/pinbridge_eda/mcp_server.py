@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import sys
 from collections import Counter
 from pathlib import Path
@@ -15,6 +16,7 @@ from pinbridge_eda.cli_probe import probe_environment
 from pinbridge_eda.diff_engine import diff_projects, render_diff_markdown, write_diff_bundle
 from pinbridge_eda.eprj3_parser import _resolve_project_root
 from pinbridge_eda.epro2_loader import is_epro2_path, is_legacy_epro_path
+from pinbridge_eda.firmware.storage_and_gate import _guard_pcb_outputs, _is_linked_output, _path_is_link_or_junction
 from pinbridge_eda.firmware_gen import (
     generate_firmware_bundle,
     translate_drc_violations,
@@ -34,6 +36,8 @@ MCP_PROTOCOL_VERSION = "2024-11-05"
 SERVER_NAME = "pinbridge-eda"
 SERVER_VERSION = "0.2.0"
 MAX_FRAME_BYTES = 8 * 1024 * 1024
+MAX_HEADER_LINE_BYTES = 8192
+MAX_HEADER_LINES = 64
 
 JSONRPC_PARSE_ERROR = -32700
 JSONRPC_INVALID_REQUEST = -32600
@@ -53,11 +57,14 @@ class McpProtocolError(Exception):
 
 
 def _strip_win_ext_prefix(p: str) -> str:
-    if p.startswith("\\\\?\\UNC\\") or p.startswith("\\\\?\\unc\\"):
-        return "\\\\" + p[8:]
-    if p.startswith("\\\\?\\"):
-        return p[4:]
-    return p
+    win = p.replace("/", "\\")
+    if win.startswith(("\\\\?\\", "\\\\.\\", "\\??\\")):
+        p = "\\\\" + win[8:] if win[4:8].lower() == "unc\\" else p[4:]
+    if os.name != "nt" and not (p.startswith("\\\\") or p[1:2] == ":"):
+        return p
+    # Win32 非扩展路径会忽略分量末尾的点和空格，保留导航分量交给 abspath。
+    parts = p.replace("/", "\\").split("\\")
+    return "\\".join(part if part in (".", "..") else part.rstrip(" .") or part for part in parts)
 
 
 def _norm_real_path(path: Path) -> str:
@@ -75,17 +82,6 @@ def _is_same_or_inside(candidate: str, root: str) -> bool:
         return False
 
 
-def _path_is_link_or_junction(path: Path) -> bool:
-    try:
-        if path.is_symlink():
-            return True
-        if hasattr(path, "is_junction") and path.is_junction():
-            return True
-    except OSError:
-        return False
-    return False
-
-
 def _validate_raw_path_arg(raw: Any, name: str) -> Path:
     if not isinstance(raw, str) or not raw.strip():
         raise McpProtocolError(JSONRPC_INVALID_PARAMS, f"参数 '{name}' 必须为非空路径字符串", {"code": "INVALID_PATH"})
@@ -97,6 +93,8 @@ def _validate_raw_path_arg(raw: Any, name: str) -> Path:
 def _project_readonly_roots(project_path: Path) -> list[str]:
     """解析受只读保护的原工程根目录（兼容 .eprj3 目录/索引/子文件与 .epro2/.epru 压缩包）。"""
     roots: list[str] = []
+    if project_path.is_symlink() and project_path.is_file():
+        roots.append(_norm_real_path(project_path.resolve().parent))
     if is_epro2_path(project_path) or is_legacy_epro_path(project_path):
         roots.append(_norm_real_path(project_path))
         roots.append(_norm_real_path(project_path.parent))
@@ -125,49 +123,27 @@ def _project_readonly_roots(project_path: Path) -> list[str]:
 def _enforce_isolated_out_dir(out_dir_raw: Any, project_paths: list[Path]) -> Path:
     """强制输出目录独立于原工程目录之外（含符号链接/Junction 检查，拦截前绝不创建目录）。"""
     out_path = _validate_raw_path_arg(out_dir_raw, "out_dir")
-    out_abs = Path(os.path.abspath(_strip_win_ext_prefix(str(out_path))))
+    raw_abs = Path(_strip_win_ext_prefix(str(out_path))).absolute()
+    out_abs = Path(os.path.abspath(raw_abs))
 
-    if out_abs.exists() and out_abs.is_file() and not _path_is_link_or_junction(out_abs):
+    # 在折叠 .. 前检查各级目录，拒绝断链以及指向其他目录的联接。
+    if any(_path_is_link_or_junction(p) for p in (*reversed(raw_abs.parents), raw_abs)):
+        raise McpProtocolError(
+            JSONRPC_INVALID_PARAMS,
+            "out_dir 及父目录禁止使用符号链接或目录联接",
+            {"code": "READONLY_PROJECT_GUARD_VIOLATION"},
+        )
+    if out_abs.is_file():
         raise McpProtocolError(
             JSONRPC_INVALID_PARAMS,
             "out_dir 不能指向已存在的普通文件",
             {"code": "INVALID_OUT_DIR"},
         )
 
-    # 1) out_dir 自身为符号链接或 Windows 目录联接时直接硬拦截
-    if _path_is_link_or_junction(out_abs):
-        raise McpProtocolError(
-            JSONRPC_INVALID_PARAMS,
-            "out_dir 禁止使用符号链接或目录联接",
-            {"code": "READONLY_PROJECT_GUARD_VIOLATION"},
-        )
-
-    # 2) 检查各级已存在父目录是否存在指向原工程的符号链接/联接
     protected_roots: list[str] = []
     for pp in project_paths:
         protected_roots.extend(_project_readonly_roots(pp))
     protected_roots = list(dict.fromkeys(protected_roots))
-
-    probe_cur = out_abs
-    visited_parents: set[str] = set()
-    while True:
-        cur_str = str(probe_cur)
-        if cur_str in visited_parents:
-            break
-        visited_parents.add(cur_str)
-        if _path_is_link_or_junction(probe_cur):
-            link_real = _norm_real_path(probe_cur)
-            for root in protected_roots:
-                if _is_same_or_inside(link_real, root):
-                    raise McpProtocolError(
-                        JSONRPC_INVALID_PARAMS,
-                        "out_dir 路径链包含指向原工程目录的符号链接或目录联接，已拒绝写入",
-                        {"code": "READONLY_PROJECT_GUARD_VIOLATION"},
-                    )
-        parent = probe_cur.parent
-        if parent == probe_cur:
-            break
-        probe_cur = parent
 
     out_real = _norm_real_path(out_abs)
     for root in protected_roots:
@@ -421,6 +397,21 @@ def _build_diff_buckets(diff_res: dict[str, Any]) -> dict[str, int]:
     }
 
 
+def _opt_bool(args: dict[str, Any], key: str) -> bool:
+    value = args.get(key, False)
+    if not isinstance(value, bool):
+        raise McpProtocolError(JSONRPC_INVALID_PARAMS, f"参数 '{key}' 必须为布尔值")
+    return value
+
+
+def _read_utf8(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        raise McpProtocolError(JSONRPC_INVALID_PARAMS, f"{path.name} 不是有效的 UTF-8 文件",
+                               {"code": "INVALID_ENCODING"}) from None
+
+
 def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     with contextlib.redirect_stdout(sys.stderr):
         if name == "pinbridge_probe":
@@ -457,25 +448,30 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             if not hdr.is_file():
                 raise McpProtocolError(JSONRPC_INVALID_PARAMS, f"头文件不存在: {hdr}", {"code": "FILE_NOT_FOUND"})
             src_arg = _opt_str(args, "source_path")
-            src = Path(src_arg) if src_arg else None
+            src = _validate_raw_path_arg(src_arg, "source_path") if src_arg else None
             if src is not None and not src.is_file():
                 raise McpProtocolError(JSONRPC_INVALID_PARAMS, f"源文件不存在: {src}", {"code": "FILE_NOT_FOUND"})
             hal = _opt_str(args, "hal")
             if hal is not None and hal not in SUPPORTED_HAL_TARGETS:
                 raise McpProtocolError(JSONRPC_INVALID_PARAMS, f"不支持的 hal 参数: {hal}")
             hal_src_arg = _opt_str(args, "hal_source_path")
-            hal_src = Path(hal_src_arg) if hal_src_arg else None
+            hal_src = _validate_raw_path_arg(hal_src_arg, "hal_source_path") if hal_src_arg else None
             if hal_src is not None and not hal_src.is_file():
                 raise McpProtocolError(JSONRPC_INVALID_PARAMS, f"HAL 源文件不存在: {hal_src}", {"code": "FILE_NOT_FOUND"})
 
+            header_text = _read_utf8(hdr)
+            hal_text = _read_utf8(hal_src) if hal_src is not None else None
             analysis = analyze_project(proj, mcu_designator=_opt_str(args, "mcu"), board=_opt_str(args, "board"))
-            header_text = hdr.read_text(encoding="utf-8")
             ver = verify_generated_header(header_text, analysis.get("mcu"))
-            syn = check_c_syntax(hdr, src)
+            try:
+                syn = check_c_syntax(hdr, src)
+            except UnicodeDecodeError:
+                raise McpProtocolError(JSONRPC_INVALID_PARAMS, "源文件不是有效的 UTF-8 文件",
+                                       {"code": "INVALID_ENCODING"}) from None
             hal_ver = None
-            if hal_src is not None:
+            if hal_text is not None:
                 hal_ver = verify_hal_source(
-                    hal_src.read_text(encoding="utf-8"),
+                    hal_text,
                     hal or "generic",
                     analysis,
                     header_text=header_text,
@@ -504,9 +500,15 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             v2 = _validate_raw_path_arg(args.get("v2_path"), "v2_path")
             v1_hdr = _opt_str(args, "v1_header_path")
             board = _opt_str(args, "board")
-            report_only = bool(args.get("report_only", False))
+            report_only = _opt_bool(args, "report_only")
             if args.get("out_dir") is not None:
                 out_dir = _enforce_isolated_out_dir(args.get("out_dir"), [v1, v2])
+                targets = ["diff_report.md", "diff_summary.json"]
+                if not report_only:
+                    targets.append("board_pins.patch")
+                if any(_is_linked_output(out_dir / name) for name in targets):
+                    raise McpProtocolError(JSONRPC_INVALID_PARAMS, "Diff 输出文件禁止使用符号链接、硬链接或目录联接",
+                                           {"code": "READONLY_PROJECT_GUARD_VIOLATION"})
                 res = write_diff_bundle(v1, v2, out_dir, v1_header_path=v1_hdr, report_only=report_only, board=board)
             else:
                 res = diff_projects(v1, v2, v1_header_path=v1_hdr, report_only=report_only, board=board)
@@ -518,6 +520,11 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             max_crops = args.get("max_crops", 8)
             if not isinstance(max_crops, int) or isinstance(max_crops, bool) or not (1 <= max_crops <= 32):
                 raise McpProtocolError(JSONRPC_INVALID_PARAMS, "max_crops 必须为 1..32 的整数")
+            try:
+                _guard_pcb_outputs(out_dir, max_crops)
+            except PermissionError as exc:
+                raise McpProtocolError(JSONRPC_INVALID_PARAMS, str(exc),
+                                       {"code": "READONLY_PROJECT_GUARD_VIOLATION"}) from None
             return inspect_and_render_pcb_layout(proj, out_dir, board=_opt_str(args, "board"), max_crops=max_crops)
 
         if name == "pinbridge_generate_draft":
@@ -529,7 +536,7 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             bundle = generate_firmware_bundle(
                 proj,
                 out_dir,
-                allow_warnings=bool(args.get("allow_warnings", False)),
+                allow_warnings=_opt_bool(args, "allow_warnings"),
                 mcu_designator=_opt_str(args, "mcu"),
                 board=_opt_str(args, "board"),
                 hal_target=hal,
@@ -558,15 +565,13 @@ def handle_rpc_request(msg: Any) -> dict[str, Any] | None:
             "error": {"code": JSONRPC_INVALID_REQUEST, "message": "Invalid request id type"},
         }
     method = msg.get("method")
-    if not isinstance(method, str) or not method:
+    if not isinstance(method, str) or not method.strip():
         return {
             "jsonrpc": "2.0",
             "id": req_id if has_id else None,
             "error": {"code": JSONRPC_INVALID_REQUEST, "message": "Missing or invalid method"},
         }
-    params = msg.get("params")
-    if params is None:
-        params = {}
+    params = msg.get("params", {})
     if not isinstance(params, dict):
         if not has_id:
             return None
@@ -599,7 +604,7 @@ def handle_rpc_request(msg: Any) -> dict[str, Any] | None:
             result = {"tools": _tool_definitions()}
         elif method == "tools/call":
             t_name = params.get("name")
-            t_args = params.get("arguments") or {}
+            t_args = params.get("arguments", {})
             if not isinstance(t_name, str) or not t_name:
                 raise McpProtocolError(JSONRPC_INVALID_PARAMS, "tools/call 缺少有效 name")
             if not isinstance(t_args, dict):
@@ -618,7 +623,7 @@ def handle_rpc_request(msg: Any) -> dict[str, Any] | None:
             result = {"prompts": _prompt_definitions()}
         elif method == "prompts/get":
             p_name = params.get("name")
-            p_args = params.get("arguments") or {}
+            p_args = params.get("arguments", {})
             if not isinstance(p_name, str) or not p_name:
                 raise McpProtocolError(JSONRPC_INVALID_PARAMS, "prompts/get 缺少有效 name")
             if not isinstance(p_args, dict):
@@ -648,76 +653,69 @@ def handle_rpc_request(msg: Any) -> dict[str, Any] | None:
 
 
 def _read_exact(stream: Any, size: int) -> bytes | None:
-    chunks: list[bytes] = []
-    remaining = size
-    while remaining > 0:
-        chunk = stream.read(remaining)
+    data = bytearray()
+    while len(data) < size:
+        chunk = stream.read(size - len(data))
         if not chunk:
             return None
-        chunks.append(chunk)
-        remaining -= len(chunk)
-    return b"".join(chunks)
+        data.extend(chunk)
+    return bytes(data)
 
 
 def _read_message_frame(stream: Any) -> tuple[bytes | None, str, dict[str, Any] | None]:
-    """读取单帧 MCP 输入，自动兼容 NDJSON 与 Content-Length 帧格式。
+    """读取一帧；仅在确认是 NDJSON 后才放宽首行的大小限制。"""
+    def error(message: str, code: int = JSONRPC_PARSE_ERROR, framing: str = "content-length"):
+        return None, framing, {"jsonrpc": "2.0", "id": None, "error": {"code": code, "message": message}}
 
-    返回 (raw_body, framing, immediate_error_resp)。EOF 返回 (None, "ndjson", None)。
-    """
     while True:
-        first_line = stream.readline(MAX_FRAME_BYTES + 1)
-        if not first_line:
+        line = stream.readline(MAX_HEADER_LINE_BYTES + 1)
+        if not line:
             return None, "ndjson", None
-        if len(first_line) > MAX_FRAME_BYTES:
-            # 丢弃当前超长行剩余部分，防止进程 OOM
-            while first_line and not first_line.endswith(b"\n"):
-                first_line = stream.readline(65536)
-            return None, "ndjson", {
-                "jsonrpc": "2.0",
-                "id": None,
-                "error": {"code": JSONRPC_INVALID_REQUEST, "message": f"Frame exceeds {MAX_FRAME_BYTES} bytes"},
-            }
-        stripped = first_line.strip()
-        if not stripped:
-            continue
+        if re.match(rb"[a-zA-Z0-9_-]+[ \t]*:", line.lstrip()):
+            break
+        if len(line) > MAX_HEADER_LINE_BYTES and not line.endswith(b"\n"):
+            line += stream.readline(MAX_FRAME_BYTES + 1 - len(line))
+        if len(line) > MAX_FRAME_BYTES:
+            while line and not line.endswith(b"\n"):
+                line = stream.readline(65536)
+            return error(f"Frame exceeds {MAX_FRAME_BYTES} bytes", JSONRPC_INVALID_REQUEST, "ndjson")
+        if line.strip():
+            return line.strip(), "ndjson", None
 
-        if stripped.lower().startswith(b"content-length:"):
-            val_raw = stripped.split(b":", 1)[1].strip()
-            try:
-                content_len = int(val_raw.decode("ascii"))
-            except (ValueError, UnicodeDecodeError):
-                return None, "content-length", {
-                    "jsonrpc": "2.0",
-                    "id": None,
-                    "error": {"code": JSONRPC_PARSE_ERROR, "message": "Invalid Content-Length header"},
-                }
-            if content_len < 0 or content_len > MAX_FRAME_BYTES:
-                # 消耗其余头行，避免流状态错位
-                while True:
-                    hdr = stream.readline(4096)
-                    if not hdr or hdr in (b"\r\n", b"\n"):
-                        break
-                return None, "content-length", {
-                    "jsonrpc": "2.0",
-                    "id": None,
-                    "error": {"code": JSONRPC_INVALID_REQUEST, "message": f"Content-Length out of range: {content_len}"},
-                }
-            while True:
-                hdr = stream.readline(4096)
-                if not hdr:
-                    return None, "content-length", None
-                if hdr in (b"\r\n", b"\n"):
-                    break
-            body = _read_exact(stream, content_len)
-            if body is None:
-                return None, "content-length", None
-            return body, "content-length", None
-
-        return stripped, "ndjson", None
+    content_len = None
+    count = 0
+    while line not in (b"\r\n", b"\n"):
+        if not line:
+            return error("Incomplete frame headers")
+        count += 1
+        if count > MAX_HEADER_LINES or len(line) > MAX_HEADER_LINE_BYTES:
+            return error("Frame headers exceed limits", JSONRPC_INVALID_REQUEST)
+        name, sep, value = line.partition(b":")
+        if not sep or not name.strip():
+            return error("Invalid frame header")
+        if name.strip().lower() == b"content-length":
+            if content_len is not None:
+                return error("Duplicate Content-Length header")
+            value = value.strip()
+            if value.startswith(b"-") and value[1:].isdigit():
+                return error("Content-Length out of range", JSONRPC_INVALID_REQUEST)
+            if not value.isdigit():
+                return error("Invalid Content-Length header")
+            digits = value.lstrip(b"0") or b"0"
+            if len(digits) > len(str(MAX_FRAME_BYTES)) or not 0 < int(digits) <= MAX_FRAME_BYTES:
+                return error("Content-Length out of range", JSONRPC_INVALID_REQUEST)
+            content_len = int(digits)
+        line = stream.readline(MAX_HEADER_LINE_BYTES + 1)
+    if content_len is None:
+        return error("Missing Content-Length header")
+    body = _read_exact(stream, content_len)
+    if body is None:
+        return error("Incomplete frame body")
+    return body, "content-length", None
 
 
-def _write_message_frame(stream: Any, payload: dict[str, Any], framing: str) -> None:
-    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+def _write_message_frame(stream: Any, payload: dict[str, Any] | list[dict[str, Any]], framing: str) -> None:
+    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "backslashreplace")
     if framing == "content-length":
         header = f"Content-Length: {len(encoded)}\r\n\r\n".encode("ascii")
         stream.write(header + encoded)
@@ -737,12 +735,15 @@ def serve_mcp_stdio(*, framing_mode: str = "auto") -> int:
         reply_framing = forced_framing or detected_framing
         if immediate_err is not None:
             _write_message_frame(out_buf, immediate_err, reply_framing)
+            if detected_framing == "content-length":
+                # 帧界已不可信，不能把其余帧体作为新请求执行。
+                return 0
             continue
         if body is None:
             return 0
         try:
             decoded = json.loads(body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        except (ValueError, RecursionError) as exc:
             _write_message_frame(
                 out_buf,
                 {
@@ -771,12 +772,7 @@ def serve_mcp_stdio(*, framing_mode: str = "auto") -> int:
                 if resp is not None:
                     responses.append(resp)
             if responses:
-                encoded = json.dumps(responses, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-                if reply_framing == "content-length":
-                    out_buf.write(f"Content-Length: {len(encoded)}\r\n\r\n".encode("ascii") + encoded)
-                else:
-                    out_buf.write(encoded + b"\n")
-                out_buf.flush()
+                _write_message_frame(out_buf, responses, reply_framing)
             continue
 
         resp = handle_rpc_request(decoded)

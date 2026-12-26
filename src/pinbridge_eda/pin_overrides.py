@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import os
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -50,6 +51,25 @@ def normalize_project_key(project_root: str | Path) -> str:
     return os.path.normcase(os.path.normpath(resolved))
 
 
+def _pin_num(value: Any) -> str:
+    return str(value).strip() if type(value) in (str, int) else ""
+
+
+def _review_pins(analysis: dict[str, Any]) -> tuple[dict, list[dict], Counter[str]]:
+    mcu = analysis.get("mcu")
+    if not isinstance(mcu, dict):
+        return {}, [], Counter()
+    raw = mcu.get("pins")
+    pins = [p for p in raw if isinstance(p, dict)] if isinstance(raw, (list, tuple)) else []
+    counts = Counter(_pin_num(p.get("pin_num")) for p in pins)
+    signals = [p for p in pins if p.get("net") is not None and p.get("role") != "POWER"]
+    return mcu, signals, counts
+
+
+def _enabled(value: Any) -> bool:
+    return value is True or value == 1 or (isinstance(value, str) and value.strip().lower() in {"true", "1"})
+
+
 def make_pin_five_tuple(
     mcu: dict[str, Any],
     pin: dict[str, Any],
@@ -58,9 +78,9 @@ def make_pin_five_tuple(
     return (
         str(mcu.get("designator") or "").strip(),
         str(mcu.get("footprint") or "").strip(),
-        str(pin.get("pin_num") or "").strip(),
-        str(pin.get("pin_name") or "").strip(),
-        str(pin.get("net") or "").strip(),
+        _pin_num(pin.get("pin_num")),
+        str(pin.get("pin_name") or ""),
+        str(pin.get("net") or ""),
     )
 
 
@@ -68,9 +88,9 @@ def _entry_five_tuple(entry: dict[str, Any]) -> tuple[str, str, str, str, str]:
     return (
         str(entry.get("mcu_designator") or "").strip(),
         str(entry.get("footprint") or "").strip(),
-        str(entry.get("pin_num") or "").strip(),
-        str(entry.get("pin_name") or "").strip(),
-        str(entry.get("net") or "").strip(),
+        _pin_num(entry.get("pin_num")),
+        str(entry.get("pin_name") or ""),
+        str(entry.get("net") or ""),
     )
 
 
@@ -107,30 +127,26 @@ def sanitize_override_entries(
     raw_entries: list[dict[str, Any]] | None,
 ) -> dict[str, Any]:
     """校验前端提交的修正项并生成带五元组快照的存储记录（严禁篡改物理脚号/引脚名/网络名）。"""
-    mcu = analysis.get("mcu") or {}
-    pins_by_num: dict[str, dict[str, Any]] = {
-        str(p.get("pin_num") or "").strip(): p
-        for p in (mcu.get("pins") or [])
-        if p.get("net") is not None and p.get("role") != "POWER"
-    }
+    mcu, signals, counts = _review_pins(analysis)
+    pins_by_num = {_pin_num(p.get("pin_num")): p for p in signals}
     clean_entries: dict[str, dict[str, Any]] = {}
     iterable_entries = raw_entries if isinstance(raw_entries, (list, tuple)) else ()
     for item in iterable_entries:
         if not isinstance(item, dict):
             continue
-        pin_num = str(item.get("pin_num") or "").strip()
+        pin_num = _pin_num(item.get("pin_num"))
         truth_pin = pins_by_num.get(pin_num)
-        if truth_pin is None:
+        if not pin_num or counts[pin_num] != 1 or truth_pin is None:
             continue
         role_raw = str(item.get("role") or truth_pin.get("role") or "GPIO").strip().upper()
         role = role_raw if role_raw in ALLOWED_OVERRIDE_ROLES else str(truth_pin.get("role") or "GPIO")
         pol_raw = str(item.get("active_polarity") or _auto_polarity_of(truth_pin)).strip().upper()
         pol = pol_raw if pol_raw in ALLOWED_OVERRIDE_POLARITIES else _auto_polarity_of(truth_pin)
-        exclude_bringup = bool(item.get("exclude_bringup", False))
+        exclude_bringup = _enabled(item.get("exclude_bringup"))
         auto_role = str(truth_pin.get("role") or "")
         auto_pol = _auto_polarity_of(truth_pin)
         # 仅保留真实修改或显式确认/排除项
-        explicit_confirm = bool(item.get("confirmed", False))
+        explicit_confirm = _enabled(item.get("confirmed"))
         if role == auto_role and pol == auto_pol and not exclude_bringup and not explicit_confirm:
             continue
         mcu_des, footprint, pnum, pname, net = make_pin_five_tuple(mcu, truth_pin)
@@ -157,7 +173,9 @@ def _saved_entries_map(saved_record: dict[str, Any] | None) -> dict[str, dict[st
         return {}
     entries = saved_record.get("entries")
     if isinstance(entries, dict):
-        return {str(k).strip(): v for k, v in entries.items() if isinstance(v, dict)}
+        counts = Counter(_pin_num(k) for k in entries)
+        return {num: v for k, v in entries.items()
+                if (num := _pin_num(k)) and counts[num] == 1 and isinstance(v, dict)}
     return {}
 
 
@@ -166,7 +184,7 @@ def build_pin_review_rows(
     saved_record: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """生成前端「引脚映射确认表」行数据与统计摘要，支持五元组复用与改版失效提示。"""
-    mcu = analysis.get("mcu") or {}
+    mcu, signals, counts = _review_pins(analysis)
     if not mcu:
         return {
             "mcu_designator": "",
@@ -196,9 +214,7 @@ def build_pin_review_rows(
     user_overridden_count = 0
     excluded_bringup_count = 0
 
-    for pin in mcu.get("pins") or []:
-        if pin.get("net") is None or pin.get("role") == "POWER":
-            continue
+    for pin in signals:
         cur_tuple = make_pin_five_tuple(mcu, pin)
         mcu_des, footprint, pin_num, pin_name, net = cur_tuple
         auto_role = str(pin.get("role") or "GPIO")
@@ -210,7 +226,9 @@ def build_pin_review_rows(
         stale_reason_zh = ""
         saved_entry = saved_map.get(pin_num)
 
-        if saved_entry is not None:
+        if not pin_num or counts[pin_num] != 1:
+            stale_reason_zh = "物理脚号为空或重复，无法唯一确认，请检查原图"
+        elif saved_entry is not None:
             old_tuple = _entry_five_tuple(saved_entry)
             if old_tuple == cur_tuple:
                 sr = str(saved_entry.get("role") or "").strip().upper()
@@ -219,7 +237,7 @@ def build_pin_review_rows(
                     role = sr
                 if sp in ALLOWED_OVERRIDE_POLARITIES:
                     pol = sp
-                exclude_bringup = bool(saved_entry.get("exclude_bringup", False))
+                exclude_bringup = _enabled(saved_entry.get("exclude_bringup"))
                 user_overridden = True
             else:
                 stale_reason_zh = _diff_tuple_reason_zh(old_tuple, cur_tuple)
@@ -290,7 +308,7 @@ def build_pin_review_rows(
         "allowed_roles": list(ALLOWED_OVERRIDE_ROLES),
         "allowed_polarities": list(ALLOWED_OVERRIDE_POLARITIES),
         "has_saved_overrides": bool(saved_map),
-        "updated_at": (saved_record or {}).get("updated_at"),
+        "updated_at": saved_record.get("updated_at") if isinstance(saved_record, dict) else None,
         "summary": {
             "total": len(rows),
             "pending_count": pending_count,
@@ -313,21 +331,19 @@ def apply_pin_overrides_to_analysis(
         return analysis, {"applied_count": 0, "stale_count": 0, "excluded_count": 0, "stale_pins": []}
 
     patched = copy.deepcopy(analysis)
-    mcu = patched.get("mcu") or {}
+    mcu, signals, counts = _review_pins(patched)
     applied_count = 0
     stale_count = 0
     excluded_count = 0
     stale_pins: list[str] = []
 
-    for pin in mcu.get("pins") or []:
-        if pin.get("net") is None or pin.get("role") == "POWER":
-            continue
+    for pin in signals:
         cur_tuple = make_pin_five_tuple(mcu, pin)
         pin_num = cur_tuple[2]
         entry = saved_map.get(pin_num)
         if entry is None:
             continue
-        if _entry_five_tuple(entry) != cur_tuple:
+        if counts[pin_num] != 1 or _entry_five_tuple(entry) != cur_tuple:
             stale_count += 1
             stale_pins.append(f"{pin_num}/{cur_tuple[4]}")
             continue
@@ -340,7 +356,7 @@ def apply_pin_overrides_to_analysis(
         if sp in ALLOWED_OVERRIDE_POLARITIES:
             pin["active_polarity"] = sp
             pin["polarity_summary"] = _POLARITY_SUMMARY_ZH[sp]
-        if entry.get("exclude_bringup"):
+        if _enabled(entry.get("exclude_bringup")):
             pin["exclude_from_bringup"] = True
             excluded_count += 1
         pin["user_confirmed"] = True
