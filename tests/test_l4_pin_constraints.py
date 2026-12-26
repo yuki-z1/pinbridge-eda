@@ -344,5 +344,112 @@ class TestL4PinConstraints(unittest.TestCase):
         self.assertEqual(stm_l4["warnings"], [], stm_l4)
 
 
+class TestElectricalReview(unittest.TestCase):
+    def check_pin(self, chip, name, net="SIG", role="GPIO", hints=(), **fields):
+        pin = {"pin_name": name, "net": net, "role": role, "drive_hints": hints, **fields}
+        return evaluate_l4_pin_constraints({"name": chip, "pins": [pin]})
+
+    def test_pull_conflicts_even_on_reset_boot(self):
+        for chip, name, pull, family in (
+            ("ESP32", "IO12", "external_pullup:3V3", "CLASSIC"),
+            ("ESP32-S3", "GPIO45", "external_pullup:3V3", "S3"),
+            ("ESP32-C3", "GPIO09", "external_pulldown", "C3"),
+            ("ESP32-C6", "GPIO9/ALT", "external_pulldown", "C6"),
+            ("ESP32-P4", "IO35", "external_pulldown", "P4"),
+        ):
+            with self.subTest(chip=chip):
+                result = self.check_pin(chip, name, "BOOT", "RESET_BOOT", [pull])
+                warning, = result["warnings"]
+                self.assertEqual(warning["rule_id"], f"L4_ESP32_{family}_STRAPPING_PULL_CONFLICT")
+                self.assertEqual(warning["severity"], "warning")
+                self.assertIn("相反", warning["message_zh"])
+
+    def test_strap_alias_is_family_specific(self):
+        classic = self.check_pin("ESP32", "MTDI", hints=["external_pullup:3V3"])
+        c6 = self.check_pin("ESP32-C6", "MTDI", hints=["external_pullup:3V3"])
+        self.assertTrue(classic["warnings"][0]["rule_id"].endswith("_PULL_CONFLICT"))
+        self.assertIn("浮空", c6["warnings"][0]["message_zh"])
+        self.assertEqual(self.check_pin("ESP32-S3", "MTDI")["status"], "pass")
+
+    def test_classic_gpio5_and_matching_pull(self):
+        result = self.check_pin("ESP32", "GPIO5", role="SPI", hints=["external_pullup:3V3"])
+        self.assertEqual(result["warnings"][0]["rule_id"], "L4_ESP32_CLASSIC_STRAPPING_PERIPHERAL_DRIVE")
+        self.assertEqual(self.check_pin("ESP32-S3", "GPIO5")["status"], "pass")
+
+    def test_peripheral_and_bias_conflict_coalesce(self):
+        result = self.check_pin("ESP32", "GPIO0", role="LED", hints=["external_pulldown"])
+        warning, = result["warnings"]
+        self.assertIn("外设驱动", warning["message_zh"])
+        self.assertIn("弱上拉", warning["message_zh"])
+
+    def test_output_peer_drives_generic_net(self):
+        result = self.check_pin("ESP32-C6", "GPIO8", peers=[{"pin_name": "DOUT"}])
+        self.assertTrue(result["warnings"][0]["rule_id"].endswith("_PERIPHERAL_DRIVE"))
+
+    def test_floating_straps_do_not_assume_bias(self):
+        for chip, name in (("ESP32-S3", "IO3"), ("ESP32-C3", "IO2"), ("ESP32-C6", "IO15"), ("ESP32-P4", "IO34")):
+            warning, = self.check_pin(chip, name, hints=["external_pullup:3V3"])["warnings"]
+            self.assertIn("浮空", warning["message_zh"])
+            self.assertTrue(warning["rule_id"].endswith("_STRAPPING"))
+
+    def test_internal_bias_request_is_not_external(self):
+        result = self.check_pin("ESP32-S3", "IO0", role="RESET_BOOT", hints=["needs_internal_pulldown"])
+        self.assertEqual(result["status"], "pass")
+
+    def test_stm32_i2c_5v_review(self):
+        for rail in ("+5V", "5V0", "VCC5V", "5.0V", "USB_5V"):
+            result = self.check_pin("STM32", "PB6", "I2C1_SCL", "I2C",
+                                    ["open_drain", "external_pullup:3V3", f"external_pullup:{rail}"])
+            self.assertEqual(result["status"], "manual_check", rail)
+            warning, = result["warnings"]
+            self.assertEqual(warning["rule_id"], "L4_STM32_I2C_5V_PULLUP")
+            for term in ("FT", "5V", "开漏", "人工核查"):
+                self.assertIn(term, warning["message_zh"])
+
+    def test_ch32v_i2c_and_other_io(self):
+        for net, bus in (("SDA", "I2C"), ("INT", "IO")):
+            warning, = self.check_pin("CH32V203", "PB7", net, hints=["external_pullup:5v"])["warnings"]
+            self.assertEqual(warning["rule_id"], f"L4_CH32V_{bus}_5V_PULLUP")
+
+    def test_unrelated_rails_and_missing_pullups(self):
+        for rail in ("15V", "3V3", "2.5V", "-5V", "5V6", "VCC", "1V5"):
+            hints = ["missing_external_pullup", f"external_pullup:{rail}"]
+            self.assertEqual(self.check_pin("STM32", "PB7", "SDA", "I2C", hints)["status"], "pass", rail)
+
+    def test_usb_gpio_blocked(self):
+        for net in ("USB_D+", "USB_D-", "D+", "D-", "USB_DP", "USB_OTG_FS_DM"):
+            error, = self.check_pin("STM32", "PA11", net, software_gpio=True)["errors"]
+            self.assertEqual(error["rule_id"], "L4_USB_DATA_GPIO_PROTECTED")
+            self.assertEqual(error["severity"], "error")
+
+    def test_usb_role_with_unsafe_gpio_flag(self):
+        result = self.check_pin("Custom", "USB_DM", "DATA", "USB", software_gpio=True)
+        self.assertEqual(result["status"], "fail")
+
+    def test_can_uart_misclassification(self):
+        for net in ("CAN_TX", "CAN_RX", "CAN1_RX", "FDCAN2_TX"):
+            warning, = self.check_pin("STM32", "PB8", net, "UART", software_gpio=True)["warnings"]
+            self.assertEqual(warning["rule_id"], "L4_CAN_GPIO_PROTECTED")
+
+    def test_rs485_direction_requires_review(self):
+        warning, = self.check_pin("CH32V203", "PB8", "RS485_DE", software_gpio=True)["warnings"]
+        self.assertEqual(warning["rule_id"], "L4_RS485_DE_GPIO_PROTECTED")
+        self.assertIn("争用", warning["message_zh"])
+
+    def test_intentional_bus_roles_and_unused_aliases(self):
+        for name, net, role in (
+            ("PA11/USB_DM/CAN_RX", "LED_STATUS", "LED"), ("PA11", "USB_DM", "USB"),
+            ("PB9", "CAN_TX", "CAN"), ("PB8", "RS485_DE", "RS485"),
+            ("PB8", "SCAN_TX", "GPIO"), ("PB8", "RS485_DEBUG", "GPIO"),
+        ):
+            result = self.check_pin("STM32", name, net, role, software_gpio=role != "USB")
+            self.assertEqual(result["status"], "pass", net)
+
+    def test_disconnected_and_power_are_excluded(self):
+        for net, role in ((None, "GPIO"), ("5V", "POWER")):
+            result = self.check_pin("ESP32", "GPIO0", net, role, ["external_pulldown"])
+            self.assertEqual(result["checked_pins"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

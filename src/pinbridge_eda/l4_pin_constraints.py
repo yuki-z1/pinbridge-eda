@@ -101,6 +101,43 @@ def _esp_gpio_pattern(nums: tuple[int, ...]) -> re.Pattern[str]:
     return re.compile(rf"(?:^|[^A-Z0-9])(?:GPIO|IO)(?:{alt})(?:$|[^A-Z0-9])", re.IGNORECASE)
 
 
+def _strap_pattern(*, high: str, low: str = "", floating: str = "") -> re.Pattern[str]:
+    """按复位时内部偏置分组，浮空脚没有可推断的默认电平。"""
+    groups = []
+    for level, numbers in (("high", high), ("low", low), ("floating", floating)):
+        if numbers:
+            groups.append(rf"(?P<{level}>(?:GPIO|IO)0?(?:{numbers}))")
+    return re.compile(rf"(?<![A-Z0-9])(?:{'|'.join(groups)})(?![A-Z0-9])", re.IGNORECASE)
+
+
+_FIVE_V_RE = re.compile(r"(?<![A-Z0-9.+-])(?:\+|VCC|VDD|VUSB)?5(?:\.0+V|V0*)(?![A-Z0-9])", re.I)
+_I2C_RE = re.compile(r"(?<![A-Z0-9])(?:I2C|SDA|SCL)\d*(?![A-Z0-9])", re.I)
+_COMM_RULES = (
+    ("USB_DATA", re.compile(
+        r"(?<![A-Z0-9])(?:(?:USB\d?|OTG)(?:_OTG)?(?:_?FS|_?HS)?_?D_?[PMN+-]|D[+-])(?![A-Z0-9])", re.I),
+     {"USB"}, "核对 D+/D- 极性与 USB 复用配置，禁止普通 GPIO 驱动差分数据线。"),
+    ("CAN", re.compile(r"(?<![A-Z0-9])(?:FD)?CAN\d*[_-]?(?:TX|RX)D?(?![A-Z0-9])", re.I),
+     {"CAN", "FDCAN"}, "核对 CAN 控制器复用及收发器 TX/RX 方向，避免误驱动总线。"),
+    ("RS485_DE", re.compile(r"(?<![A-Z0-9])(?:RS[_-]?)?485[_-]?DE(?![A-Z0-9])", re.I),
+     {"RS485", "RS485_DE"}, "核对 RS485 收发器 DE 有效极性、复位默认态与收发切换时序，避免总线争用。"),
+)
+
+
+def _external_pulls(pin: dict[str, Any]) -> tuple[set[str], bool]:
+    hints = pin.get("drive_hints") or []
+    if isinstance(hints, str):
+        hints = [hints]
+    rails = set()
+    down = False
+    for hint in hints:
+        kind, _, rail = str(hint).strip().lower().partition(":")
+        if kind in {"external_pullup", "pullup", "pull_up"}:
+            rails.add(rail.strip().upper())
+        elif kind in {"external_pulldown", "pulldown", "pull_down"}:
+            down = True
+    return rails, down
+
+
 @dataclass(frozen=True)
 class _McuFamilyProfile:
     """声明式芯片家族约束档案（仅记录公开确定性电气约束，不编造手册章节号）。"""
@@ -111,6 +148,7 @@ class _McuFamilyProfile:
     flash_protect_re: re.Pattern[str] | None = None
     strapping_re: re.Pattern[str] | None = None
     strapping_rule_id: str = ""
+    strapping_aliases: tuple[tuple[str, str], ...] = ()
     usb_jtag_re: re.Pattern[str] | None = None
     usb_jtag_rule_id: str = ""
     swd_re: re.Pattern[str] | None = None
@@ -123,7 +161,7 @@ _ESP32_FAMILY_PROFILES: tuple[tuple[re.Pattern[str], _McuFamilyProfile], ...] = 
         _McuFamilyProfile(
             profile_id="esp32_s3",
             profile_label_zh="ESP32-S3 规则集（Strapping GPIO0/3/45/46 / USB-JTAG GPIO19-20）",
-            strapping_re=_esp_gpio_pattern((0, 3, 45, 46)),
+            strapping_re=_strap_pattern(high="0", low="45|46", floating="3"),
             strapping_rule_id="L4_ESP32_S3_STRAPPING",
             usb_jtag_re=_esp_gpio_pattern((19, 20)),
             usb_jtag_rule_id="L4_ESP32_S3_USB_JTAG",
@@ -134,7 +172,7 @@ _ESP32_FAMILY_PROFILES: tuple[tuple[re.Pattern[str], _McuFamilyProfile], ...] = 
         _McuFamilyProfile(
             profile_id="esp32_c3",
             profile_label_zh="ESP32-C3 规则集（Strapping GPIO2/8/9 / USB-JTAG GPIO18-19）",
-            strapping_re=_esp_gpio_pattern((2, 8, 9)),
+            strapping_re=_strap_pattern(high="9", floating="2|8"),
             strapping_rule_id="L4_ESP32_C3_STRAPPING",
             usb_jtag_re=_esp_gpio_pattern((18, 19)),
             usb_jtag_rule_id="L4_ESP32_C3_USB_JTAG",
@@ -145,8 +183,9 @@ _ESP32_FAMILY_PROFILES: tuple[tuple[re.Pattern[str], _McuFamilyProfile], ...] = 
         _McuFamilyProfile(
             profile_id="esp32_c6",
             profile_label_zh="ESP32-C6 规则集（Strapping GPIO4/5/8/9/15 / USB-JTAG GPIO12-13）",
-            strapping_re=_esp_gpio_pattern((4, 5, 8, 9, 15)),
+            strapping_re=_strap_pattern(high="9", floating="4|5|8|15"),
             strapping_rule_id="L4_ESP32_C6_STRAPPING",
+            strapping_aliases=(("MTMS", "GPIO4"), ("MTDI", "GPIO5")),
             usb_jtag_re=_esp_gpio_pattern((12, 13)),
             usb_jtag_rule_id="L4_ESP32_C6_USB_JTAG",
         ),
@@ -156,7 +195,7 @@ _ESP32_FAMILY_PROFILES: tuple[tuple[re.Pattern[str], _McuFamilyProfile], ...] = 
         _McuFamilyProfile(
             profile_id="esp32_p4",
             profile_label_zh="ESP32-P4 规则集（Strapping GPIO34-38 / USB-JTAG GPIO24-25）",
-            strapping_re=_esp_gpio_pattern((34, 35, 36, 37, 38)),
+            strapping_re=_strap_pattern(high="35", floating="34|36|37|38"),
             strapping_rule_id="L4_ESP32_P4_STRAPPING",
             usb_jtag_re=_esp_gpio_pattern((24, 25)),
             usb_jtag_rule_id="L4_ESP32_P4_USB_JTAG",
@@ -170,8 +209,9 @@ _PROFILES_BY_ID: dict[str, _McuFamilyProfile] = {
         profile_label_zh="经典 ESP32 规则集（GPIO34-39 纯输入 / GPIO6-11 Flash / Strapping）",
         input_only_re=_CLASSIC_INPUT_ONLY_RE,
         flash_protect_re=_CLASSIC_FLASH_PIN_RE,
-        strapping_re=_esp_gpio_pattern((0, 2, 12, 15)),
+        strapping_re=_strap_pattern(high="0|5|15", low="2|12"),
         strapping_rule_id="L4_ESP32_CLASSIC_STRAPPING",
+        strapping_aliases=(("MTDI", "GPIO12"), ("MTDO", "GPIO15")),
     ),
     **{prof.profile_id: prof for _, prof in _ESP32_FAMILY_PROFILES},
     "stm32_generic": _McuFamilyProfile(
@@ -361,20 +401,64 @@ def evaluate_l4_pin_constraints(mcu: dict[str, Any] | None) -> dict[str, Any]:
                 ),
             )
 
-        # 3) ESP32 全系各自独立的 Strapping 启动电平脚提醒（warning）
-        if prof.strapping_re is not None and prof.strapping_re.search(pin_name) and role != "RESET_BOOT":
-            add_warning(
-                "STRAPPING_PIN_BOOT_SENSITIVE",
-                prof.strapping_rule_id,
-                "family_deterministic",
-                pin_num,
-                pin_name,
-                net,
-                (
-                    f"引脚 {pin_num} ({pin_name}) 挂接网络 {net} ({role})，"
-                    f"属于 {profile_id} 典型 Strapping 启动配置脚，外部上下拉或负载可能影响启动模式，请核对上电电平。"
-                ),
+        # 3) 保留旧 code，每个启动脚合并为一条提醒，优先显示偏置冲突。
+        pullups, pulldown = _external_pulls(p)
+        strap_name = dict(prof.strapping_aliases).get(pin_name.strip().upper(), pin_name)
+        strap = prof.strapping_re.search(strap_name) if prof.strapping_re else None
+        if strap:
+            conflict = (strap.lastgroup == "high" and pulldown) or (strap.lastgroup == "low" and bool(pullups))
+            driven = role in _DRIVE_ROLES or role in {"CAN", "RS485", "USB", "DAC"} or any(
+                re.fullmatch(r"OUT|DOUT|TXD?|Q", str(peer.get("pin_name") or ""), re.I)
+                for peer in p.get("peers") or []
             )
+            if conflict or driven or role != "RESET_BOOT":
+                rule = prof.strapping_rule_id
+                details = []
+                if conflict:
+                    rule += "_PULL_CONFLICT"
+                    details.append("外部下拉与默认弱上拉相反" if strap.lastgroup == "high"
+                                   else "外部上拉与默认弱下拉相反")
+                elif driven:
+                    rule += "_PERIPHERAL_DRIVE"
+                if driven:
+                    details.append("请确认复位采样期间外设驱动状态及负载不会改变采样电平")
+                if strap.lastgroup == "floating":
+                    details.append("该脚默认浮空，请确认外部偏置")
+                details.append("请核对上电及复位采样电平与预期启动配置")
+                add_warning(
+                    "STRAPPING_PIN_BOOT_SENSITIVE", rule, "family_deterministic", pin_num, pin_name, net,
+                    f"引脚 {pin_num} ({pin_name}) 为 {profile_id} Strapping 脚，连接 {net} ({role})，"
+                    + "，".join(details) + "。",
+                )
+
+        if profile_id in {"stm32_generic", "ch32v"}:
+            five_volt = sorted(rail for rail in pullups if _FIVE_V_RE.search(rail))
+            if five_volt:
+                bus = "I2C" if role == "I2C" or _I2C_RE.search(net) else "IO"
+                family = "STM32" if profile_id == "stm32_generic" else "CH32V"
+                add_warning(
+                    "PULLUP_5V_TOLERANCE_CHECK", f"L4_{family}_{bus}_5V_PULLUP", "drive_hints",
+                    pin_num, pin_name, net,
+                    f"引脚 {pin_num} ({pin_name}) 的 {bus} 网络 {net} 上拉至 {five_volt[0]}，"
+                    "若为 3.3V 域，请按具体型号及工作模式人工核查 FT（5V 容忍）与掉电倒灌风险，"
+                    "必要时改用同域上拉或电平转换。" + ("I2C 须核对开漏配置。" if bus == "I2C" else ""),
+                )
+
+        # 网络优先。复用脚仅列出备选功能，不能据此认定当前网络在使用该总线。
+        for kind, pattern, roles, advice in _COMM_RULES:
+            if not (pattern.search(net) or pattern.fullmatch(pin_name.strip())):
+                continue
+            if role in roles and (kind != "USB_DATA" or sw_gpio is not True):
+                continue
+            if sw_gpio is not True and role not in _DRIVE_ROLES | {"GPIO", "BUTTON", "INPUT"}:
+                continue
+            report = add_error if kind == "USB_DATA" else add_warning
+            report(
+                f"{kind}_GPIO_CONFLICT", f"L4_{kind}_GPIO_PROTECTED", "pin_name_heuristic",
+                pin_num, pin_name, net,
+                f"引脚 {pin_num} ({pin_name}) 连接 {net} ({role})，不宜按普通 GPIO 操作。{advice}",
+            )
+            break
 
         # 4) ESP32-S3 / C3 / C6 / P4 USB-Serial/JTAG 复用提醒（warning）
         if (

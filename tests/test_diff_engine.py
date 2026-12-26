@@ -7,7 +7,16 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from pinbridge_eda.diff_engine import diff_projects, render_diff_markdown, write_diff_bundle
+from pinbridge_eda.firmware_gen import render_board_pins_h
+from pinbridge_eda.l4_pin_constraints import evaluate_l4_pin_constraints
+from pinbridge_eda.diff_engine import (
+    _load_snapshot,
+    _aggregate_components_by_designator,
+    _diff_mcu_and_pins,
+    diff_projects,
+    render_diff_markdown,
+    write_diff_bundle,
+)
 
 
 def _write_eprj3_variant(
@@ -270,6 +279,156 @@ class TestDiffEngine(unittest.TestCase):
             self.assertTrue((report_only_dir / "diff_report.md").is_file())
             self.assertTrue((report_only_dir / "diff_summary.json").is_file())
             self.assertIn("--report-only", (report_only_dir / "diff_report.md").read_text(encoding="utf-8"))
+
+
+class TestRevisionAccuracy(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.old, self.new = [_write_eprj3_variant(Path(tmp.name) / v, add_pullup=True) for v in ("v1", "v2")]
+        self.page = Path("sch/Schematic1/P1.esch2")
+        self.original = (self.old / self.page).read_text("utf8")
+
+    def compare(self, text):
+        (self.new / self.page).write_text(text, "utf8")
+        return diff_projects(self.old, self.new)
+
+    def test_json_contract_and_legacy_render(self):
+        result = self.compare(self.original)
+        self.assertEqual(set(result), set("""
+            v1_selected_board v2_selected_board auto_net_changes v1_project v2_project has_semantic_changes
+            summary_counts mcu_change component_changes warnings pin_changes remapped_signals net_changes
+            highlight_targets report_only header_patch patch_lines_added patch_lines_removed
+        """.split()))
+        legacy = ("component_changes", "pin_changes", "remapped_signals", "net_changes", "warnings")
+        result["summary_counts"] = {k: result["summary_counts"][k] for k in legacy}
+        self.assertIn("变更总览", render_diff_markdown(result))
+
+    def test_shift_counts_once_per_designator(self):
+        _write_eprj3_variant(self.new, add_pullup=True, coord_shift=200, ticket_offset=100)
+        result = diff_projects(self.old, self.new)
+        self.assertFalse(result["has_semantic_changes"])
+        self.assertEqual(result["summary_counts"]["ignored_movements"], 3)
+        self.assertIn("纯位移忽略", render_diff_markdown(result))
+
+    def test_ticket_changes_alone_are_not_motion(self):
+        _write_eprj3_variant(self.new, add_pullup=True, ticket_offset=100)
+        result = diff_projects(self.old, self.new)
+        self.assertEqual(result["summary_counts"]["ignored_movements"], 0)
+        self.assertFalse(result["has_semantic_changes"])
+
+    def test_value_change_does_not_create_phantom_pin_change(self):
+        result = self.compare(self.original.replace("10k", "4.7k"))
+        self.assertEqual(result["pin_changes"], [])
+        self.assertEqual(result["highlight_targets"]["components"], ["R_PU"])
+        self.assertEqual(result["header_patch"], "")
+        self.assertEqual(result["warnings"][0]["code"], "VALUE_LCSC_MISMATCH")
+        self.assertEqual(result["summary_counts"]["passive_value_changes"], 1)
+        self.assertEqual(result["summary_counts"]["lcsc_mismatches"], 1)
+        self.assertIn("阻容值变更", render_diff_markdown(result))
+
+    def test_explicit_header_retains_peer_comment_diff(self):
+        header = self.old.parent / "old.h"
+        header.write_text(render_board_pins_h(_load_snapshot(self.old)["analysis"]), "utf8")
+        self.compare(self.original.replace("10k", "1k"))
+        result = diff_projects(self.old, self.new, v1_header_path=header)
+        self.assertIn("R_PU.1(1k)", result["header_patch"])
+
+    def test_i2c_pullup_from_schematic_reaches_l4(self):
+        rail = (
+            '{"type":"WIRE","ticket":90,"id":"w_pwr"}||{}|\n'
+            '{"type":"LINE","ticket":91,"id":"l_pwr"}||'
+            '{"startX":320,"startY":220,"endX":350,"endY":220,"lineGroup":"w_pwr"}|\n'
+            '{"type":"ATTR","ticket":92,"id":"w_attr"}||{"parentId":"w_pwr","key":"NET","value":"+5V"}|\n'
+        )
+        (self.new / self.page).write_text(self.original + rail, "utf8")
+        mcu = _load_snapshot(self.new)["analysis"]["mcu"]
+        warning, = evaluate_l4_pin_constraints(mcu)["warnings"]
+        self.assertEqual(warning["rule_id"], "L4_STM32_I2C_5V_PULLUP")
+        self.assertEqual(warning["net"], "I2C_SCL")
+
+    def test_synced_batch_changes_with_motion(self):
+        _write_eprj3_variant(self.new, add_pullup=True, coord_shift=200,
+                             led_footprint="0805", led_lcsc_id="C84256")
+        text = (self.new / self.page).read_text("utf8").replace("10k", "4.7k").replace("C25744", "C123")
+        result = self.compare(text)
+        counts = result["summary_counts"]
+        self.assertEqual((counts["lcsc_changes"], counts["footprint_changes"], counts["ignored_movements"]), (2, 1, 1))
+        self.assertEqual(result["warnings"], [])
+        self.assertEqual(result["pin_changes"], [])
+
+    def test_simultaneous_package_and_value_mismatch_once(self):
+        result = self.compare(self.original.replace("0402", "0603").replace("10k", "1k"))
+        warning, = result["warnings"]
+        self.assertEqual(warning["code"], "FOOTPRINT_LCSC_MISMATCH")
+        self.assertEqual(result["summary_counts"]["lcsc_mismatches"], 1)
+        self.assertEqual(result["component_changes"][0]["severity"], "warning")
+
+    def test_lcsc_only_change_and_case_noise(self):
+        result = self.compare(self.original.replace("C25744", "c25744"))
+        self.assertFalse(result["has_semantic_changes"])
+        result = self.compare(self.original.replace("C25744", "C123"))
+        self.assertEqual(result["summary_counts"]["lcsc_changes"], 1)
+        self.assertEqual(result["warnings"], [])
+
+    def test_resistor_units_and_case_sensitive_prefixes(self):
+        result = self.compare(self.original.replace("10k", "10000 Ω"))
+        self.assertFalse(result["has_semantic_changes"])
+        (self.old / self.page).write_text(self.original.replace("10k", "1M"), "utf8")
+        result = self.compare(self.original.replace("10k", "1m"))
+        self.assertEqual(result["summary_counts"]["passive_value_changes"], 1)
+
+    def test_capacitor_units_and_actual_value_change(self):
+        text = self.original.replace("R_PU", "C1").replace("10k", "100nF")
+        (self.old / self.page).write_text(text, "utf8")
+        self.assertFalse(self.compare(text.replace("100nF", "0.1µF"))["has_semantic_changes"])
+        result = self.compare(text.replace("100nF", "10nF"))
+        self.assertEqual(result["summary_counts"]["passive_value_changes"], 1)
+
+    def test_sheet_order_and_local_ids_do_not_matter(self):
+        first = self.original
+        second = first.replace("U1", "J2").replace("STM32F103C8T6", "Connector").replace("CPU Core", "Note")
+        second = second.replace("LED1", "LED2").replace("R_PU", "R2").replace("P1", "P2")
+        second = "\n".join(line for line in second.splitlines() if "wa_led" not in line)
+        for root, pages in ((self.old, (first, second)), (self.new, (second, first))):
+            for page, data in zip(("P1", "P2"), pages):
+                (root / self.page).with_name(page + ".esch2").write_text(data, "utf8")
+        result = diff_projects(self.old, self.new)
+        self.assertFalse(result["has_semantic_changes"], result)
+        self.assertEqual(result["summary_counts"]["ignored_movements"], 0)
+        result = self.compare(second.replace("10k", "1k"))
+        self.assertEqual([ch["designator"] for ch in result["component_changes"]], ["R2"])
+        self.assertEqual(result["pin_changes"], [])
+
+    def test_multi_unit_field_order_and_late_change(self):
+        def aggregate(names):
+            return _aggregate_components_by_designator({
+                "components": {n: {"designator": "U2", "name": name} for n, name in enumerate(names)}
+            })
+        self.assertEqual(aggregate(["A", "B"]), aggregate(["B", "A"]))
+        self.assertNotEqual(aggregate(["A", "B"]), aggregate(["A", "C"]))
+
+    def remaps(self, before, after):
+        def snapshot(numbers):
+            pins = [{"pin_num": str(n), "pin_name": f"IO{n}", "role": "GPIO", "net": "BUS"} for n in numbers]
+            return {"analysis": {"mcu": {"name": "Custom", "designator": "U1", "pins": pins}},
+                    "topology": {"nets": {"BUS": {}}}}
+        return _diff_mcu_and_pins(snapshot(before), snapshot(after))[2]
+
+    def test_shared_signal_reorder_fanout_or_ambiguous(self):
+        for after in ([2, 1], [2], [3, 1, 2], [3, 4]):
+            self.assertEqual(self.remaps([1, 2], after), [])
+
+    def test_shared_signal_unique_remap(self):
+        change, = self.remaps([1, 2], [1, 3])
+        self.assertEqual((change["from_pin"], change["to_pin"], change["severity"]), ("2", "3", "high"))
+
+    def test_remap_not_counted_as_movement(self):
+        _write_eprj3_variant(self.new, add_pullup=True, coord_shift=100, led_pin="PA1")
+        result = diff_projects(self.old, self.new)
+        self.assertEqual(result["summary_counts"]["high_risk_remaps"], 1)
+        self.assertEqual(result["summary_counts"]["ignored_movements"], 1)
+        self.assertIn("高危换脚", render_diff_markdown(result))
 
 
 if __name__ == "__main__":
