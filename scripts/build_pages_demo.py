@@ -1,0 +1,564 @@
+"""Build site/index.html from public fixtures. Python 3.10+, no network."""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+import tempfile
+import time
+from html import escape
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+EXAMPLES = ROOT / "examples"
+REPO = "https://github.com/yuki-z1/pinbridge-eda"
+sys.path.insert(0, str(ROOT / "src"))
+sys.dont_write_bytecode = True
+
+from pinbridge_eda import hal_adapters
+from pinbridge_eda.diff_engine import diff_projects
+from pinbridge_eda.firmware_gen import generate_firmware_bundle
+from pinbridge_eda.mcp_server import handle_rpc_request
+from pinbridge_eda.pcb_layout import inspect_and_render_pcb_layout
+
+
+def read(path):
+    return Path(path).read_text(encoding="utf-8")
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def table(headers, rows, name=""):
+    head = "".join(f"<th>{escape(s)}</th>" for s in headers)
+    body = []
+    for row in rows:
+        cells = "".join(f"<td>{escape(str(s))}</td>" for s in row)
+        body.append(f"<tr>{cells}</tr>")
+    return (f'<div class="scroll"><table class="{name}"><thead><tr>{head}</tr></thead>'
+            '<tbody>\n' + "\n".join(body) + '</tbody></table></div>')
+
+
+def code(text, name):
+    return f'<pre id="{name}" tabindex="0">{escape(text, quote=False)}</pre>'
+
+
+def copy_button(name, label="复制"):
+    return f'<button class="copy" data-copy="{name}">{label}</button>'
+
+
+def title(text, aside=""):
+    return f'<div class="title"><h2>{text}</h2>{aside}</div>'
+
+
+def schematic(pins):
+    """Logical fan-out, not a physical pinout."""
+    legs = "".join(f'<rect x="{205+i*10}" y="50" width="5" height="22" rx="1"/>'
+                   for i in range(12))
+    sides = "".join(f'<g transform="rotate({a} 262 132)">{legs}</g>'
+                    for a in range(0, 360, 90))
+    traces = []
+    colors = {"SPI": "#64bfff", "I2C": "#ffbf79", "SWD": "#c2a0ff",
+              "UART": "#fc99b4", "RESET_BOOT": "#a6b7ca"}
+    for n, pin in enumerate(pins):
+        i = n % 7
+        y, end = 27 + 35*i, 87 + 15*i
+        mirror = "translate(524 0) scale(-1 1)" if n >= 7 else ""
+        x, align = (405, "start") if n >= 7 else (119, "end")
+        turn = 155 + 4*min(i, 6-i)
+        color = colors.get(pin["role"], "#59e6c0")
+        traces.append(f'''<g color="{color}">
+<text x="{x}" y="{y+5}" text-anchor="{align}" fill="currentColor">{escape(pin["net"])}</text>
+<g transform="{mirror}" stroke="currentColor" stroke-width="1.6">
+<path d="M131 {y} H{turn} L{turn+29} {end} H198" opacity=".75" fill="none"/>
+<circle cx="131" cy="{y}" r="3.2" fill="#0a1421"/><circle cx="189" cy="{end}" r="2.5" fill="currentColor"/>
+</g></g>''')
+    return f'''<svg viewBox="0 0 524 264" class="chip" role="img" aria-label="14 路信号逻辑示意，非封装脚位图">
+<defs><linearGradient id="die" x2=".9" y2="1"><stop stop-color="#293b50"/>
+<stop offset="1" stop-color="#0b121e"/></linearGradient></defs>
+<g fill="#577082">{sides}</g>{"".join(traces)}
+<rect x="195" y="65" width="134" height="134" rx="8" fill="url(#die)" stroke="#678295"/>
+<rect x="201" y="71" width="122" height="122" rx="5" fill="none" stroke="#101c27"/>
+<circle cx="212" cy="82" r="3" fill="#8c9fb2"/>
+<g text-anchor="middle"><text x="262" y="117" fill="#5fe7c2" font-size="16">U1</text>
+<text x="262" y="142" fill="#e6f3ff" font-size="18" font-weight="bold">STM32</text>
+<text x="262" y="162" fill="#9daebe" font-size="12">LQFP-48</text></g></svg>'''
+
+
+def matrix(result):
+    labels = {"netlist_coverage": "网表覆盖", "gpio_mapping": "GPIO 映射",
+              "hardware_constraints": "硬件约束 L4", "polarity_and_mux": "极性与复用",
+              "c_syntax": "C 语法检查", "target_sdk_build": "目标 SDK 构建",
+              "hardware_validation": "实板验证"}
+    statuses = {"pass": "通过", "manual_check": "待确认", "not_executed": "未执行", "static": "静态通过"}
+    rows = []
+    for key, label in labels.items():
+        item = result["verification_breakdown"][key]
+        status, detail = item["status"], item["display"]
+        if key == "c_syntax":
+            # Publish the common static checks independent of host CC availability.
+            require(status in ("pass", "static_only"), "C checks failed")
+            status, detail = "static", "仅列静态检查，不计入目标编译"
+        elif key == "hardware_constraints":
+            detail = item["summary_zh"]
+        rows.append(f'<tr><td>{label}</td><td class="{status}">'
+                    f'{statuses[status]}</td><td>{escape(detail)}</td></tr>')
+    return '<table class="matrix"><tbody>\n' + "\n".join(rows) + '</tbody></table>'
+
+
+def hal_panel(analysis):
+    controls, previews = [], []
+    for target in ("generic", "stm32", "ch32", "stc51", "esp32"):
+        source = getattr(hal_adapters, f"render_{target}_hal_c")(analysis)
+        active = target == "generic"
+        controls.append(f'<button data-view="{target}" aria-pressed="{str(active).lower()}">{target}</button>')
+        previews.append(f'<div id="{target}" {"" if active else "hidden"}>'
+                        f'<div class="row"><samp>{target}_hal.c</samp>{copy_button(target+"-c", "复制代码")}</div>'
+                        f'{code(source, target+"-c")}</div>')
+    return f'''<article class="switcher hal" id="hal">{title("HAL 代码预览", "<small>05 / C</small>")}
+<div class="options">{"".join(controls)}</div>
+<p>同一份 STM32 网表生成的适配草稿。异构后端可能跳过不匹配的引脚，需按实际芯片重新生成。通用桩默认返回未实现。</p>
+{"".join(previews)}</article>'''
+
+
+def mcp_panel():
+    config = read(ROOT / "extensions/easyeda-pro/mcp_config.template.json").strip()
+    request = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+    response = handle_rpc_request(request)
+    tools = response["result"]["tools"]
+    return f'''<article id="mcp">{title("MCP 接入", copy_button("config", "复制 MCP 配置 JSON"))}
+<p>将占位符替换为本机 Python 可执行文件和仓库根目录。Windows 路径可用正斜杠。</p>
+{code(config, "config")}
+<details><summary>tools/list · 查看 {len(tools)} 个工具的 JSON-RPC 请求与响应</summary>
+{code(json.dumps(request), "request")}{code(json.dumps(response, ensure_ascii=False, indent=2), "response")}
+</details></article>'''
+
+
+def normal_board(tmp):
+    sample = "01_normal_stm32_board"
+    result = generate_firmware_bundle(EXAMPLES / sample, tmp / "normal")
+    require(result["ok"] and result["verification"]["signal_coverage"] == 1, "Normal fixture failed")
+    a = result["analysis"]
+    mcu = a["mcu"]
+    pins = [p for p in mcu["pins"] if p["net"] and p["role"] != "POWER"]
+    require(len(pins) == result["verification"]["checked_pins"] == 14, "Pin count changed")
+    require(a["diagnostics"]["issue_count"] == 0, "Unexpected diagnostic")
+    rows = [(p["pin_num"], p["pin_name"], p["net"], p["role"],
+             "GPIO" if p["software_gpio"] else "专用") for p in pins]
+    return f'''<article class="hero split"><div>
+<div class="eyebrow"><i></i> 网表一致 <span> / {sample}</span></div>
+<h1>{escape(mcu["name"])}</h1>
+<div class="stats"><div><b>14/14</b>信号脚覆盖</div><div><b>{a["component_count"]}</b>器件</div>
+<div><b>{a["net_count"]}</b>网络</div><div><b>{a["diagnostics"]["issue_count"]}</b>诊断项</div></div>
+<p class="warning">草稿可生成 ≠ 硬件可安全通电。请人工核验数据手册与供电设计。</p>
+<div class="actions"><a class="primary" href="#hal">查看 HAL 代码 ↓</a>{copy_button("config","复制 MCP 配置")}</div>
+</div><div class="diagram">{schematic(pins)}<small>信号逻辑示意 · 非物理脚位图</small></div></article>
+<div class="split"><article>{title("信号脚映射", "<small>U1 · LQFP-48</small>")}
+{table(["脚号","引脚","网络","功能","类型"], rows, "pins")}
+<p>专用脚仅保留网表锚点，不执行 GPIO 操作。电源脚与未连接脚不计入覆盖率。</p></article>
+<article>{title("分项可信度矩阵", "<small>GENERIC · 07</small>")}{matrix(result)}
+<p>此板未含 PCB，未执行原生 ERC / DRC。未联网核验原厂数据手册，待人工确认。</p></article></div>
+{hal_panel(a)}{mcp_panel()}'''
+
+
+def faulty_board(tmp):
+    sample = "02_faulty_diagnostics_board"
+    result = generate_firmware_bundle(EXAMPLES / sample, tmp / "fault")
+    require(result["blocked"] and set(result["files"]) == {"report"}, "Fault gate failed")
+    report = read(result["files"]["report"])
+    warning = result["analysis"]["parse_warnings"][0]
+    reasons = "".join(f"<li>{escape(reason)}</li>" for reason in result["blocking_reasons"])
+    return f'''<article class="danger"><samp>{sample}</samp><h1>安全门禁已阻断</h1>
+<strong>仅输出 report.md · 未生成固件 · 严禁通电</strong><ul>{reasons}</ul></article>
+<article>{title("先修这三处")}
+<ol><li><b>恢复损坏的图纸记录</b><p>检查 {escape(Path(warning["file"]).name)} 第 {warning["line"]} 行。先备份，再从完好的工程重新导出，别直接删行。</p></li>
+<li><b>核对电源标签的大小写</b><p>确认 VCC_3V3 和 Vcc_3V3 应属于同一条电源网后，统一拼写，再高亮检查每个供电脚。</p></li>
+<li><b>给两个 R1 分别编号</b><p>重新标注位号，同步检查 BOM 和板图。再核对 UART_TX 与 URAT_TX、LED_ORPHAN 悬空点和 TP_BAD 封装。</p></li></ol>
+<p>重新运行体检，补齐简化符号并复核电气连接。门禁解除后仍需人工复核。</p>
+<details open><summary>完整阻断报告 · report.md</summary>{code(report,"report")}</details></article>'''
+
+
+def revision():
+    folder = EXAMPLES / "03_revision_v1_v2"
+    diff = diff_projects(folder / "v1", folder / "v2")
+    move, = diff["remapped_signals"]
+    alert, = diff["warnings"]
+    extra, = [c for c in diff["component_changes"] if c["change"] == "added"]
+    net, = [n for n in diff["net_changes"] if n["change"] == "added"]
+    patch = []
+    for line in diff["header_patch"].splitlines():
+        style = {"+": "add", "-": "del", "@": "hunk"}.get(line[:1], "")
+        patch.append(f'<span class="{style}">{escape(line, quote=False)}</span>')
+    lines = "\n".join(patch)
+    return f'''<article><samp>{folder.name}</samp><h1>V1 → V2 硬件改版</h1>
+<div class="split"><div class="inset"><small>原图变化 / 已过滤</small>
+<h2>坐标平移 (+240, +240)</h2>记录 ticket 整体偏移 +5000。两项都不改变电气连接。</div>
+<div class="inset"><small>语义变化 / 保留</small>
+<h2 class="pass">{escape(move["net"])} · {escape(move["from_pin_name"])} → {escape(move["to_pin_name"])}</h2>
+U1.{move["from_pin"]} → U1.{move["to_pin"]}，新增 {escape(net["net"])} 和 {escape(extra["designator"])} 上拉电阻。</div></div>
+<div class="caution"><b>{escape(alert["code"])}</b><br>{escape(alert["message"])}</div></article>
+<article>{title("Unified Diff",f'<samp>+{diff["patch_lines_added"]} / −{diff["patch_lines_removed"]}</samp>')}
+<p>board_pins.patch · 仅供审阅，请勿直接用于打样或上电。</p>
+<pre class="patch" tabindex="0">{lines}</pre></article>'''
+
+
+def svg(path):
+    # Only the local renderer supplies markup. Strip the XML declaration and namespace.
+    image = read(path).split("?>")[-1].strip().replace(' xmlns="http://www.w3.org/2000/svg"', "")
+    require(image.startswith("<svg ") and not re.search(r"(?i)<script|\bon\w+=|href=", image), "Unsafe SVG")
+    return image
+
+
+def layout(tmp):
+    sample = "04_pcb_layout_demo"
+    pcb = inspect_and_render_pcb_layout(EXAMPLES / sample, tmp / "pcb")
+    require(len(pcb["crops"]) == 2 and not pcb["visual_review_executed"], "PCB fixture changed")
+    buttons = ['<button data-view="overview" aria-pressed="true">整板</button>']
+    views = [f'<div id="overview">{svg(pcb["overview_svg"])}</div>']
+    for crop in pcb["crops"]:
+        i = crop["index"]
+        issue = pcb["issues"][i-1]
+        box = crop["bbox"]
+        label = {"overlap": "同面重叠", "silk": "丝印压焊盘"}[crop["tag"]]
+        x = (box["x1"] + box["x2"]) / 2
+        y = -(box["y1"] + box["y2"]) / 2  # PCB mil coordinates to SVG
+        buttons.append(f'<button data-view="crop{i}" data-x="{x}" data-y="{y}" '
+                       f'aria-pressed="false">#{i} {label}</button>')
+        views.append(f'''<div id="crop{i}" hidden><strong>#{i} {escape(issue["message"])}</strong>
+<p>异常边界 (mil) · ({box["x1"]}, {box["y1"]}) → ({box["x2"]}, {box["y2"]})</p>
+{svg(crop["path"])}</div>''')
+    stats = pcb["stats"]
+    return f'''<article class="switcher pcb"><div class="badge">纯手写 MIT 合成演示，禁止打样或上电</div>
+<samp>{sample}</samp><h1>2D PCB 图面初筛</h1>
+<p>{stats["components"]} 个器件 · {stats["pads"]} 个焊盘 · {stats["vias"]} 个过孔 · {stats["traces"]} 段走线</p>
+<p class="warning">未执行 AI 实图复核。仅按坐标初筛，需原生 DRC 与人工复核。</p>
+<div class="options">{"".join(buttons)}</div><div class="viewer">{"".join(views)}</div></article>'''
+
+
+def evidence():
+    # Historical evidence only. Never invoke a provider or publish traces.
+    summary = json.loads(read(ROOT / "benchmarks/results/benchmark_summary.json"))
+    require(summary["generated_at"].startswith("2026-12-25") and not summary["dry_run"],
+            "Review the benchmark date before publishing")
+    models = [m for m in summary["models"] if m["status"] == "evaluated"]
+    a_rows = [(m["vendor"], m["platform"], m["model"], "通过" if m["pass_at_1"] else "未通过",
+               m["total_tokens"], m["latency_ms"]) for m in models]
+    vendors = len({m["vendor"] for m in models})
+    passed = sum(m["pass_at_1"] for m in models)
+    require(all(m["signal_coverage"] == 1 and m["c_syntax_ok"] and m["compiler_checked"]
+                and m["compiler"] == "sdcc" for m in models), "Recheck path A evidence")
+    readme = read(ROOT / "README.md")
+    hosts = readme.split("### 路径 B：2026-12-25", 1)[1].split("\n### ", 1)[0]
+    b_rows = []
+    for line in hosts.splitlines():
+        if line.startswith("| `"):
+            cells = [c.replace("`", "").strip() for c in line.split("|")[1:6]]
+            b_rows.append(cells)
+    require(len(b_rows) == 5, "Recheck archived host table")
+    hardware = ROOT / "docs/hardware_validation"
+    proofs = []
+    for board, chip, scope in [
+        ("stm32f103", "STM32F103C8T6", "交叉编译与链接 · 5 条链接警告，未烧录"),
+        ("ch32v203", "CH32V203C8T6", "交叉编译与链接 · 未烧录"),
+        ("esp32", "ESP32-C3", "仅目标对象文件 · 未全量链接或烧录"),
+        ("stc89c52rc", "STC89C52RC", "实板串口闭环 · 3 个按键与 I²C 探测"),
+    ]:
+        if board == "stm32f103":
+            require(chip + " L5" in read(hardware / board / "validation.md"), "Check STM32 level")
+            level = "L5"
+        else:
+            record = json.loads(read(hardware / board / "build_summary.json"))
+            level = record["validation_level"].split("_")[0]
+        proofs.append(f'<div class="inset"><small>{chip}</small><h2 class="pass">{escape(level)}</h2>{scope}</div>')
+    base = summary["baseline"]["01_normal_stm32_board"]
+    return f'''<article><samp>HARDWARE VALIDATION</samp><h1>跨架构实证</h1>
+<div class="proofs">{"".join(proofs)}</div>
+<p>各板卡独立记账，仅 STC89C52RC 有本次收录的实板串口记录。
+<a href="{REPO}/tree/main/docs/hardware_validation">查阅原始记录 ↗</a></p></article>
+<article><samp>2026-12-25 / V3</samp><h2>路径 A · 标准按量 API</h2>
+<h2 class="pass">{vendors} 厂商 · {passed}/{len(models)} 首轮通过</h2>
+<p>样例 01 · Pass@1，信号脚覆盖 100%，宿主 SDCC 编译通过。输入由 {base["raw_esch_chars"]:,} 字符精简至 {base["compact_prompt_chars"]:,} 字符。</p>
+{table(["研发厂商","接入平台","模型","首轮","Token","耗时 ms"],a_rows,"bench")}
+<p><a href="{REPO}/blob/main/benchmarks/results/benchmark_report.md">按量评测报告 ↗</a></p></article>
+<article><samp>2026-12-25 / V3</samp><h2>路径 B · 编程宿主交互验证</h2>
+<p>独立记账，仅列有完整留证的闭卷轮次。不并入路径 A 的厂商数、Pass@1、Token 成本或排名。</p>
+{table(["宿主","模型","01 覆盖与映射","校验与自修复","02 阻断"],b_rows,"bench")}
+<p>宿主手写草稿经 SDCC 4.5.0 复核。<a href="{REPO}/blob/main/README.md">核对留证范围 ↗</a></p></article>'''
+
+
+CSS = """
+:root{color-scheme:dark;--bg:#080e16;--panel:#101a27;--line:#243344;--text:#edf5ff;
+ --muted:#a1b3c8;--green:#63ebc2;--amber:#f7c478;--mono:Consolas,"SFMono-Regular",monospace}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.65 system-ui,"Microsoft YaHei",sans-serif;
+ overflow-wrap:anywhere}
+main,footer,header>div{width:min(1192px,94%);margin:auto}
+header{background:#0c1420;border-bottom:1px solid var(--line)}
+header>div,.row,.title,.actions,.brand,.options,.eyebrow{display:flex;align-items:center;gap:12px}
+header>div,.row,.title{justify-content:space-between}
+header>div{min-height:80px}
+.brand{font:bold 23px/1.3 var(--mono);letter-spacing:-1px}
+.brand svg{width:42px;height:42px}
+.mode,.eyebrow,.pass,a,.static,.pins td:nth-child(3),samp{color:var(--green)}
+.mode{font-weight:600}
+i{display:inline-block;width:8px;height:8px;border-radius:50%;background:currentColor;box-shadow:0 0 12px #63ebc277}
+.mode i{margin-right:9px}
+nav{display:grid;grid-template-columns:repeat(5,1fr);margin:18px 0 22px;border-bottom:1px solid var(--line)}
+button,a{cursor:pointer;font:inherit;text-decoration:none}
+button,.primary{display:inline-flex;align-items:center;justify-content:center;gap:9px;padding:9px 17px;
+ border:1px solid #34485e;color:#d9e8f8;background:#172536;border-radius:7px;font-size:14px;font-weight:600}
+nav button{font-size:16px;min-height:58px;border:0;border-bottom:2px solid transparent;border-radius:0;
+ color:var(--muted);background:none}
+nav svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
+nav button[aria-selected=true]{color:var(--green);background:linear-gradient(transparent,#63ebc213);border-color:currentColor}
+button:hover,a:hover{color:white;background-color:#203548}
+.primary,button[aria-pressed=true]{background:var(--green);border-color:var(--green);color:#09241d}
+.primary:hover{color:#09241d;background:#9dffdf}
+:focus-visible{outline:2px solid #72c1ff;outline-offset:3px}
+article{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:24px;min-width:0}
+section,.split,.proofs{display:grid;gap:18px;grid-template-columns:minmax(0,1fr)}
+.split{grid-template-columns:repeat(2,minmax(0,1fr))}
+.hero{background:linear-gradient(115deg,#112334,#0d1826 56%,#101f2f);border-color:#2c4052;align-items:center;padding:28px 34px}
+.eyebrow{font:600 14px var(--mono)}
+.eyebrow span,small,p,.stats,.not_executed,.matrix td:last-child{color:var(--muted)}
+.eyebrow span,small,samp{font:13px/1.6 var(--mono)}
+h1,h2{line-height:1.35;margin:12px 0}
+h1{font-size:clamp(27px,3vw,40px);letter-spacing:-1px}
+h2{font-size:20px}
+.title{margin-bottom:16px}
+.title h2{margin:0}
+.stats{display:flex;gap:clamp(18px,3vw,42px);font-size:13px;margin:20px 0}
+.stats b{display:block;font:bold 30px/1.2 var(--mono);color:var(--text)}
+.stats div:first-child b{color:var(--green)}
+p{font-size:14px;margin:15px 0}
+article>p:last-child{margin-bottom:0}
+.warning,.manual_check,.caution,.badge{color:var(--amber)}
+.actions,.options{flex-wrap:wrap}
+.diagram{text-align:center;background:radial-gradient(#3c566a57 1px,transparent 1px) 0 0/17px 17px}
+.chip{display:block;width:100%;font:600 15px var(--mono)}
+.copy:before{content:"";width:10px;height:12px;border:1.5px solid;border-radius:2px;box-shadow:-3px -3px 0 -1px #172536,-3px -3px 0 0 currentColor}
+.scroll,pre{overflow:auto;scrollbar-color:#43576c #0b131e}
+table{border-collapse:collapse;width:100%;font-size:14px;text-align:left}
+th,td{padding:8px;border-bottom:1px solid var(--line)}
+th{color:#a5b9d0;background:#162333;font-weight:500}
+.pins,.bench{white-space:nowrap;font:14px/1.45 var(--mono)}
+.pins td:first-child{color:var(--muted)}
+tbody tr:hover{background:#1b2a39}
+.matrix td{padding:13px 6px}
+.matrix td:nth-child(-n+2){white-space:nowrap}
+.matrix td:last-child{font-size:13px}
+pre{font:14px/1.7 var(--mono);background:#080f19;color:#cedff2;border-radius:8px;
+ border:1px solid var(--line);margin:12px 0 0;padding:16px;max-height:470px;tab-size:4}
+#report,#config,#response,footer pre{white-space:pre-wrap}
+.options button{font-family:var(--mono)}
+summary{cursor:pointer;color:var(--green);padding:14px 0 0}
+.danger{background:#381b26;border-color:#8e384a;color:#ffced4}
+.danger h1,.danger samp{color:#ff8a97}
+li{padding:6px 0}
+li p{margin:4px 0}
+.inset,.caution,.badge{padding:18px;background:#0a141f;border-radius:9px}
+.proofs{grid-template-columns:repeat(4,minmax(0,1fr))}
+.caution,.badge{background:#392b19;border:1px solid #765532}
+.caution{margin-top:16px}
+.patch{padding:12px 0;max-height:none}
+.patch span{display:inline-block;padding:0 15px;min-width:100%}
+.add{color:#8df3c5;background:#10342a}
+.del{color:#ffadb3;background:#3b1c29}
+.hunk{color:#71beff}
+.badge{position:sticky;top:6px;width:fit-content;margin:0 0 14px auto;padding:9px 12px;font-weight:bold;z-index:1}
+.viewer{text-align:center;margin-top:18px}
+.viewer>div>svg{display:block;margin:auto;width:100%;max-height:66vh}
+.marker{cursor:pointer;fill:#ffe19c;font:bold 80px var(--mono)}
+.marker circle{fill:#ffc05018;stroke:#ffe19c;stroke-width:6}
+.marker:hover circle{fill:#ffc05055}
+footer{margin:30px auto 60px;border-top:1px solid var(--line);padding-top:24px}
+footer .row{margin-top:20px}
+#notice{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#e8fff5;
+ color:#0c2420;padding:12px 20px;border-radius:8px;z-index:2}
+@media(max-width:1000px){
+ .split{grid-template-columns:minmax(0,1fr)}
+ .hero{grid-template-columns:1.1fr 1fr;padding:20px}
+ header>div{flex-wrap:wrap;padding:14px 0}
+ header .credit{order:3;width:100%;color:#bfd0e3}
+ nav button{font-size:14px;padding:8px}
+ .proofs{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:800px){
+ .hero{grid-template-columns:minmax(0,1fr)}
+ .diagram{max-width:520px;margin:auto;width:100%}
+ nav button{flex-direction:column;font-size:13px;gap:5px;padding:10px 0}
+}
+@media(max-width:600px){
+ body{font-size:14px}
+ .brand{font-size:19px;gap:7px}
+ .brand svg{width:32px;height:32px}
+ header>div{gap:6px}
+ .mode,.credit,.eyebrow,.eyebrow span,small,samp{font-size:12px}
+ .mode i{display:none}
+ .eyebrow{flex-wrap:wrap;gap:6px}
+ nav{margin:10px 0 14px}
+ nav button{font-size:12px}
+ article,.hero{padding:15px;border-radius:10px}
+ .stats{justify-content:space-between;margin:12px 0}
+ .stats b{font-size:24px}
+ .actions,.options{gap:7px}
+ button,.primary{font-size:13px;padding:9px}
+ .hal .options button{padding:10px 5px;flex:1}
+ .matrix td,td,th{padding:9px 4px}
+ .matrix td:last-child,.matrix,.pins{font-size:12px}
+ .pins{font-size:11px}
+ .pins td,.pins th{padding-inline:2px}
+ .inset,pre{padding:10px;font-size:12px}
+ h2{font-size:17px}
+ .proofs{gap:8px}
+ .row,.title{flex-wrap:wrap;gap:6px}
+ section,.split{gap:12px}
+}
+"""
+
+
+JS = """
+'use strict';
+const byId = id => document.getElementById(id);
+const tabs = [...document.querySelectorAll('[role=tab]')];
+function select(tab) {
+  for (const item of tabs) {
+    item.setAttribute('aria-selected', item === tab);
+    item.tabIndex = item === tab ? 0 : -1;
+    byId(item.getAttribute('aria-controls')).hidden = item !== tab;
+  }
+}
+tabs.forEach((tab, i) => {
+  tab.onclick = () => select(tab);
+  tab.onkeydown = event => {
+    const next = {ArrowRight:i+1, ArrowLeft:i-1, Home:0, End:tabs.length-1}[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    const target = tabs[(next+tabs.length)%tabs.length];
+    select(target);
+    target.focus();
+  };
+});
+for (const group of document.querySelectorAll('.switcher')) {
+  const buttons = group.querySelectorAll('[data-view]');
+  for (const button of buttons) {
+    button.onclick = () => {
+      for (const item of buttons) {
+        item.setAttribute('aria-pressed', item === button);
+        byId(item.dataset.view).hidden = item !== button;
+      }
+    };
+  }
+}
+// Also let visitors tap either finding directly in the board drawing.
+const board = document.querySelector('#overview svg svg');
+for (const button of document.querySelectorAll('[data-x]')) {
+  const marker = document.createElementNS(board.namespaceURI, 'g');
+  marker.setAttribute('transform', 'translate('+button.dataset.x+' '+button.dataset.y+')');
+  marker.setAttribute('class', 'marker');
+  const label = document.createElementNS(board.namespaceURI, 'text');
+  label.textContent = button.textContent.split(' ')[0];
+  label.setAttribute('x', 85);
+  label.setAttribute('y', 26);
+  const hit = document.createElementNS(board.namespaceURI, 'circle');
+  hit.setAttribute('r', 76);
+  marker.append(hit, label);
+  marker.onclick = () => {
+    button.click();
+    button.focus({preventScroll:true});
+    button.scrollIntoView({block:'center'});
+  };
+  board.append(marker);
+}
+let timer;
+async function copy(target) {
+  const text = target.textContent;
+  let copied = false;
+  try {
+    await navigator.clipboard.writeText(text);
+    copied = true;
+  } catch {
+    target.scrollIntoView({block:'center'});
+    const selection = window.getSelection();
+    selection.selectAllChildren(target);
+    try { copied = document.execCommand('copy'); } catch {}
+    if (copied) selection.removeAllRanges();
+  }
+  const notice = byId('notice');
+  notice.textContent = copied ? '已复制到剪贴板' : '已选中内容，请手动复制';
+  notice.hidden = false;
+  clearTimeout(timer);
+  timer = setTimeout(() => notice.hidden = true, 2600);
+}
+for (const button of document.querySelectorAll('[data-copy]')) {
+  button.onclick = () => copy(byId(button.dataset.copy));
+}
+"""
+
+
+def page(tmp):
+    tabs = [
+        ("normal", "正常板体检", "M5 5h14v14H5z M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 9h6v6H9z",
+         normal_board(tmp)),
+        ("fault", "故障阻断", "M12 2l9 4v6q-1 7-9 10Q4 19 3 12V6z M12 8v5m0 3v.5", faulty_board(tmp)),
+        ("revision", "改版 Diff", "M6 4v16m0-8q12 1 12-6M3 6l3-3 3 3M15 8l3-3 3 3", revision()),
+        ("pcb", "PCB 定位", "M3 3h18v18H3zM3 9h6v6h6v6M15 3v6h6M8 8h2v2H8z", layout(tmp)),
+        ("evidence", "实证评测", "M3 3v18h18M8 16v-5m5 5V5m5 11V8", evidence()),
+    ]
+    buttons, panels = [], []
+    for index, (name, label, icon, content) in enumerate(tabs):
+        buttons.append(f'''<button id="tab-{name}" role="tab" aria-controls="{name}"
+aria-selected="{str(index == 0).lower()}" tabindex="{-1 if index else 0}">
+<svg aria-hidden="true" viewBox="0 0 24 24"><path d="{icon}"/></svg>{label}</button>''')
+        panels.append(f'''<section role="tabpanel" id="{name}" aria-labelledby="tab-{name}"
+{ "hidden" if index else "" }>{content}</section>''')
+    commands = (f"git clone {REPO}.git\n"
+                "Set-Location pinbridge-eda\n"
+                "python scripts/build_pages_demo.py && Start-Process site/index.html")
+    return f'''<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>PinBridge-EDA · 引脚体检与硬件改版交互展台</title>
+<style>{CSS}</style></head>
+<body>
+<header><div><div class="brand">
+<svg viewBox="0 0 44 44" aria-hidden="true"><rect x="1" y="1" width="42" height="42" rx="10" fill="#63ebc2"/>
+<g stroke="#0a2731" stroke-width="3" fill="none"><path d="M10 31V13h17a7 7 0 0 1 0 14H17V20h8"/>
+<circle cx="10" cy="32" r="2"/><circle cx="26" cy="20" r="2"/></g></svg>PinBridge-EDA</div>
+<div class="credit">个人独立开源参赛作品（MIT）· 非嘉立创/EasyEDA 官方出品</div>
+<div class="mode"><i></i>在线只读交互展台 · 零安装体验</div></div></header>
+<main><nav role="tablist" aria-label="交互样例">{"".join(buttons)}</nav>
+{"".join(panels)}</main>
+<footer><div class="actions"><a class="primary" href="{REPO}/releases/latest">Windows 免装便携包 · 11.3 MB ↗</a>
+<a href="{REPO}">GitHub 仓库 ↗</a></div>
+<div class="row"><small>本地复现 · PowerShell 7 / Python 3.10+ / Git</small>{copy_button("commands","复制命令")}</div>
+{code(commands,"commands")}
+<p>本页展示公开样例的构建快照，交互全部在浏览器内完成。仅访问仓库与 Release 链接时需要联网。</p></footer>
+<div id="notice" role="status" hidden></div>
+<script>{JS}</script></body></html>
+'''
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output-dir", type=Path, default=ROOT / "site")
+    args = parser.parse_args()
+    start = time.perf_counter()
+    with tempfile.TemporaryDirectory(prefix="pinbridge-pages-") as tmp:
+        html = page(Path(tmp))
+    require(not re.search(r"(?i)\b[a-z]:[\\/]|appdata|pinbridge_archive|/(?:home|users|tmp)/|"
+                          r"sk-[\w-]{16,}|(?:api[_-]?key|authorization)\W+[\w-]{12,}", html),
+            "Unexpected private data in public output")
+    output = args.output_dir / "index.html"
+    output.parent.mkdir(exist_ok=True)
+    output.write_bytes(html.encode("utf-8"))
+    print(f"index.html: {output.stat().st_size} bytes in {time.perf_counter()-start:.3f}s")
+
+
+if __name__ == "__main__":
+    main()
