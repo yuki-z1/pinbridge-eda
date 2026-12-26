@@ -27,7 +27,8 @@ from pinbridge_eda.firmware_gen import translate_drc_violations
 from pinbridge_eda.pcb_layout import inspect_and_render_pcb_layout
 from pinbridge_eda.llm_client import NON_MULTIMODAL_NOTICE_ZH, resolve_model_vision_capability
 from pinbridge_eda.topology_engine import analyze_project
-from pinbridge_eda.pin_overrides import build_pin_review_rows, normalize_project_key
+from pinbridge_eda.pin_overrides import apply_pin_overrides_to_analysis, build_pin_review_rows, normalize_project_key
+from pinbridge_eda.pinout_preview import build_pinout_preview
 from pinbridge_eda.web.storage import load_models_store, load_pin_overrides, record_recent_project
 
 from ._facade_deps import resolve_service_attr, service_function
@@ -382,12 +383,14 @@ def run_analyze(
         str(analysis.get("project_root") or ""),
         str(analysis.get("project_name") or Path(analysis["project_root"]).name),
     )
-    analysis["project_name"] = display_name
-
     health = analysis.get("project_health") or {}
+    project_key = service_function(normalize_project_key)(analysis.get("project_root") or validated)
+    saved_overrides = service_function(load_pin_overrides)(project_key)
+    preview_analysis = analysis
     layout_check = resolve_service_attr("_empty_layout", _empty_layout)()
     recent_warning = {}
     if not health.get("is_orphan_index") and health.get("has_schematics"):
+        preview_analysis = apply_pin_overrides_to_analysis(analysis, saved_overrides)[0]
         layout_check = service_function(_web_layout_result)(validated, bool(analysis.get("has_pcb")))
         recent = {
             "name": display_name,
@@ -405,16 +408,14 @@ def run_analyze(
     if not live and len(analysis.get("parse_warnings") or []) >= 3:
         live_hint = "离线解析告警较多，建议启用实时会话模式从嘉立创客户端获取在线网表。"
 
-    project_key = service_function(normalize_project_key)(analysis.get("project_root") or validated)
+    pinout_preview = build_pinout_preview(preview_analysis)
     return {
         "ok": True,
         "analysis": analysis,
         "diagnostics_cards": diagnostics_cards,
         "smt_summary": smt_summary,
-        "pin_review": service_function(build_pin_review_rows)(
-            analysis,
-            service_function(load_pin_overrides)(project_key),
-        ),
+        "pin_review": service_function(build_pin_review_rows)(analysis, saved_overrides),
+        "pinout_preview": pinout_preview,
         "client_sync_capability": service_function(_resolve_client_sync_capability)(validated, analysis),
         "live": live_data,
         "live_fallback_hint": live_hint,

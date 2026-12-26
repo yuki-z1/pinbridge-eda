@@ -438,6 +438,7 @@ table.tbl td.mono{font-family:var(--mono);color:var(--text);}
 #p-check.orphan-mode #hero,
 #p-check.orphan-mode #checkCols{display:none;}
 #p-check.orphan-mode #pcbLayoutPanel { display: none; }
+#p-check.orphan-mode #pinoutPreviewPanel { display: none; }
 
 .pcb-panel{margin-top:16px;min-width:0;}
 .pcb-panel-head,.pcb-toolbar,.pcb-vision-banner,.pcb-caption,.pcb-zoom{
@@ -990,6 +991,31 @@ pre.code .warn{color:var(--warn);font-weight:600;}
 .bd-dim{white-space:nowrap;font-weight:500;}
 .bd-detail{color:var(--text-2);word-break:break-word;}
 .bd-note{padding:8px 14px;border-top:1px solid var(--line-soft);font-size:12px;color:var(--text-3);line-height:1.5;}
+
+/* 主控引脚-外设连接预演 */
+.pinout-preview-panel{margin-top:16px;min-width:0;}
+.pinout-preview-panel .pcb-panel-head button{margin-left:auto;}
+.pinout-preview-note{margin:10px 0;color:var(--warn);font-size:13px;line-height:1.6;}
+.pinout-preview-stats{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;}
+.pinout-preview-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(250px,26%);gap:16px;align-items:start;}
+.pinout-preview-stage{min-width:0;max-height:72vh;overflow:auto;border-radius:12px;scrollbar-color:var(--text-3) var(--surface-2);}
+.pinout-preview-stage.is-empty{grid-column:1/-1;padding:18px;background:var(--surface-2);color:var(--text-2);}
+.pinout-preview-stage .pb-pinout-svg{display:block;width:100%;min-width:790px;height:auto;}
+.pb-pin-node{cursor:pointer;}
+.pb-pin-node:hover .pb-pin-card{fill:#213a55;}
+.pb-pin-node:is(.is-selected,:focus-visible) .pb-pin-card{stroke-width:2.8;fill:#243d59;}
+.pb-pin-node:focus,.pb-pin-node:focus-visible{outline:none;}
+.pb-pin-node:focus-visible .pb-pin-card{stroke-dasharray:none;filter:drop-shadow(0 0 6px rgba(255,255,255,.35));}
+.pinout-preview-detail{display:grid;gap:10px;min-width:0;overflow-wrap:anywhere;padding:16px;
+  background:var(--surface-2);border:1px solid var(--line);border-radius:12px;line-height:1.6;font-size:13px;}
+.pinout-preview-detail p{margin:0;color:var(--text-2);}
+.pinout-preview-detail samp,.pinout-preview-detail code{font:12px/1.6 var(--mono);}
+.pinout-preview-detail code{background:var(--card);padding:8px 10px;border-radius:6px;}
+.pinout-preview-detail strong{font-size:15px;}
+.pinout-preview-detail button{justify-self:start;white-space:normal;max-width:100%;}
+@media(max-width:1160px){
+  .pinout-preview-grid{grid-template-columns:minmax(0,1fr);}
+}
 
 /* ============ 引脚映射确认表 ============ */
 .pin-review-panel{margin-top:16px;}

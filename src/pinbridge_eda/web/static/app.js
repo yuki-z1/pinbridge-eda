@@ -170,6 +170,8 @@
     hlAll: false,
     layKind: "sch",
     pcbPanelOpen: true,
+    pinoutPreviewOpen: true,
+    pinoutSelectedPin: null,
     pinReviewOpen: false,
     pinReviewFilter: "pending",
     pinReviewDraft: {},
@@ -294,10 +296,15 @@
     return !!(h.is_orphan_index || (S.analyzeData && !h.has_schematics));
   }
 
+  function projectDisplayName(ana) {
+    var example = (S.examples || []).find(function (ex) { return ex.path === ana.project_root; });
+    return (example && example.name) || ana.project_name || "未命名工程";
+  }
+
   function renderTop() {
     var ana = S.analyzeData && S.analyzeData.analysis;
     var incomplete = isIncompleteProject();
-    var projName = ana ? (ana.project_name || "未命名工程") : (S.projectPath ? S.projectPath.split(/[\\/]/).pop() : "选择工程");
+    var projName = ana ? projectDisplayName(ana) : (S.projectPath ? S.projectPath.split(/[\\/]/).pop() : "选择工程");
     $("topName").textContent = projName;
 
     var meta = "请选择工程";
@@ -773,6 +780,7 @@
     var incomplete = isIncompleteProject();
     $("p-check").classList.toggle("orphan-mode", incomplete);
     $("orphanCard").classList.toggle("hidden", !incomplete);
+    renderPinoutPreviewPanel();
 
     var data = S.analyzeData;
     var ana = data && data.analysis;
@@ -838,7 +846,7 @@
 
     $("hero").innerHTML =
       '<div class="hero-main">' +
-        '<div class="hero-line"><b class="hero-name">' + esc(ana.project_name) + "</b>" +
+        '<div class="hero-line"><b class="hero-name">' + esc(projectDisplayName(ana)) + "</b>" +
           mcuLine +
           '<button class="btn ok sm" id="btnMcu" type="button">换主控</button>' +
         "</div>" +
@@ -919,6 +927,84 @@
     }
 
     renderPinReviewPanel();
+  }
+
+  function renderPinoutPreviewPanel() {
+    var panel = $("pinoutPreviewPanel");
+    if (!panel) return;
+    var data = S.analyzeData;
+    var preview = data && data.pinout_preview;
+    var stage = $("pinoutPreviewStage"), detail = $("pinoutPreviewDetail");
+    var hidden = !data || !data.analysis || isIncompleteProject();
+    panel.classList.toggle("hidden", hidden);
+    if (hidden) {
+      stage.innerHTML = detail.innerHTML = "";
+      return;
+    }
+    var toggle = $("btnPinoutPreviewToggle");
+    function setOpen(open) {
+      S.pinoutPreviewOpen = open;
+      toggle.setAttribute("aria-expanded", String(open));
+      toggle.textContent = open ? "收起预演" : "展开预演";
+      $("pinoutPreviewBody").classList.toggle("hidden", !open);
+    }
+    toggle.onclick = function () { setOpen(!S.pinoutPreviewOpen); };
+    setOpen(S.pinoutPreviewOpen);
+    var badge = $("pinoutPreviewBadge"), stats = $("pinoutPreviewStats");
+    $("pinoutPreviewDisclaimer").textContent = (preview && preview.disclaimer_zh) || "";
+    var items = (preview && preview.items) || [];
+    var ready = !!(preview && preview.available && items.length);
+    detail.classList.toggle("hidden", !ready);
+    stage.classList.toggle("is-empty", !ready);
+    if (!ready) {
+      badge.className = "chip";
+      badge.textContent = "暂无预演";
+      stats.innerHTML = detail.innerHTML = "";
+      stage.textContent = (preview && preview.reason_zh) || "暂无主控引脚连接数据。";
+      return;
+    }
+    var counts = preview.stats;
+    badge.className = "chip" + (counts.l4_risk_count ? " warn" : "");
+    badge.textContent = counts.l4_risk_count ? counts.l4_risk_count + " 脚需复核" : "逻辑连接";
+    stats.innerHTML = [["已连信号", counts.total_signals], ["外设 / GPIO", counts.peripheral_count],
+      ["总线", counts.bus_count], ["专用保护", counts.protected_count], ["提醒 / 风险", counts.l4_risk_count]]
+      .map(function (pair) { return '<span class="chip">' + pair[0] + " " + esc(pair[1]) + "</span>"; }).join("");
+    // Only the local SVG renderer supplies markup. All schematic labels below are escaped separately.
+    stage.innerHTML = preview.svg;
+    var nodes = stage.querySelectorAll("[data-pin-num]");
+    function selectPin(item) {
+      S.pinoutSelectedPin = item.pin_num;
+      nodes.forEach(function (node, i) {
+        node.classList.toggle("is-selected", items[i] === item);
+        node.setAttribute("aria-pressed", String(items[i] === item));
+      });
+      var part = item.target_part;
+      var tone = item.severity === "error" ? "bad" : item.severity === "warning" ? "warn" : "";
+      detail.innerHTML = '<div><span class="chip ' + tone + '">' + esc(item.role_zh) + '</span> <b>' +
+        esc(item.pin_num + " · " + item.pin_name) + '</b></div><samp>' + esc(item.net_name) +
+        '</samp><strong>' + esc(item.behavior_zh) + '</strong><p>' + esc(item.detail_zh) +
+        '</p><code>' + esc(item.macro_hint) + '</code><p>' + esc(item.action_hint_zh) + '</p>' +
+        (part ? '<button type="button" class="btn ghost sm" id="btnPinoutLocate">画布定位 ' + esc(part) + '</button>' : "");
+      var locate = $("btnPinoutLocate");
+      if (locate && part) locate.onclick = function () {
+        S.locateId = null;
+        S.locatePart = part;
+        updateCheckLocateVisuals();
+        var canvas = $("canvasBox");
+        if (canvas.scrollIntoView) canvas.scrollIntoView({ block: "center" });
+      };
+    }
+    nodes.forEach(function (node, i) {
+      node.onclick = function () { selectPin(items[i]); };
+      node.onkeydown = function (event) {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          selectPin(items[i]);
+        }
+      };
+    });
+    selectPin(items.find(function (item) { return item.pin_num === S.pinoutSelectedPin; }) ||
+      items.find(function (item) { return item.category === "forbidden" || item.category === "warning"; }) || items[0]);
   }
 
   function renderPinReviewPanel() {
@@ -1162,7 +1248,7 @@
     if (!(preview.components || []).length) {
       $("canvasBox").innerHTML = '<div class="empty" style="border:0;background:transparent"><b>暂无可绘制器件坐标</b></div>';
     } else {
-      $("canvasBox").innerHTML = renderBoardSvg(preview, tones, ana.project_name + " · " + (mcu ? mcu.name : "无主控"), "cvSvg", focusPart) +
+      $("canvasBox").innerHTML = renderBoardSvg(preview, tones, projectDisplayName(ana) + " · " + (mcu ? mcu.name : "无主控"), "cvSvg", focusPart) +
         '<button class="cv-reset hidden" id="cvReset" type="button">复位视图</button>';
       var focusRect = focusPart && LAYOUT_CACHE.cvSvg ? LAYOUT_CACHE.cvSvg[focusPart] : null;
       animateViewBox("cvSvg", focusRect ? focusBoxForRect(focusRect) : DEFAULT_VB, "cvReset");
@@ -2900,6 +2986,7 @@
    * ========================================================= */
   function clearProjectResults() {
     S.analyzeData = null;
+    S.pinoutSelectedPin = null;
     S.generateData = null;
     S.locatePart = null;
     S.locateId = null;
@@ -3413,6 +3500,19 @@
         S.halSwitching = false;
         var reqConfigVersion = (res && res.config_version) || "";
         if (S.analyzeData) S.analyzeData.pin_review = res.pin_review;
+        if (S.analyzeData && S.analyzeData.pinout_preview) {
+          var snapshot = S.analyzeData;
+          snapshot.pinout_preview = { reason_zh: "正在刷新引脚连接…" };
+          Api.analyze(reqPath, S.mcuOverride, false, null).then(function (fresh) {
+            if (!current() || snapshot !== S.analyzeData) return;
+            snapshot.pinout_preview = fresh.pinout_preview;
+            renderPinoutPreviewPanel();
+          }).catch(function () {
+            if (!current() || snapshot !== S.analyzeData) return;
+            snapshot.pinout_preview = { reason_zh: "预演刷新失败，请重新体检。" };
+            renderPinoutPreviewPanel();
+          });
+        }
         S.pinReviewDraft = {};
         S.configVersion = reqConfigVersion;
         S.generateData = null;
