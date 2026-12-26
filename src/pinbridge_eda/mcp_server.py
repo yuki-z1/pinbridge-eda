@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -381,6 +382,45 @@ def _opt_str(args: dict[str, Any], key: str) -> str | None:
     return s or None
 
 
+def _build_l4_summary(l4_constraints: dict[str, Any] | None) -> dict[str, Any]:
+    l4 = l4_constraints or {}
+    errors = l4.get("errors") or []
+    warnings = l4.get("warnings") or []
+    counts = Counter(
+        (hit["rule_id"], hit["code"], hit["severity"])
+        for findings in (errors, warnings)
+        for hit in findings
+    )
+    keys = sorted(counts, key=lambda key: (0 if key[2] == "error" else 1, key[0], key[1]))
+    return {
+        "status": str(l4.get("status") or "not_applicable"),
+        "profile_id": str(l4.get("profile_id") or "none"),
+        "checked_pins": int(l4.get("checked_pins") or 0),
+        "error_count": len(errors),
+        "warning_count": len(warnings),
+        "total_hits": len(errors) + len(warnings),
+        "rules": [
+            {"rule_id": rule_id, "code": code, "severity": severity, "count": counts[rule_id, code, severity]}
+            for rule_id, code, severity in keys
+        ],
+    }
+
+
+def _build_diff_buckets(diff_res: dict[str, Any]) -> dict[str, int]:
+    counts = diff_res.get("summary_counts") or {}
+    return {
+        key: int(counts.get(key, 0))
+        for key in (
+            "high_risk_remaps",
+            "lcsc_mismatches",
+            "lcsc_changes",
+            "footprint_changes",
+            "passive_value_changes",
+            "ignored_movements",
+        )
+    }
+
+
 def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     with contextlib.redirect_stdout(sys.stderr):
         if name == "pinbridge_probe":
@@ -400,10 +440,12 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 include_review_summary=(mode in {"review", "full"}),
                 board=board,
             )
+            l4 = evaluate_l4_pin_constraints(analysis.get("mcu"))
             payload = {
                 **analysis,
                 "drc_zh": translate_drc_violations(diagnostics=analysis.get("diagnostics")),
-                "l4_constraints": evaluate_l4_pin_constraints(analysis.get("mcu")),
+                "l4_constraints": l4,
+                "l4_summary": _build_l4_summary(l4),
             }
             if mode in {"compact", "review"}:
                 payload = _compact_analyze_payload(payload, keep_review=(mode == "review"))
@@ -468,7 +510,7 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 res = write_diff_bundle(v1, v2, out_dir, v1_header_path=v1_hdr, report_only=report_only, board=board)
             else:
                 res = diff_projects(v1, v2, v1_header_path=v1_hdr, report_only=report_only, board=board)
-            return {**res, "markdown_summary": render_diff_markdown(res)}
+            return {**res, "markdown_summary": render_diff_markdown(res), "diff_buckets": _build_diff_buckets(res)}
 
         if name == "pinbridge_pcb_view":
             proj = _validate_raw_path_arg(args.get("project_path"), "project_path")
