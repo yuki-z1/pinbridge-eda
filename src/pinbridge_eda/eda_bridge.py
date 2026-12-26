@@ -191,8 +191,15 @@ def open_project(path: str | Path | None = None, headless: bool = False, timeout
     return value
 
 
+def _validate_session_id(session_id: str) -> None:
+    if (not isinstance(session_id, str) or not session_id.strip() or session_id.lstrip().startswith("-")
+            or any(c in session_id for c in "\r\n\x00")):
+        raise LcedaBridgeError("无效的 session_id：请提供非空且不以 - 开头的会话 ID")
+
+
 def close_session(session_id: str, destroy: bool = True) -> Any:
     """关闭指定 CLI 会话。"""
+    _validate_session_id(session_id)
     cli = _require_cli()
     args = ["session", "close", "--session", str(session_id)]
     if destroy:
@@ -208,6 +215,7 @@ def invoke(
     timeout_ms: int = 60000,
 ) -> Any:
     """在指定会话中以内置扩展权限（--ext-uuid eda）执行异步 JS 代码片段。"""
+    _validate_session_id(session_id)
     cli = _require_cli()
     cmd_args = [
         "invoke",
@@ -347,6 +355,7 @@ def highlight_targets(
     zoom: bool = True,
 ) -> dict[str, Any]:
     """在原理图画布中按位号/引脚/网络进行交叉高亮，或按图元 ID 选中并可自动缩放定位。"""
+    _validate_session_id(session_id)
     js_code = """
 const a = __CLI__.args || {};
 const res = { crossProbed: false, selected: false, selectedIds: [], selectedCount: 0, zoomAttempted: false, zoomed: false };
@@ -386,6 +395,7 @@ if (a.zoom && (res.selectedCount > 0 || res.selected || res.crossProbed)) {
 return res;
 """.strip()
     groups = {"components": components, "pins": pins, "nets": nets, "primitiveIds": primitive_ids}
+    groups = {key: [items] if isinstance(items, str) else items for key, items in groups.items()}
     total = sum(len(items or []) for items in groups.values())
     merged: dict[str, Any] = {"zoomAttempted": False}
     selected_ids: dict[str, None] = {}

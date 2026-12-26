@@ -344,9 +344,14 @@ def run_highlight(
     project_path: str | None = None,
 ) -> dict[str, Any]:
     """联动嘉立创EDA客户端实时高亮定位；仅开主页面或未打开工程时自动打开目标工程并置前。"""
-    comps = [str(x).strip() for x in (components or []) if str(x).strip()]
-    pin_list = [str(x).strip() for x in (pins or []) if str(x).strip()]
-    net_list = [str(x).strip() for x in (nets or []) if str(x).strip()]
+    def targets(values: list[str] | str | None) -> list[str]:
+        if isinstance(values, str):
+            values = [values]
+        if values is not None and not isinstance(values, (list, tuple)):
+            raise ValueError("高亮目标必须是字符串或列表")
+        return [str(x).strip() for x in values or [] if str(x).strip()]
+
+    comps, pin_list, net_list = targets(components), targets(pins), targets(nets)
     if not (comps or pin_list or net_list):
         raise ValueError("请至少提供一个需要高亮定位的目标（器件位号、引脚或网络名）")
 

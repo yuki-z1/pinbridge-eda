@@ -15,6 +15,10 @@ from pinbridge_eda.llm_client import (
     LlmClientError,
     PROVIDER_PRESETS,
     SUBSCRIPTION_ENDPOINTS,
+    _invalid_header_key,
+    _redact_url_credentials,
+    _sanitize_secret,
+    _valid_http_url,
     check_subscription_endpoint_mismatch,
     dedupe_model_ids,
     discover_models,
@@ -62,6 +66,7 @@ def _public_models(store: dict[str, Any]) -> dict[str, Any]:
                              vision_status=vision["vision_status"], notice_zh=NON_MULTIMODAL_NOTICE_ZH)
     capability_for = service_function(resolve_model_vision_capability)
     for item in pub["configured"]:
+        item["base_url"] = _redact_url_credentials(item["base_url"])
         preset = item["preset"]
         capability = capability_for(preset, item["default_model"])
         item.update(supports_vision=capability["supports_vision"], vision_status=capability["vision_status"],
@@ -81,6 +86,16 @@ def get_models_state() -> dict[str, Any]:
         "presets": service_function(_preset_templates)(),
         "subscription_endpoints": SUBSCRIPTION_ENDPOINTS,
     }
+
+
+def _restore_model_url(url: str, existing: dict[str, Any] | None) -> str:
+    """编辑时只为完全匹配的脱敏地址恢复原值，避免把占位符写回配置。"""
+    if "[REDACTED]" not in url:
+        return url
+    saved = str((existing or {}).get("base_url") or "")
+    if url != _redact_url_credentials(saved):
+        raise ValueError("API 地址已变更，请重新输入完整的 API 地址")
+    return saved
 
 
 def _saved_model_key(existing: dict[str, Any] | None, base_url: str) -> str:
@@ -116,6 +131,7 @@ def discover_models_for_web(payload: dict[str, Any]) -> dict[str, Any]:
     effective_pid = preset_id or (str(existing.get("preset") or "") if existing and existing.get("kind") == "preset" else "")
     preset_base = str((PROVIDER_PRESETS.get(effective_pid) or {}).get("base_url") or "").strip()
     resolved_base_url = raw_base_url or (str(existing.get("base_url") or "").strip() if existing else "") or preset_base
+    resolved_base_url = _restore_model_url(resolved_base_url, existing)
 
     resolved_key = raw_key
     if not raw_key or "••••" in raw_key:
@@ -136,6 +152,9 @@ def discover_models_for_web(payload: dict[str, Any]) -> dict[str, Any]:
     )
     # 二次剥离安全兜底：绝不向前端返回任何密钥字段
     res.pop("api_key", None)
+    for field in ("error", "message"):
+        if isinstance(res.get(field), str):
+            res[field] = _sanitize_secret(res[field], resolved_key)
     return res
 
 
@@ -189,6 +208,13 @@ def _apply_model_action(payload: dict[str, Any], action: str) -> dict[str, Any]:
 
         t0 = time.monotonic()
         try:
+            preset_url = (PROVIDER_PRESETS.get(provider_id) or {}).get("base_url", "")
+            if not _valid_http_url(base_url or preset_url):
+                raise LlmClientError("API 地址格式无效，需以 http:// 或 https:// 开头")
+            if _invalid_header_key(api_key):
+                raise LlmClientError("API 密钥包含非法请求头字符")
+            if not api_key and base_url and base_url != preset_url:
+                raise LlmClientError("测试自定义 API 地址时请提供对应的 API 密钥")
             client_fn = resolve_service_attr("make_openai_client", make_openai_client)(
                 provider_id=provider_id,
                 api_key=api_key or None,
@@ -198,28 +224,30 @@ def _apply_model_action(payload: dict[str, Any], action: str) -> dict[str, Any]:
             )
             resp = client_fn([{"role": "user", "content": "请仅回复OK"}])
             latency_ms = int(resp.get("latency_ms") or round((time.monotonic() - t0) * 1000))
-            reply_text = str(resp.get("content") or "").strip()
+            reply_text = _sanitize_secret(str(resp.get("content") or "").strip(), api_key)
+            model = _sanitize_secret(str(resp.get("model") or model_name), api_key)
             if not reply_text:
                 return {
                     "ok": False,
                     "latency_ms": latency_ms,
-                    "model": str(resp.get("model") or model_name),
+                    "model": model,
                     "error": "模型返回内容为空",
                     "message": "连接测试失败：模型返回内容为空",
                 }
             return {
                 "ok": True,
                 "latency_ms": latency_ms,
-                "model": str(resp.get("model") or model_name),
+                "model": model,
                 "reply_preview": reply_text[:60],
                 "message": f"连接成功（{latency_ms} ms）",
             }
-        except LlmClientError as exc:
+        except (LlmClientError, ValueError, OSError) as exc:
+            message = _sanitize_secret(str(exc), api_key)
             return {
                 "ok": False,
                 "latency_ms": int(round((time.monotonic() - t0) * 1000)),
-                "error": str(exc),
-                "message": f"连接测试失败：{exc}",
+                "error": message,
+                "message": f"连接测试失败：{message}",
             }
 
     if action == "set_active":
@@ -270,7 +298,7 @@ def _apply_model_action(payload: dict[str, Any], action: str) -> dict[str, Any]:
         if existing is None and kind == "preset" and preset_id:
             existing = next((m for m in configured if m.get("kind") == "preset" and m.get("preset") == preset_id), None)
 
-        requested_url = str(payload.get("base_url") or "").strip()
+        requested_url = _restore_model_url(str(payload.get("base_url") or "").strip(), existing)
         if kind == "preset" and not requested_url:
             requested_url = str((PROVIDER_PRESETS.get(preset_id) or {}).get("base_url") or "")
         resolved_key = raw_key
@@ -283,23 +311,24 @@ def _apply_model_action(payload: dict[str, Any], action: str) -> dict[str, Any]:
             if not meta:
                 raise ValueError(f"未知的预设提供商: {preset_id}")
             name = str(meta.get("vendor") or preset_id)
-            base_url = str(payload.get("base_url") or "").strip() or str(meta.get("base_url") or "")
+            base_url = requested_url
             protocol = str(payload.get("protocol") or "").strip() or "auto"
             default_models = [str(meta.get("default_model") or "")]
         else:
             custom_id = str(payload.get("custom_id") or "").strip()
             if not re.match(r"^[a-z][a-z0-9-]*$", custom_id):
                 raise ValueError("Provider ID 需以小写字母开头，仅含小写字母、数字和连字符")
-            base_url = str(payload.get("base_url") or "").strip()
+            base_url = requested_url
             if not base_url:
                 raise ValueError("请填写自定义 API 地址")
-            parsed_url = urllib.parse.urlparse(base_url)
-            if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc:
-                raise ValueError("API 地址格式无效，需以 http:// 或 https:// 开头")
             name = str(payload.get("name") or "").strip() or custom_id
             protocol = str(payload.get("protocol") or "openai").strip()
             default_models = []
 
+        if not _valid_http_url(base_url):
+            raise ValueError("API 地址格式无效，需以 http:// 或 https:// 开头")
+        if _invalid_header_key(resolved_key):
+            raise ValueError("API 密钥包含非法请求头字符")
         mismatch = service_function(check_subscription_endpoint_mismatch)(
             resolved_key,
             base_url,

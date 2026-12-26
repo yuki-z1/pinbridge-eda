@@ -105,14 +105,15 @@ def _capture(command: list[str], timeout_sec: int) -> tuple[int, str, str]:
         res = subprocess.run(command, capture_output=True, text=False, timeout=timeout_sec, check=False)
         return res.returncode, _decode(res.stdout), _decode(res.stderr)
 
-    proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=False)
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=False, creationflags=flags)
     try:
         stdout, stderr = proc.communicate(timeout=timeout_sec)
     except subprocess.TimeoutExpired:
         # A child may still own both pipe handles. Never wait indefinitely for EOF.
         try:
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2, check=False)
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2, check=False, creationflags=flags)
         except (OSError, subprocess.TimeoutExpired):
             pass
         try:
@@ -126,9 +127,14 @@ def _capture(command: list[str], timeout_sec: int) -> tuple[int, str, str]:
 
 def _run_cli_raw(cli_path: Path, args: list[str], timeout_sec: int = 15) -> tuple[int, str, str]:
     command = [str(cli_path), *args]
+    if any("\x00" in part for part in command):
+        return -1, "", "CLI 参数包含空字符"
     code, stdout, stderr = _capture(command, timeout_sec)
     readonly = args[-1:] == ["--help"] or args in (["doctor"], ["session", "list"]) or args[:1] == ["doc"]
     if os.name == "nt" and readonly and not (stdout.strip() or stderr.strip()):
+        # list2cmdline 只转义 C 运行时参数，不能为 cmd.exe 转义元字符。
+        if any(re.search(r'[&|<>^%!"\r\n]', part) for part in command):
+            return code, stdout, stderr
         return _capture(["cmd", "/c", subprocess.list2cmdline(command)], timeout_sec)
     return code, stdout, stderr
 
@@ -330,7 +336,9 @@ def capture_cli_snapshot(
     return snapshot
 
 
-def _index(items: list, key: str) -> dict[str, dict]:
+def _index(items: list | None, key: str) -> dict[str, dict]:
+    if items is None:
+        return {}
     if not isinstance(items, list):
         raise ValueError(f"快照字段应为包含 {key} 的列表")
     indexed = {}
@@ -348,7 +356,8 @@ def diff_cli_snapshots(old_snapshot: dict[str, Any], new_snapshot: dict[str, Any
     for snapshot in (old_snapshot, new_snapshot):
         if not isinstance(snapshot, dict) or "commands" not in snapshot:
             raise ValueError("无效的 CLI 快照")
-        if snapshot.get("schema_version", 1) != 1:
+        version = snapshot.get("schema_version", 1)
+        if isinstance(version, bool) or version != 1:
             raise ValueError("不支持的 CLI 快照版本")
         if not snapshot.get("ok", True):
             raise ValueError(snapshot.get("error") or "CLI 快照采集失败")

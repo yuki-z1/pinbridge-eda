@@ -25,7 +25,17 @@ def _sanitize_c_ident(name: str) -> str:
 
 def _c_string_literal(text: str) -> str:
     escaped = text.replace("\\", "\\\\").replace('"', '\\"')
+    if "??" in escaped:
+        escaped = escaped.replace("?", r"\?")
+    escaped = escaped.replace("\r", r"\r").replace("\n", r"\n").replace("\t", r"\t")
+    # 固定三位八进制，避免后续数字被 C 编译器并入转义序列。
+    escaped = re.sub(r"[\x00-\x1f\x7f]", lambda m: f"\\{ord(m[0]):03o}", escaped)
     return f'"{escaped}"'
+
+
+def _c_comment_text(value: Any) -> str:
+    text = re.sub(r"[\x00-\x1f\x7f\x85\u2028\u2029]", " ", str(value))
+    return text.replace("/*", "/ *").replace("*/", "* /")
 
 
 def _match_signal_keyword(net_name: str, keywords: tuple[str, ...]) -> bool:
