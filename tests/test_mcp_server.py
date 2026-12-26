@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+from pinbridge_eda.mcp_server import _build_l4_summary, handle_rpc_request
 
 ROOT = Path(__file__).resolve().parent.parent
 EX01 = ROOT / "examples" / "01_normal_stm32_board"
@@ -151,6 +154,8 @@ class TestMcpServer(unittest.TestCase):
             analyze_out = json.loads(by_id[7]["result"]["content"][0]["text"])
             self.assertIn("l4_constraints", analyze_out)
             self.assertEqual(analyze_out["l4_constraints"]["profile_id"], "stm32_generic")
+            self.assertEqual(analyze_out["l4_summary"]["total_hits"], 0)
+            self.assertEqual(analyze_out["l4_summary"]["rules"], [])
 
             gen_out = json.loads(by_id[8]["result"]["content"][0]["text"])
             self.assertTrue(gen_out["ok"], gen_out)
@@ -163,9 +168,78 @@ class TestMcpServer(unittest.TestCase):
 
             diff_out = json.loads(by_id[10]["result"]["content"][0]["text"])
             self.assertIn("markdown_summary", diff_out)
+            required_hits = {"high_risk_remaps", "lcsc_mismatches", "footprint_changes", "ignored_movements"}
+            bucket_keys = required_hits | {"lcsc_changes", "passive_value_changes"}
+            self.assertEqual(diff_out["diff_buckets"], {k: diff_out["summary_counts"][k] for k in bucket_keys})
+            for key in required_hits:
+                self.assertGreaterEqual(diff_out["diff_buckets"][key], 1)
 
             pcb_out = json.loads(by_id[11]["result"]["content"][0]["text"])
             self.assertTrue(Path(pcb_out["overview_svg"]).is_file())
+
+    def test_l4_summary_all_modes_with_repeated_hits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            project = shutil.copytree(EX01, Path(tmp) / "board")
+            # 仅在副本中互换符号引脚坐标，让 PC13 接 LED、PB3/PB4 接 UART。
+            sheet = project / "sch" / "MainSch" / "P1.esch2"
+            data = sheet.read_text(encoding="utf-8")
+            for left, right in ((2, 10), (39, 30), (40, 31)):
+                a, b = (f'"id": "sym_mcu_p{num}"' for num in (left, right))
+                data = data.replace(a, '"id": "swap"').replace(b, a).replace('"id": "swap"', b)
+            sheet.write_text(data, encoding="utf-8")
+
+            modes = ("compact", "review", "full")
+            stream = b"".join(
+                _encode_cl({
+                    "jsonrpc": "2.0", "id": i, "method": "tools/call",
+                    "params": {
+                        "name": "pinbridge_analyze",
+                        "arguments": {"project_path": str(project), "mode": mode},
+                    },
+                })
+                for i, mode in enumerate(modes, 1)
+            )
+            stdout, stderr, rc = _run_mcp_session(stream)
+            self.assertEqual(rc, 0, stderr.decode("utf-8", errors="replace"))
+            messages = _decode_cl_stream(stdout)
+            self.assertEqual(len(messages), len(modes))
+            outputs = [json.loads(msg["result"]["content"][0]["text"]) for msg in messages]
+            l4 = outputs[-1]["l4_constraints"]
+            hits = l4["errors"] + l4["warnings"]
+            keys = [(hit["severity"], hit["rule_id"], hit["code"]) for hit in hits]
+            rules = [
+                {"severity": level, "rule_id": rule, "code": code, "count": keys.count((level, rule, code))}
+                for level, rule, code in sorted(set(keys))
+            ]
+            self.assertGreater(len(keys), len(rules))
+            self.assertGreaterEqual(len(rules), 2)
+            for mode, output in zip(modes, outputs):
+                with self.subTest(mode=mode):
+                    self.assertEqual(output["l4_constraints"], l4)
+                    self.assertEqual(output["l4_summary"], {
+                        "status": l4["status"],
+                        "profile_id": l4["profile_id"],
+                        "checked_pins": l4["checked_pins"],
+                        "error_count": len(l4["errors"]),
+                        "warning_count": len(l4["warnings"]),
+                        "total_hits": len(hits),
+                        "rules": rules,
+                    })
+
+    def test_l4_summary_defaults_and_severity_order(self) -> None:
+        self.assertEqual(_build_l4_summary(None), {
+            "status": "not_applicable", "profile_id": "none", "checked_pins": 0,
+            "error_count": 0, "warning_count": 0, "total_hits": 0, "rules": [],
+        })
+        error = {"severity": "error", "rule_id": "Z", "code": "B"}
+        other = {**error, "code": "A"}
+        warning = {"severity": "warning", "rule_id": "A", "code": "A"}
+        summary = _build_l4_summary({"errors": [error, other, error], "warnings": [warning]})
+        self.assertEqual(summary["error_count"], 3)
+        self.assertEqual(summary["total_hits"], 4)
+        self.assertEqual(summary["rules"], [
+            {**other, "count": 1}, {**error, "count": 2}, {**warning, "count": 1},
+        ])
 
     def test_content_length_sticky_packets_and_error_codes(self) -> None:
         """Content-Length 帧模式支持粘包、畸形 JSON 与未知方法/参数错误码。"""
@@ -218,6 +292,23 @@ class TestMcpServer(unittest.TestCase):
                 self.assertEqual(err["data"]["code"], "READONLY_PROJECT_GUARD_VIOLATION", err)
             self.assertFalse(evil_nested.exists())
             self.assertFalse((EX01 / "escaped_inside").exists())
+
+    def test_readonly_guard_rejects_extended_paths_before_creation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            project = shutil.copytree(EX01, Path(tmp) / "board")
+            nested = project / "new" / "draft"
+            for target in (project, nested):
+                with self.subTest(target=target):
+                    response = handle_rpc_request({
+                        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                        "params": {
+                            "name": "pinbridge_generate_draft",
+                            "arguments": {"project_path": str(project), "out_dir": "\\\\?\\" + str(target)},
+                        },
+                    })
+                    self.assertEqual(response["error"]["code"], -32602)
+                    self.assertEqual(response["error"]["data"]["code"], "READONLY_PROJECT_GUARD_VIOLATION")
+                    self.assertFalse(nested.parent.exists())
 
     def test_generate_draft_faulty_board_sets_is_error_true(self) -> None:
         """故障板调用 pinbridge_generate_draft 被门禁阻断时，MCP 协议层须置 isError=True 且 ok=False。"""

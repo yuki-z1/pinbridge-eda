@@ -5,10 +5,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
 
+from pinbridge_eda import cli_probe
 from pinbridge_eda.cli_probe import probe_environment
 from pinbridge_eda.diff_engine import diff_projects, render_diff_markdown, write_diff_bundle
 from pinbridge_eda.eda_bridge import (
@@ -70,6 +72,74 @@ def _resolve_active_session(explicit_session: str | None = None, project_path: s
             "未找到与目标工程匹配的活跃会话，请先在客户端打开目标工程或显式传入 --session <id>。"
         )
     raise LcedaBridgeError("未发现可用的 lceda-pro 活跃会话，请先打开工程或传入 --session / --project")
+
+
+_MCP_FRAMING_OPTIONS = ("auto", "ndjson", "content-length")
+
+
+def collect_doctor_report() -> dict[str, Any]:
+    """只读取解释器信息和可执行文件路径，不执行任何外部命令。"""
+    version = sys.version_info[:3]
+    python_ok = version >= (3, 10)
+    core: dict[str, Any] = {
+        "ok": True,
+        "third_party_dependencies": [],
+        "offline_ready": True,
+        "note": "离线核心就绪，零第三方依赖。缺少可选工具不影响离线体检。",
+    }
+    toolchains = {}
+    for name in ("sdcc", "arm-none-eabi-gcc", "riscv-none-elf-gcc", "node", "gcc", "clang"):
+        path = shutil.which(name)
+        toolchains[name] = {"available": path is not None, "path": path}
+    client = cli_probe.find_lceda_cli()
+    return {
+        "ok": python_ok and core["offline_ready"],
+        "offline_ready": core["offline_ready"],
+        "python": {
+            "version": ".".join(map(str, version)),
+            "version_info": list(version),
+            "ok": python_ok,
+            "executable_name": Path(sys.executable).name,
+        },
+        "core_zero_dependencies": core,
+        "toolchains": toolchains,
+        "lceda_pro": {
+            "found": client is not None,
+            "path": str(client) if client is not None else None,
+            "probed_live": False,
+            "note": "仅做静态路径检查，未拉起客户端进程，避免弹窗。",
+        },
+        "mcp_stdio": {
+            "command": "python -m pinbridge_eda mcp",
+            "framing_options": list(_MCP_FRAMING_OPTIONS),
+            "tools_count": 6,
+            "prompts_count": 3,
+        },
+        "engineering_boundary": (
+            "离线体检与草稿生成 ≠ 硬件安全上电放行。未联网核验原厂数据手册，待人工确认。"
+            "打样与通电前须完成原生 DRC 与人工签核。"
+        ),
+    }
+
+
+def _cmd_doctor(args: argparse.Namespace) -> int:
+    report = collect_doctor_report()
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        py = report["python"]
+        client = report["lceda_pro"]
+        mcp = report["mcp_stdio"]
+        print(f"离线体检 {'通过' if report['ok'] else '未通过'}")
+        print(f"Python {py['version']} ({py['executable_name']}) {'符合要求' if py['ok'] else '需要 3.10 或更高版本'}")
+        print(report["core_zero_dependencies"]["note"])
+        for name, tool in report["toolchains"].items():
+            print(f"  {name}  {tool['path'] or '未找到'}")
+        print(f"lceda-pro  {client['path'] or '未找到'}  {client['note']}")
+        print(f"启动 stdio MCP  {mcp['command']}")
+        print(f"帧格式 {', '.join(mcp['framing_options'])}，{mcp['tools_count']} 个工具，{mcp['prompts_count']} 个 Prompt")
+        print(report["engineering_boundary"])
+    return 0 if report["ok"] else 1
 
 
 def _cmd_probe(args: argparse.Namespace) -> int:
@@ -722,6 +792,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
+    doctor = sub.add_parser("doctor", help="只读离线体检，检查可选工具路径，不启动客户端")
+    doctor.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    doctor.set_defaults(func=_cmd_doctor)
+
     p_probe = sub.add_parser("probe", help="探测本机 lceda-pro CLI 与 API 元数据")
     p_probe.add_argument("--json", action="store_true", help="输出结构化 JSON")
     p_probe.set_defaults(func=_cmd_probe)
@@ -851,7 +925,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_mcp = sub.add_parser("mcp", help="启动零第三方依赖标准 stdio MCP Server（JSON-RPC 2.0）")
     p_mcp.add_argument(
         "--framing",
-        choices=("auto", "ndjson", "content-length"),
+        choices=_MCP_FRAMING_OPTIONS,
         default="auto",
         help="stdio 帧格式（默认 auto 自动匹配请求格式）",
     )
