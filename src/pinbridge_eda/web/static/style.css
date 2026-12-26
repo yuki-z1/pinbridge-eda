@@ -803,6 +803,9 @@ pre.code .warn{color:var(--warn);font-weight:600;}
 .cmp-bar .arrow{color:var(--text-3);}
 .cmp-bar .spacer{margin-left:auto;display:flex;align-items:center;gap:10px;flex-wrap:wrap;}
 .kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:16px;}
+.diff-buckets{display:flex;flex-wrap:wrap;gap:7px;margin-top:12px;}
+.bucket-chip{font-weight:500;gap:8px;}
+.bucket-chip b{font-variant-numeric:tabular-nums;font-weight:700;}
 .kpi-card{background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);padding:14px 16px;}
 .kpi-card:hover{border-color:var(--line-strong);box-shadow:var(--shadow-2);}
 .kpi-card b{display:block;font-size:22px;font-weight:650;letter-spacing:-.3px;font-variant-numeric:tabular-nums;}

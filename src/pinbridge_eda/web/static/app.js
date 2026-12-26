@@ -755,6 +755,20 @@
     return "<p>" + esc("共 " + total + " 处引脚网络差异，当前展示前 " + shown + " 处（已截断）") + "</p>";
   }
 
+  function l4Badge(gen) {
+    var l4 = gen && (gen.l4_constraints ||
+      (gen.verification_breakdown && gen.verification_breakdown.hardware_constraints));
+    if (!l4 || (!l4.status && !l4.profile_id && !l4.profile_label_zh && !l4.errors && !l4.warnings)) return "";
+    var errors = (l4.errors || []).length;
+    var warnings = (l4.warnings || []).length;
+    var tone = errors || l4.status === "fail" ? " bad" :
+      warnings || l4.status === "manual_check" ? " warn" : l4.status === "pass" ? " ok" : "";
+    var profile = l4.profile_id || l4.profile_label_zh || "硬件约束";
+    var detail = [l4.profile_label_zh, l4.summary_zh || l4.display].filter(Boolean).join(" · ");
+    return '<span class="chip' + tone + '" data-role="hero-l4-badge" title="' + esc(detail || profile) + '">' +
+      "L4 " + esc(profile) + " · 冲突 " + errors + " · 提醒 " + warnings + "</span>";
+  }
+
   function renderCheckPage() {
     var incomplete = isIncompleteProject();
     $("p-check").classList.toggle("orphan-mode", incomplete);
@@ -829,7 +843,7 @@
           '<button class="btn ok sm" id="btnMcu" type="button">换主控</button>' +
         "</div>" +
         editRow +
-        '<div class="hero-badges">' + vChip + cChip + iChip + pcbChip + "</div>" +
+        '<div class="hero-badges">' + vChip + cChip + iChip + pcbChip + l4Badge(gen) + "</div>" +
       "</div>" +
       '<div class="hero-kpis">' +
         '<div class="kpi"><b>' + ana.component_count + "</b><span>器件</span></div>" +
@@ -2152,9 +2166,30 @@
     if (S.v2Path) $("selV2").value = S.v2Path;
   }
 
+  function renderDiffBuckets(counts) {
+    var box = $("diffBuckets");
+    var buckets = [
+      ["high_risk_remaps", "高风险换脚", "bad"],
+      ["lcsc_mismatches", "料号失配", "warn"],
+      ["lcsc_changes", "立创 C 码变更", "ink"],
+      ["footprint_changes", "封装变更", "ink"],
+      ["passive_value_changes", "阻容值变更", "ink"],
+      ["ignored_movements", "已忽略平移", ""]
+    ];
+    var visible = counts && buckets.some(function (b) { return typeof counts[b[0]] === "number"; });
+    box.classList.toggle("hidden", !visible);
+    box.innerHTML = visible ? buckets.map(function (b) {
+      var count = counts[b[0]];
+      var tone = count > 0 && b[2] ? " " + b[2] : "";
+      return '<span class="chip bucket-chip' + tone + '">' + b[1] +
+        "<b>" + (typeof count === "number" ? count : "—") + "</b></span>";
+    }).join("") : "";
+  }
+
   function renderDiffPage() {
     renderDiffSelectors();
     var d = S.diffData;
+    renderDiffBuckets(d && d.summary_counts);
     if (!d) {
       $("cmpKpis").innerHTML =
         '<div class="kpi-card"><b>—</b><span>器件新增</span></div>' +

@@ -137,6 +137,35 @@ def mcp_panel():
 </details></article>'''
 
 
+def cross_chip_samples(tmp):
+    rows = []
+    for sample, target in (("05_riscv_ch32v203_board", "ch32"), ("06_esp32_strapping_demo", "esp32")):
+        result = generate_firmware_bundle(EXAMPLES / sample, tmp / sample, hal_target=target)
+        require(result["ok"], f"{sample} failed to generate")
+        verification = result["verification"]
+        l4 = result["l4_constraints"]
+        findings = l4["errors"] + l4["warnings"]
+        summary = f'冲突 {len(l4["errors"])} · 提醒 {len(l4["warnings"])}'
+        if findings:
+            summary += " · " + "、".join(item["pin_name"] for item in findings)
+        hal_file = Path(result["files"][f"hal_{target}"])
+        require(hal_file.is_file() and hal_file.name == f"{target}_hal.c", f"{sample} missing HAL source")
+        hal = f"已生成 {hal_file.name}"
+        if target == "esp32":
+            source = read(hal_file)
+            require(re.search(r'\{\s*PIN_KEY_USER_NUM,\s*GPIO_NUM_34,\s*0,\s*"KEY_USER"\s*\}', source)
+                    and "if (is_output && !entry->can_output) { return PINBRIDGE_ERR_INVALID_PIN; }" in source
+                    and "if (!entry->can_output) { return PINBRIDGE_ERR_INVALID_PIN; }" in source,
+                    "GPIO34 output guard missing from esp32_hal.c")
+            hal = "esp32_hal.c · GPIO34 纯输入，can_output=0，拒绝输出初始化与写电平"
+        rows.append((sample, result["analysis"]["mcu"]["name"], verification["coverage_display"],
+                     l4["profile_id"], summary, hal))
+    return f'''<article>{title("跨芯片样例 · L4 硬件约束")}
+<p class="warning"><strong>纯手写 MIT 教学与门禁验证样例，禁止直接打样或通电</strong></p>
+{table(["公开样例", "主控", "信号脚覆盖", "L4 规则集", "初筛结果", "HAL 草稿"], rows, "samples")}
+<p>样例 06 的 Strapping 提醒需人工复核启动采样电平。覆盖率仅反映网表一致性，未执行实板测试。</p></article>'''
+
+
 def normal_board(tmp):
     sample = "01_normal_stm32_board"
     result = generate_firmware_bundle(EXAMPLES / sample, tmp / "normal")
@@ -161,7 +190,7 @@ def normal_board(tmp):
 <p>专用脚仅保留网表锚点，不执行 GPIO 操作。电源脚与未连接脚不计入覆盖率。</p></article>
 <article>{title("分项可信度矩阵", "<small>GENERIC · 07</small>")}{matrix(result)}
 <p>此板未含 PCB，未执行原生 ERC / DRC。未联网核验原厂数据手册，待人工确认。</p></article></div>
-{hal_panel(a)}{mcp_panel()}'''
+{cross_chip_samples(tmp)}{hal_panel(a)}{mcp_panel()}'''
 
 
 def faulty_board(tmp):
@@ -188,6 +217,7 @@ def revision():
     buckets = [("高风险换脚", "high_risk_remaps"), ("料号失配", "lcsc_mismatches"),
                ("立创 C 码变更", "lcsc_changes"), ("封装变更", "footprint_changes"),
                ("阻容值变更", "passive_value_changes"), ("已忽略平移", "ignored_movements")]
+    cards = "".join(f'<div><dt>{label}</dt><dd>{counts[key]}</dd></div>' for label, key in buckets)
     move, = diff["remapped_signals"]
     alert, = diff["warnings"]
     extra, = [c for c in diff["component_changes"] if c["change"] == "added"]
@@ -204,7 +234,7 @@ def revision():
 <h2 class="pass">{escape(move["net"])} · {escape(move["from_pin_name"])} → {escape(move["to_pin_name"])}</h2>
 U1.{move["from_pin"]} → U1.{move["to_pin"]}，新增 {escape(net["net"])} 和 {escape(extra["designator"])} 上拉电阻。</div></div>
 <h2>Diff 六桶统计</h2>
-{table([label for label, _ in buckets], [[counts[key] for _, key in buckets]])}
+<dl class="buckets">{cards}</dl>
 <div class="caution"><b>{escape(alert["code"])}</b><br>{escape(alert["message"])}</div></article>
 <article>{title("Unified Diff",f'<samp>+{diff["patch_lines_added"]} / −{diff["patch_lines_removed"]}</samp>')}
 <p>board_pins.patch · 仅供审阅，请勿直接用于打样或上电。</p>
@@ -358,6 +388,16 @@ tbody tr:hover{background:#1b2a39}
 .matrix td{padding:13px 6px}
 .matrix td:nth-child(-n+2){white-space:nowrap}
 .matrix td:last-child{font-size:13px}
+.samples{font-size:14px;min-width:820px}
+.samples td:nth-child(-n+4){white-space:nowrap;font:13px var(--mono)}
+.samples td:nth-child(4){color:var(--green)}
+.samples td:nth-child(5){min-width:150px}
+.buckets{display:grid;grid-template-columns:repeat(6,1fr);gap:10px}
+.buckets div{padding:12px;background:#0a141f;border-radius:9px;color:var(--muted);font-size:14px}
+.buckets dd{margin:4px 0 0;font:bold 24px var(--mono);color:var(--text)}
+.buckets div:first-child dd{color:#ffadb3}
+.buckets div:nth-child(2) dd{color:var(--amber)}
+.buckets div:last-child dd{color:var(--muted)}
 pre{font:14px/1.7 var(--mono);background:#080f19;color:#cedff2;border-radius:8px;
  border:1px solid var(--line);margin:12px 0 0;padding:16px;max-height:470px;tab-size:4}
 #report,#config,#response,footer pre{white-space:pre-wrap}
@@ -387,6 +427,7 @@ footer .row{margin-top:20px}
 #notice{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#e8fff5;
  color:#0c2420;padding:12px 20px;border-radius:8px;z-index:2}
 @media(max-width:1000px){
+ .buckets{grid-template-columns:repeat(3,1fr)}
  .split{grid-template-columns:minmax(0,1fr)}
  .hero{grid-template-columns:1.1fr 1fr;padding:20px}
  header>div{flex-wrap:wrap;padding:14px 0}
@@ -400,6 +441,7 @@ footer .row{margin-top:20px}
  nav button{flex-direction:column;font-size:13px;gap:5px;padding:10px 0}
 }
 @media(max-width:600px){
+ .buckets{grid-template-columns:repeat(2,1fr)}
  body{font-size:14px}
  .brand{font-size:19px;gap:7px}
  .brand svg{width:32px;height:32px}
@@ -546,7 +588,11 @@ aria-selected="{str(index == 0).lower()}" tabindex="{-1 if index else 0}">
 <a href="{REPO}">GitHub 仓库 ↗</a></div>
 <div class="row"><small>本地复现 · PowerShell 7 / Python 3.10+ / Git</small>{copy_button("commands","复制命令")}</div>
 {code(commands,"commands")}
-<p>v0.2.1 开发快照 · 375 项单测 · L4 增加 ESP32 五系启动脚与 STM32 / CH32V 5 V 上拉人工核查提醒。</p>
+<div class="row"><h2>pinbridge doctor · 零弹窗离线诊断</h2>{copy_button("doctor-cmd","复制命令")}</div>
+<p>在仓库根目录设置 PYTHONPATH=src 后运行。零第三方依赖，仅静态检查可选工具链与 MCP stdio 能力，不拉起 lceda-pro 客户端。</p>
+{code("python -m pinbridge_eda doctor --json","doctor-cmd")}
+<p>v0.2.1 开发快照 · Wave 1 + Wave 2 · topology/、web/services/、firmware/ 三大模块化子包</p>
+<p>6 套公开样例 · 390 项单测 · pinbridge doctor · Diff 6 桶统计 · L4 硬件约束初筛</p>
 <p>本页展示公开样例的构建快照，交互全部在浏览器内完成。外部链接需联网。</p></footer>
 <div id="notice" role="status" hidden></div>
 <script>{JS}</script></body></html>

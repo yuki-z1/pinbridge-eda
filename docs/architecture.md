@@ -1,6 +1,6 @@
 # PinBridge-EDA 系统分层架构说明
 
-> 以 `969859f` 为代码基线。离线分析和固件草稿生成可独立运行，编辑器联动与模型调用按需开启。
+> 本文描述 Wave 1 与 Wave 2 合并后的架构。离线分析和固件草稿生成可独立运行，编辑器联动与模型调用按需开启。
 
 ## 1. 设计原则
 
@@ -13,7 +13,7 @@
 ```text
 +-------------------------------------------------------------------+
 | 5. 交互与交付层                                                   |
-|    - 独立 CLI Agent（pinbridge: probe / pcb-view / analyze /      |
+|    - pinbridge CLI（doctor / probe / pcb-view / analyze /         |
 |      generate / verify / diff / highlight / bench / web / mcp）   |
 |    - 零依赖本地网页工作台（src/pinbridge_eda/web/）               |
 |    - 标准 Agent Skill（skills/pinbridge-eda/SKILL.md）            |
@@ -23,8 +23,9 @@
 +-------------------------------------------------------------------+
 | 4. AI 推理、固件生成与门禁验证层                                  |
 |    - llm_client.py：多厂商适配、视觉能力判定与带错自修复闭环      |
-|    - firmware_gen.py & hal_adapters.py：board_pins.h / bringup    |
-|      / 五套 HAL 适配 / 7 行分项验证矩阵 / 人话 DRC               |
+|    - web/service.py 薄门面 → web/services/ 工作台服务             |
+|    - firmware_gen.py 薄门面 → firmware/ 固件生成与分级门禁        |
+|    - hal_adapters.py：五套 HAL 适配与文件防覆盖保护              |
 |    - verifier.py：@pinbridge 覆盖、GPIO 三元组、C 编译与约束门禁  |
 |    - l4_pin_constraints.py：L4 确定性硬件引脚约束初筛             |
 |    - pin_overrides.py：工程外五元组引脚确认持久化                 |
@@ -56,7 +57,11 @@
 4. **固件生成**：使用本地模板或按需调用模型生成 `board_pins.h`、最小自检固件与人话解读报告，并经过确定性一致性断言。
 5. **编辑器联动验收（可选）**：将异常器件或关注外设的 `primitiveId` 传给 `SCH_SelectControl.doSelectPrimitives()` / `doCrossProbeSelect()`，在嘉立创EDA 画布中实时高亮定位。
 
-## 4. 拓扑兼容门面与六个实现模块
+## 4. 三大核心模块化架构（`topology/` + `web/services/` + `firmware/`）
+
+CLI、MCP 与工作台沿用原有 Python 导入路径。工作台由 `web/server.py` 接收请求，`web/service.py` 薄门面把业务处理交给 `web/services/`。生成固件时，服务通过 `firmware_gen.py` 薄门面调用 `firmware/`，复用拓扑分析与校验逻辑。
+
+### 4.1 网表与诊断 · `topology/`
 
 [`topology_engine.py`](../src/pinbridge_eda/topology_engine.py) 保留原有导入路径和 `main()` 入口。它显式重新导出 `analyze_project`、历史辅助函数、正则和常量，调用方无需更改导入。具体实现位于 [`topology/`](../src/pinbridge_eda/topology/)。
 
@@ -69,9 +74,37 @@
 | `diagnostics_rules.py` | 检查原理图连接、封装脚数、物料完整性与电气风险 |
 | `project_analysis.py` | 由 `analyze_project` 汇总拓扑、诊断、PCB 网表一致性、布局预览与通电前审查 |
 
+### 4.2 工作台服务 · `web/services/`
+
+| 模块 | 职责 |
+| --- | --- |
+| `environment.py` | 提供本机工具状态、工程入口与可选的编辑器探测 |
+| `models_store.py` | 管理模型配置与模型发现，向页面返回脱敏状态 |
+| `analysis_pcb.py` | 组织工程体检、诊断卡片、PCB 布局检查与 SVG 预览 |
+| `firmware_pipeline.py` | 调度固件生成和校验，返回草稿、L4 初筛结果与分项验证矩阵 |
+| `export_diff_bridge.py` | 导出产物，汇总改版差异、补丁和画布高亮操作 |
+| `_facade_deps.py` | 解析服务门面提供的依赖和仓库根目录 |
+
+体检页从 `/api/generate` 读取 `l4_constraints`，也兼容 `verification_breakdown.hardware_constraints`。徽章区分冲突、待人工确认与通过，悬停可查看规则说明。改版页保留原有四张 KPI 卡，在下方独立显示 `/api/diff` 的 `summary_counts`。缺少相应结果时隐藏新增徽章。
+
+### 4.3 固件生成 · `firmware/`
+
+| 模块 | 职责 |
+| --- | --- |
+| `storage_and_gate.py` | 检查输出条件、处理写入错误和阻断原因 |
+| `topology_plan.py` | 根据主控引脚、网络角色与极性组织映射和自检计划 |
+| `renderers.py` | 渲染 `board_pins.h`、`bringup_test.c` 和中文报告 |
+| `pipeline.py` | 编排生成、HAL 适配和校验，汇总文件清单与七行分项验证矩阵 |
+| `_facade_deps.py` | 解析固件门面提供的依赖，保持调用入口兼容 |
+
+网表覆盖率、L4 硬件约束、目标 SDK 构建与实板验证分别记录。即使信号脚全部覆盖，启动脚电平等风险仍需人工复核。
+
 ## 5. GitHub Pages 静态展台
 
-1. 在仓库根目录运行 `python scripts/build_pages_demo.py`。[构建脚本](../scripts/build_pages_demo.py) 从 `src/` 导入本地模块，在临时目录生成样例 01 的固件和样例 02 的阻断报告，计算样例 03 的 Diff，渲染样例 04 的整板与局部 SVG。
+1. 在仓库根目录运行 `python scripts/build_pages_demo.py`。[构建脚本](../scripts/build_pages_demo.py) 在临时目录生成样例 01 的固件和样例 02 的阻断报告，计算样例 03 的 Diff，渲染样例 04 的整板与局部 SVG，并为样例 05、06 分别生成 CH32 和 ESP32 草稿。
+   - **正常板体检**展示 05 的 `ch32v`（10/10）和 06 的 `esp32_classic`（8/8）信号脚覆盖率、L4 冲突与提醒。构建时检查 `esp32_hal.c` 中 GPIO34 的 `can_output=0` 映射及输出初始化、写电平拦截。05、06 是纯手写 MIT 教学与门禁验证样例，禁止直接打样或通电。
+   - **改版 Diff**从 `summary_counts` 读取 6 桶统计，分别展示高风险换脚、料号失配、立创 C 码变更、封装变更、阻容值变更和已忽略平移。
+   - **页脚**提供 `pinbridge doctor` 零弹窗离线诊断命令。用户在本地运行 `python -m pinbridge_eda doctor --json` 即可静态检查可选工具链和 MCP stdio 能力，无需拉起 `lceda-pro`。展台只提供命令文本，构建时不采集本机诊断输出。
 2. 构建时读取脱敏的评测和硬件记录，分开展示路径 A、路径 B 与各板验证等级。样例的 C 检查只展示公共静态结果，避免宿主编译器差异影响页面。写入前检查私有路径和凭据特征。
 3. [`site/index.html`](../site/index.html) 内联 CSS、JavaScript 和 SVG。标签切换、局部图查看与复制均在浏览器内完成，无外部 CDN 或运行时 API 请求。页面只展示构建快照，不能分析访客工程。
 4. [CI](../.github/workflows/ci.yml) 使用 `--output`（等价于 `--output-dir`）指定临时目录，将新生成的 `index.html` 与仓库文件逐字节比较。样例或构建逻辑改变时需同步重建。CI 不负责发布。
