@@ -629,13 +629,17 @@ def _parse_embedded_footprint(rows: list[tuple[dict[str, Any], Any]]) -> tuple[s
 
 def parse_log_document(path: str | Path) -> ParsedLogDocument:
     """解析单个 V3/V4 日志容器文档并应用按 DOCHEAD 分段、ticket 合并与删除规则。"""
-    file_path = Path(path)
+    return _parse_log_pages(Path(path))[-1]
+
+
+def _parse_log_pages(file_path: Path) -> list[ParsedLogDocument]:
+    """Keep PCB pages separate while sharing the container's embedded library."""
     doc = ParsedLogDocument(path=str(file_path))
 
     sub_docs: list[list[tuple[dict[str, Any], Any]]] = []
     current_rows: list[tuple[dict[str, Any], Any]] | None = None
 
-    with file_path.open("r", encoding="utf-8", errors="replace") as fh:
+    with file_path.open("r", encoding="utf-8-sig", errors="replace") as fh:
         for line_no, raw_line in enumerate(fh, start=1):
             stripped = raw_line.strip()
             if not stripped:
@@ -716,10 +720,23 @@ def parse_log_document(path: str | Path) -> ParsedLogDocument:
                 current_rows.append((outer, inner))
 
     if not sub_docs:
-        return doc
+        return [doc]
 
-    doc.embedded_doc_count = max(0, len(sub_docs) - 1)
-    for sub_rows in sub_docs[:-1]:
+    pages = []
+    embedded = []
+    if file_path.suffix.lower() == ".epcb2":
+        for rows in sub_docs:
+            head, data = rows[0]
+            if (head.get("type") == "DOCHEAD" and isinstance(data, dict)
+                    and str(data.get("docType")).upper() == "PCB"):
+                pages.append(rows)
+            else:
+                embedded.append(rows)
+    if not pages:
+        embedded, pages = sub_docs[:-1], sub_docs[-1:]
+
+    doc.embedded_doc_count = len(embedded)
+    for sub_rows in embedded:
         sym_entry = _parse_embedded_symbol(sub_rows)
         if sym_entry:
             sym_uuid, sym_info = sym_entry
@@ -735,8 +752,18 @@ def parse_log_document(path: str | Path) -> ParsedLogDocument:
             fp_uuid, fp_info = fp_entry
             doc.embedded_footprints[fp_uuid] = fp_info
 
-    # 最后一个子文档为该容器的主文档（如 SCH_PAGE / PCB / PANEL）
-    main_deleted, latest_state = _merge_subdoc_records(sub_docs[-1])
+    result = []
+    for rows in pages[:-1]:
+        page = ParsedLogDocument(path=doc.path, embedded_doc_count=doc.embedded_doc_count,
+                                 embedded_symbols=doc.embedded_symbols, embedded_devices=doc.embedded_devices,
+                                 embedded_footprints=doc.embedded_footprints)
+        result.append(_parse_main_document(page, rows))
+    result.append(_parse_main_document(doc, pages[-1]))
+    return result
+
+
+def _parse_main_document(doc: ParsedLogDocument, rows: list[tuple[dict[str, Any], Any]]) -> ParsedLogDocument:
+    main_deleted, latest_state = _merge_subdoc_records(rows)
     if main_deleted:
         doc.deleted = True
         return doc
@@ -1275,7 +1302,7 @@ def _parse_eprj3_directory(
 
     index_files = sorted(root_dir.glob("*.eprj3"))
     esch_files = sorted(root_dir.glob("sch/*/*.esch2"))
-    epcb_files = sorted(root_dir.glob("pcb/*.epcb2"))
+    epcb_files = sorted((root_dir / "pcb").rglob("*.epcb2"))
     epan_files = sorted(root_dir.glob("panel/*.epan2"))
 
     project_meta: dict[str, Any] = {}
@@ -1328,16 +1355,15 @@ def _parse_eprj3_directory(
             bound_sch_titles.add(s_name)
             sch_name_to_board[s_name] = b_uid
 
-    pcb_title_to_board: dict[str, str] = {}
-    bound_pcb_titles: set[str] = set()
-    for item in pcb_profile.values():
+    pcb_to_board: dict[str, str] = {}
+    for key, item in pcb_profile.items():
         if not isinstance(item, dict):
             continue
-        b_uid = str(item.get("board") or "").strip()
-        p_title = str(item.get("title") or "").strip()
-        if b_uid in valid_boards and p_title:
-            bound_pcb_titles.add(p_title)
-            pcb_title_to_board[p_title] = b_uid
+        owner = str(item.get("board") or item.get("boardUuid") or item.get("boardId") or "").strip()
+        if owner in valid_boards:
+            for alias in (key, item.get("uuid"), item.get("id"), item.get("title"), item.get("name")):
+                if alias:
+                    pcb_to_board[str(alias).strip()] = owner
 
     schematics: list[dict[str, Any]] = []
     pcbs: list[dict[str, Any]] = []
@@ -1357,20 +1383,22 @@ def _parse_eprj3_directory(
         schematics.append(sch_dict)
 
     for epcb_file in epcb_files:
-        parsed = parse_log_document(epcb_file)
-        warnings.extend(asdict(w) for w in parsed.warnings)
-        if parsed.deleted:
-            continue
-        has_pad_nets = any(rec.get("type") == "PAD_NET" for rec in parsed.records.values())
-        pcb_title = str(parsed.title or "").strip()
-        is_bound_pcb = epcb_file.stem in bound_pcb_titles or (pcb_title and pcb_title in bound_pcb_titles)
-        if bound_pcb_titles and not is_bound_pcb and not parsed.components and not has_pad_nets:
-            continue
-        pcb_dict = parsed.to_dict()
-        matched_board = pcb_title_to_board.get(epcb_file.stem) or pcb_title_to_board.get(pcb_title)
-        if matched_board:
-            pcb_dict["board_uuid"] = matched_board
-        pcbs.append(pcb_dict)
+        for parsed in _parse_log_pages(epcb_file):
+            warnings.extend(asdict(w) for w in parsed.warnings)
+            if parsed.deleted:
+                continue
+            head = next((rec["data"] for rec in parsed.records.values() if rec["type"] == "DOCHEAD"), {})
+            # Prefer the document UUID. Several pages may share a filename or title.
+            matched_board = (pcb_to_board.get(str(head.get("uuid") or ""))
+                             or pcb_to_board.get(parsed.title.strip()) or pcb_to_board.get(epcb_file.stem))
+            if pcb_to_board and not matched_board and not parsed.components and not any(
+                rec["type"] == "PAD_NET" for rec in parsed.records.values()
+            ):
+                continue
+            pcb_dict = parsed.to_dict()
+            if matched_board:
+                pcb_dict["board_uuid"] = matched_board
+            pcbs.append(pcb_dict)
 
     for epan_file in epan_files:
         parsed = parse_log_document(epan_file)
@@ -1389,6 +1417,13 @@ def _parse_eprj3_directory(
 
     selected_board_entry: dict[str, Any] | None = None
     if board is not None and str(board).strip():
+        # PCB-only projects can have named boards without populated schematics.
+        if not active_boards and pcbs:
+            active_boards = [
+                dict(uuid=uid, title=str(item.get("title") or uid), sch_names=set())
+                for uid, item in boards_profile.items() if isinstance(item, dict)
+            ]
+            available_boards = [b["title"] for b in active_boards]
         want_board = str(board).strip().lower()
         for b in active_boards:
             if (
