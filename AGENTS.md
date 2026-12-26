@@ -57,7 +57,7 @@
 
 ### 6.1 Python 运行环境与标准测试命令
 - **Python 运行环境**：零第三方依赖（见 [pyproject.toml](pyproject.toml)，`dependencies = []`、`requires-python >= 3.10`）；测试统一使用标准库 `unittest`（未依赖 `pytest`），直接通过 `python`（Linux/macOS 可用 `python3`）配合 `PYTHONPATH` 运行。
-- **一键全量单测**（在主仓库根目录或 Worktree 根目录执行；当前回归基线为 **27 个测试模块共 `538/538` 项通过**）：
+- 在主仓库或 Worktree 根目录执行**全量单测**。当前 28 个测试模块共 560 项，验收要求 **`560/560`**。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
   ```powershell
   $env:PYTHONPATH = "$PWD\src"
   python -m unittest discover -s tests -p "test_*.py" -v
@@ -68,6 +68,7 @@
   - CLI 参数与输出契约回归：`python -m unittest discover -s tests -p "test_cli.py" -v`
   - PCB 布局检查与 SVG 渲染回归：`python -m unittest discover -s tests -p "test_pcb_layout.py" -v`
   - 网页工作台接口回归：`python -m unittest discover -s tests -p "test_web_server.py" -v`
+  - 主控引脚连接预演用 `python -m unittest discover -s tests -p "test_pinout_preview.py" -v`，展台用 `python -m unittest discover -s tests -p "test_pages_demo.py" -v`。
 
 ### 6.2 核心模块职责地图
 - **工程解析器**：
@@ -80,6 +81,7 @@
   - `src/pinbridge_eda/l4_pin_constraints.py`：L4 确定性硬件引脚约束初筛（**24 个具名家族**声明式规则表：经典 ESP32 / S2 / S3 / C3 / C6 / H2 / P4、STM32 通用 / G0 / F4 / H7、GD32F30x / F4xx、AT32F4xx、TI MSPM0、CH32V 通用 / V00x / V103 / V30x、STC89 / 8051、STC8H / G / A 与 STC32G、ATmega328、RP2040 / 2350、nRF52，外加 `generic_pin_name_only` 回退）
   - `src/pinbridge_eda/mcp_server.py`：零依赖标准 stdio MCP Server（JSON-RPC 2.0，兼容 NDJSON 与 `Content-Length` 双帧，6 工具 + 3 Prompt + 原工程只读隔离守卫）
   - `src/pinbridge_eda/pin_overrides.py`：工程外五元组引脚确认持久化（改版变化自动失效重提示）
+  - `src/pinbridge_eda/pinout_preview.py` 从已连接的非电源脚、极性、同网器件和 L4 / 原理图诊断生成逐脚说明及 SVG。工作台 `/api/analyze` 的 `pinout_preview` 应用有效确认记录并保留原始 `analysis`，展台复用样例 01、06。SVG 禁用 ID、脚本和外部引用。逻辑连接预演不替代人工上电核验。
   - `src/pinbridge_eda/verifier.py`：`@pinbridge` 网表一致性门禁与宿主 C 编译器/静态语法校验
   - `src/pinbridge_eda/diff_engine.py`：V1/V2 工程语义 Diff 与补丁生成
   - `src/pinbridge_eda/eda_bridge.py` & `src/pinbridge_eda/cli_probe.py`：`lceda-pro` CLI 探测、会话与画布高亮

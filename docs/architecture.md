@@ -80,12 +80,22 @@ CLI、MCP 与工作台沿用原有 Python 导入路径。工作台由 `web/serve
 | --- | --- |
 | `environment.py` | 提供本机工具状态、工程入口与可选的编辑器探测 |
 | `models_store.py` | 管理模型配置与模型发现，向页面返回脱敏状态 |
-| `analysis_pcb.py` | 组织工程体检、诊断卡片、PCB 布局检查与 SVG 预览 |
+| `analysis_pcb.py` | 组织工程体检、诊断卡片、引脚连接预演、PCB 布局检查与 SVG 预览 |
 | `firmware_pipeline.py` | 调度固件生成和校验，返回草稿、L4 初筛结果与分项验证矩阵 |
 | `export_diff_bridge.py` | 导出产物，汇总改版差异、补丁和画布高亮操作 |
 | `_facade_deps.py` | 解析服务门面提供的依赖和仓库根目录 |
 
 体检页从 `/api/generate` 读取 `l4_constraints`，也兼容 `verification_breakdown.hardware_constraints`。徽章区分冲突、待人工确认与通过，悬停可查看规则说明。改版页保留原有四张 KPI 卡，在下方独立显示 `/api/diff` 的 `summary_counts`。缺少相应结果时隐藏新增徽章。
+
+#### 主控引脚-外设连接预演
+
+`/api/analyze` 在 `analysis` 旁返回 `pinout_preview`。`run_analyze` 只读取一次引脚确认记录，供确认表和预演共用。预演使用五元组匹配后的分析副本，保留原始分析对象。工作台的定位按钮只高亮本地画布。
+
+[`pinout_preview.py`](../src/pinbridge_eda/pinout_preview.py) 用标准库生成逐脚说明、统计和自包含 SVG。它按自然脚号排列已连接的非电源脚，沿用固件宏命名，合并 L4 结果与按网络或位号加脚号匹配的原理图诊断。每脚只计一次，优先级依次为禁止输出或冲突、提醒、专用保护、总线、常规外设、其他信号。`l4_risk_count` 包含原理图提醒和纯输入限制，不能直接当作 L4 错误数。
+
+缺原理图、无主控或无信号时，`available=false`，`reason_zh` 说明原因。图中左右位置仅用于排版。
+
+> 基于当前图纸网表的逻辑连接预演 · 非物理/SPICE 仿真，不替代人工上电核验
 
 ### 4.3 固件生成 · `firmware/`
 
@@ -103,10 +113,11 @@ CLI、MCP 与工作台沿用原有 Python 导入路径。工作台由 `web/serve
 
 1. 在仓库根目录运行 `python scripts/build_pages_demo.py`。[构建脚本](../scripts/build_pages_demo.py) 在临时目录生成样例 01 的固件和样例 02 的阻断报告，计算样例 03 的 Diff，渲染样例 04 的整板与局部 SVG，并为样例 05、06 分别生成 CH32 和 ESP32 草稿。
    - **正常板体检**展示 05 的 `ch32v`（10/10）和 06 的 `esp32_classic`（8/8）信号脚覆盖率、L4 冲突与提醒。构建时检查 `esp32_hal.c` 中 GPIO34 的 `can_output=0` 映射及输出初始化、写电平拦截。05、06 是纯手写 MIT 教学与门禁验证样例，禁止直接打样或通电。
+   - **连接预演**复用样例 01 和 06 的分析结果。内嵌 SVG 无节点 ID，逐脚详情保存在各视图的 `data-*` 属性中，由页面唯一的脚本处理切换、点击和键盘选择。
    - **改版 Diff**从 `summary_counts` 读取 6 桶统计，分别展示高风险换脚、料号失配、立创 C 码变更、封装变更、阻容值变更和已忽略平移。
    - **页脚**提供 `pinbridge doctor` 零弹窗离线诊断命令。用户在本地运行 `python -m pinbridge_eda doctor --json` 即可静态检查可选工具链和 MCP stdio 能力，无需拉起 `lceda-pro`。展台只提供命令文本，构建时不采集本机诊断输出。
 2. 构建时读取脱敏的评测和硬件记录，分开展示路径 A、路径 B 与各板验证等级。样例的 C 检查只展示公共静态结果，避免宿主编译器差异影响页面。写入前检查私有路径和凭据特征。
 3. [`site/index.html`](../site/index.html) 内联 CSS、JavaScript 和 SVG。标签切换、局部图查看与复制均在浏览器内完成，无外部 CDN 或运行时 API 请求。页面只展示构建快照，不能分析访客工程。
 4. [CI](../.github/workflows/ci.yml) 使用 `--output`（等价于 `--output-dir`）指定临时目录，将新生成的 `index.html` 与仓库文件逐字节比较。样例或构建逻辑改变时需同步重建。CI 不负责发布。
 
-编译、链接与实板验证的适用范围见[已知限制](KNOWN_LIMITATIONS.md)。
+全量回归含 28 个测试模块，验收目标为 `560/560`。其中 `test_pinout_preview.py` 有 20 项，`test_pages_demo.py` 有 17 项。实测结果见[验收表](acceptance_matrix.md)。编译、链接与实板验证的适用范围见[已知限制](KNOWN_LIMITATIONS.md)。

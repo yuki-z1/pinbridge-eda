@@ -22,6 +22,7 @@ from pinbridge_eda.firmware_gen import generate_firmware_bundle
 from pinbridge_eda.l4_pin_constraints import list_supported_l4_profiles
 from pinbridge_eda.mcp_server import handle_rpc_request
 from pinbridge_eda.pcb_layout import inspect_and_render_pcb_layout
+from pinbridge_eda.pinout_preview import PINOUT_DISCLAIMER_ZH, build_pinout_preview
 
 
 def read(path):
@@ -140,6 +141,7 @@ def mcp_panel():
 
 def cross_chip_samples(tmp):
     rows = []
+    esp_analysis = None
     for sample, target in (("05_riscv_ch32v203_board", "ch32"), ("06_esp32_strapping_demo", "esp32")):
         result = generate_firmware_bundle(EXAMPLES / sample, tmp / sample, hal_target=target)
         require(result["ok"], f"{sample} failed to generate")
@@ -153,6 +155,7 @@ def cross_chip_samples(tmp):
         require(hal_file.is_file() and hal_file.name == f"{target}_hal.c", f"{sample} missing HAL source")
         hal = f"已生成 {hal_file.name}"
         if target == "esp32":
+            esp_analysis = result["analysis"]
             source = read(hal_file)
             require(re.search(r'\{\s*PIN_KEY_USER_NUM,\s*GPIO_NUM_34,\s*0,\s*"KEY_USER"\s*\}', source)
                     and "if (is_output && !entry->can_output) { return PINBRIDGE_ERR_INVALID_PIN; }" in source
@@ -161,10 +164,43 @@ def cross_chip_samples(tmp):
             hal = "esp32_hal.c · GPIO34 纯输入，can_output=0，拒绝输出初始化与写电平"
         rows.append((sample, result["analysis"]["mcu"]["name"], verification["coverage_display"],
                      l4["profile_id"], summary, hal))
-    return f'''<article>{title("跨芯片样例 · L4 硬件约束")}
+    panel = f'''<article>{title("跨芯片样例 · L4 硬件约束")}
 <p class="warning"><strong>纯手写 MIT 教学与门禁验证样例，禁止直接打样或通电</strong></p>
 {table(["公开样例", "主控", "信号脚覆盖", "L4 规则集", "初筛结果", "HAL 草稿"], rows, "samples")}
 <p>样例 06 的 Strapping 提醒需人工复核启动采样电平。覆盖率仅反映网表一致性，未执行实板测试。</p></article>'''
+    return panel, esp_analysis
+
+
+def pinout_showcase(stm_analysis, esp_analysis):
+    buttons, views = [], []
+    for key, analysis in (("stm32", stm_analysis), ("esp32", esp_analysis)):
+        preview = build_pinout_preview(analysis)
+        require(preview["available"], preview["reason_zh"])
+        pressed = "true" if key == "stm32" else "false"
+        buttons.append(f'<button data-view="pinout-{key}" aria-pressed="{pressed}">'
+                       f'{escape(analysis["mcu"]["name"])}</button>')
+        stats = preview["stats"]
+        chips = "".join(f"<span>{label} {stats[field]}</span>" for field, label in (
+            ("total_signals", "已连信号"), ("peripheral_count", "外设 / GPIO"),
+            ("bus_count", "总线"), ("protected_count", "专用保护"), ("l4_risk_count", "提醒 / 风险")))
+        rows = []
+        for pin in preview["items"]:
+            fields = {"name": f'{pin["pin_num"]} · {pin["pin_name"]} · {pin["net_name"]}',
+                      "behavior": pin["behavior_zh"], "detail": pin["detail_zh"],
+                      "macro": pin["macro_hint"], "action": pin["action_hint_zh"]}
+            attrs = " ".join(f'data-{k}="{escape(v)}"' for k, v in fields.items())
+            rows.append(f'<li data-pin="{escape(pin["pin_num"])}" {attrs}></li>')
+        views.append(f'''<div class="pinout-view" id="pinout-{key}"{" hidden" if key == "esp32" else ""}>
+<div class="pinout-stats">{chips}</div>
+<div class="pinout-grid"><div class="scroll">{svg_markup(preview["svg"])}</div>
+<div class="pinout-detail inset" aria-live="polite">
+<samp data-field="name"></samp><strong data-field="behavior"></strong><p data-field="detail"></p>
+<code data-field="macro"></code><p data-field="action"></p></div></div>
+<ul hidden>{"".join(rows)}</ul></div>''')
+    return f'''<article class="switcher pinout-showcase" id="pinout-showcase">
+{title("主控引脚-外设连接预演", "<small>点击引脚或按回车、空格查看接线</small>")}
+<p class="warning">{escape(PINOUT_DISCLAIMER_ZH)}</p>
+<div class="options">{"".join(buttons)}</div>{"".join(views)}</article>'''
 
 
 def normal_board(tmp):
@@ -176,6 +212,7 @@ def normal_board(tmp):
     pins = [p for p in mcu["pins"] if p["net"] and p["role"] != "POWER"]
     require(len(pins) == result["verification"]["checked_pins"] == 14, "Pin count changed")
     require(a["diagnostics"]["issue_count"] == 0, "Unexpected diagnostic")
+    cross_panel, esp_analysis = cross_chip_samples(tmp)
     rows = [(p["pin_num"], p["pin_name"], p["net"], p["role"],
              "GPIO" if p["software_gpio"] else "专用") for p in pins]
     return f'''<article class="hero split"><div>
@@ -186,12 +223,13 @@ def normal_board(tmp):
 <p class="warning">草稿可生成 ≠ 硬件可安全通电。请人工核验数据手册与供电设计。</p>
 <div class="actions"><a class="primary" href="#hal">查看 HAL 代码 ↓</a>{copy_button("config","复制 MCP 配置")}</div>
 </div><div class="diagram">{schematic(pins)}<small>信号逻辑示意 · 非物理脚位图</small></div></article>
+{pinout_showcase(a, esp_analysis)}
 <div class="split"><article>{title("信号脚映射", "<small>U1 · LQFP-48</small>")}
 {table(["脚号","引脚","网络","功能","类型"], rows, "pins")}
 <p>专用脚仅保留网表锚点，不执行 GPIO 操作。电源脚与未连接脚不计入覆盖率。</p></article>
 <article>{title("分项可信度矩阵", "<small>GENERIC · 07</small>")}{matrix(result)}
 <p>此板未含 PCB，未执行原生 ERC / DRC。未联网核验原厂数据手册，待人工确认。</p></article></div>
-{cross_chip_samples(tmp)}{hal_panel(a)}{mcp_panel()}'''
+{cross_panel}{hal_panel(a)}{mcp_panel()}'''
 
 
 def faulty_board(tmp):
@@ -242,11 +280,16 @@ U1.{move["from_pin"]} → U1.{move["to_pin"]}，新增 {escape(net["net"])} 和 
 <pre class="patch" tabindex="0">{lines}</pre></article>'''
 
 
-def svg(path):
+def svg_markup(markup):
     # Only the local renderer supplies markup. Strip the XML declaration and namespace.
-    image = read(path).split("?>")[-1].strip().replace(' xmlns="http://www.w3.org/2000/svg"', "")
-    require(image.startswith("<svg ") and not re.search(r"(?i)<script|\bon\w+=|href=", image), "Unsafe SVG")
+    image = re.sub(r"^\s*<\?xml[^>]*\?>", "", markup).strip().replace(' xmlns="http://www.w3.org/2000/svg"', "")
+    require(image.startswith("<svg ") and not re.search(
+        r"(?i)<script|\b(?:on\w+|href|src|id)\s*=|url\s*\(", image), "Unsafe SVG")
     return image
+
+
+def svg(path):
+    return svg_markup(read(path))
 
 
 def layout(tmp):
@@ -388,6 +431,20 @@ article>p:last-child{margin-bottom:0}
 .chip{display:block;width:100%;font:600 15px var(--mono)}
 .copy:before{content:"";width:10px;height:12px;border:1.5px solid;border-radius:2px;box-shadow:-3px -3px 0 -1px #172536,-3px -3px 0 0 currentColor}
 .scroll,pre{overflow:auto;scrollbar-color:#43576c #0b131e}
+.pinout-stats{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}
+.pinout-stats span{padding:3px 11px;border:1px solid #34485e;border-radius:20px;color:#c7d9ed;font-size:13px}
+.pinout-grid{display:grid;grid-template-columns:minmax(0,1fr) 278px;gap:16px;align-items:start}
+.pb-pinout-svg{display:block;width:100%;min-width:790px;height:auto}
+.pb-pin-node{cursor:pointer}
+.pb-pin-node:hover .pb-pin-card{fill:#213a55}
+.pb-pin-node:is(.is-selected,:focus-visible) .pb-pin-card{stroke-width:2.8;fill:#243d59}
+.pb-pin-node:focus,.pb-pin-node:focus-visible{outline:none}
+.pb-pin-node:focus-visible .pb-pin-card{filter:drop-shadow(0 0 6px rgba(255,255,255,.35))}
+.pinout-detail{display:grid;gap:12px;border:1px solid var(--line)}
+.pinout-detail p{margin:0}
+.pinout-detail code{font:13px/1.6 var(--mono);background:var(--panel);padding:8px;border-radius:6px}
+.pinout-detail strong{font-size:17px}
+@media(max-width:1180px){.pinout-grid{grid-template-columns:minmax(0,1fr)}}
 table{border-collapse:collapse;width:100%;font-size:14px;text-align:left}
 th,td{padding:8px;border-bottom:1px solid var(--line)}
 th{color:#a5b9d0;background:#162333;font-weight:500}
@@ -512,6 +569,30 @@ for (const group of document.querySelectorAll('.switcher')) {
     };
   }
 }
+for (const view of document.querySelectorAll('.pinout-view')) {
+  const pins = [...view.querySelectorAll('[data-pin-num]')];
+  const rows = new Map([...view.querySelectorAll('[data-pin]')].map(row => [row.dataset.pin, row.dataset]));
+  function showPin(pin) {
+    const info = rows.get(pin.dataset.pinNum);
+    for (const node of pins) {
+      node.classList.toggle('is-selected', node === pin);
+      node.setAttribute('aria-pressed', node === pin);
+    }
+    for (const field of view.querySelectorAll('[data-field]')) {
+      field.textContent = info[field.dataset.field];
+    }
+  }
+  for (const pin of pins) {
+    pin.onclick = () => showPin(pin);
+    pin.onkeydown = event => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        showPin(pin);
+      }
+    };
+  }
+  showPin(pins.find(pin => ['forbidden', 'warning'].includes(pin.dataset.category)) || pins[0]);
+}
 // Also let visitors tap either finding directly in the board drawing.
 const board = document.querySelector('#overview svg svg');
 for (const button of document.querySelectorAll('[data-x]')) {
@@ -601,7 +682,7 @@ aria-selected="{str(index == 0).lower()}" tabindex="{-1 if index else 0}">
 <p>在仓库根目录设置 PYTHONPATH=src 后运行。零第三方依赖，仅静态检查可选工具链与 MCP stdio 能力，不拉起 lceda-pro 客户端。</p>
 {code("python -m pinbridge_eda doctor --json","doctor-cmd")}
 <p>v0.2.1 开发快照 · topology/、web/services/、firmware/ 三大模块化子包</p>
-<p>6 套公开样例 · 538 项单测 · pinbridge doctor · Diff 6 桶统计 · L4 规则库覆盖 {len(list_supported_l4_profiles())} 个 MCU 家族/子系</p>
+<p>6 套公开样例 · 560 项单测 · pinbridge doctor · Diff 6 桶统计 · L4 规则库覆盖 {len(list_supported_l4_profiles())} 个 MCU 家族/子系</p>
 <p>运行 <code>analyze --compact --json</code> 可查看与 MCP 一致的 <code>l4_summary</code>。引脚复用与耐压请按具体料号复核。</p>
 <p>本页展示公开样例的构建快照，交互全部在浏览器内完成。外部链接需联网。</p></footer>
 <div id="notice" role="status" hidden></div>

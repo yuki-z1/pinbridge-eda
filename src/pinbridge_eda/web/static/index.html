@@ -126,6 +126,21 @@
             <div class="card" id="savingCard" data-role="smt-summary"></div>
           </div>
         </div>
+        <div class="card pinout-preview-panel hidden" id="pinoutPreviewPanel" data-role="pinout-preview-panel">
+          <div class="pcb-panel-head">
+            <h2>主控引脚-外设连接预演</h2>
+            <span class="chip" id="pinoutPreviewBadge">待加载</span>
+            <button class="btn ghost sm" id="btnPinoutPreviewToggle" type="button" aria-expanded="true" aria-controls="pinoutPreviewBody">收起预演</button>
+          </div>
+          <div id="pinoutPreviewBody">
+            <p class="pinout-preview-note" id="pinoutPreviewDisclaimer"></p>
+            <div class="pinout-preview-stats" id="pinoutPreviewStats"></div>
+            <div class="pinout-preview-grid">
+              <div class="pinout-preview-stage" id="pinoutPreviewStage"></div>
+              <div class="pinout-preview-detail" id="pinoutPreviewDetail" aria-live="polite"></div>
+            </div>
+          </div>
+        </div>
         <div class="card pin-review-panel hidden" id="pinReviewPanel" data-role="pin-review-panel">
           <div class="pcb-panel-head">
             <h2>引脚映射确认表</h2>

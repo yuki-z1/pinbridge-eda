@@ -94,6 +94,40 @@ class PagesDemoTests(unittest.TestCase):
             self.assertIn("pinbridge_gpio_init", source)
         self.assertIn("PINBRIDGE_ERR_NOT_IMPLEMENTED", sources[0])
 
+    def test_pinout_showcase_views_and_safety(self):
+        article = self.page.split('<article class="switcher pinout-showcase" id="pinout-showcase">')[1].split("</article>")[0]
+        self.assertIn("基于当前图纸网表的逻辑连接预演 · 非物理/SPICE 仿真，不替代人工上电核验", article)
+        for key, name, count in (("stm32", "STM32F103C8T6", 14), ("esp32", "ESP32-WROOM-32E", 8)):
+            self.assertIn(f'data-view="pinout-{key}"', article)
+            self.assertIn(f'>{name}</button>', article)
+            view = article.split(f'id="pinout-{key}"')[1].split("</ul>")[0]
+            self.assertIn(f"已连信号 {count}", view)
+            self.assertEqual(view.count('data-pin-num="'), count)
+            self.assertEqual(view.count('data-behavior="'), count)
+            self.assertEqual(view.count('data-macro="'), count)
+            self.assertIn('data-field="action"', view)
+        drawings = re.findall(r'<svg class="pb-pinout-svg".*?</svg>', article, re.S)
+        self.assertEqual(len(drawings), 2)
+        for drawing in drawings:
+            self.assertNotRegex(drawing, r'(?i)\b(?:xmlns|id|on\w+|href|src)\s*=|<script|url\(')
+
+    def test_pinout_interactive_details(self):
+        article = self.page.split('id="pinout-showcase"')[1].split("</article>")[0]
+        self.assertIn("高有效驱动 LED1", article)
+        self.assertIn("GPIO34", article)
+        self.assertIn("ESP32 纯输入脚（禁止输出驱动）", article)
+        self.assertIn("can_output=0", article)
+        self.assertIn('data-pin-num="6" data-category="forbidden"', article)
+        self.assertIn("Strapping 启动敏感脚", article)
+        # Pin numbers are unique within each view, but can repeat between chips.
+        for view in article.split('<div class="pinout-view"')[1:]:
+            pins = re.findall(r'data-pin-num="([^"]+)"', view)
+            self.assertEqual(pins, re.findall(r'<li data-pin="([^"]+)"', view))
+            self.assertEqual(len(set(pins)), len(pins))
+            for field in ("name", "behavior", "macro", "detail", "action"):
+                self.assertIn(f'data-field="{field}"', view)
+                self.assertEqual(view.count(f'data-{field}="'), len(pins))
+
     def test_mcp_request_response_and_config(self):
         config = json.loads(self.pre("config"))["mcpServers"]["pinbridge-eda"]
         self.assertEqual(config["args"][-1], "mcp")
