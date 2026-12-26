@@ -213,13 +213,14 @@ def _xml(value):
 
 
 def _width(text):
-    return sum(1 if c.isascii() else 2 for c in text)
+    # Conservative advances in em for monospace Latin and fallback CJK glyphs.
+    return sum(.75 if c.isascii() else 1.15 for c in text)
 
 
 def _fit(text, units):
     if _width(text) <= units:
         return text
-    remaining = units - 2
+    remaining = units - _width("…")
     for i, c in enumerate(text):
         remaining -= _width(c)
         if remaining < 0:
@@ -227,7 +228,12 @@ def _fit(text, units):
     return text
 
 
-def _text(x, y, value, size, color, *, center=False, bold=False):
+def _text(x, y, value, size, color, *, center=False, bold=False, width=None, min_size=None):
+    if width is not None:
+        if min_size is not None:
+            fit_size = int(2 * width / max(_width(value), 1)) / 2
+            size = max(min_size, min(size, fit_size))
+        value = _fit(value, width / size)
     anchor = "middle" if center else "start"
     weight = 700 if bold else 400
     return (f'<text x="{x}" y="{y}" font-size="{size}" fill="{color}" font-weight="{weight}" '
@@ -249,6 +255,7 @@ def _node(item, right, y):
     summary = item["behavior_zh"]
     title = f"{num} · {name} · {summary} · {item['detail_zh']}"
     protected = not item["software_gpio"]
+    text_width = 290 - 12 - 8 if protected else 316 - 2 * 12
     fill = "#39222e" if category == "forbidden" else "#142437"
     return "".join([
         f'<g class="pb-pin-node" data-pin-num="{_xml(num)}" data-category="{category}" '
@@ -256,12 +263,12 @@ def _node(item, right, y):
         f'<path d="M{edge} {y}H{pad}" stroke="{color}" stroke-width="2"/>',
         f'<rect x="{pad - 5}" y="{y - 8}" width="10" height="16" rx="2" fill="#b9cbe1"/>',
         f'<rect x="{mid - 22}" y="{y - 11}" width="44" height="22" rx="7" fill="#182a40"/>',
-        _text(mid, y + 5, _fit(num, 5), 14, "#f8fafc", center=True, bold=True),
+        _text(mid, y + 5, num, 14, "#f8fafc", center=True, bold=True, width=38, min_size=11),
         f'<rect class="pb-pin-card" x="{x}" y="{y - 21}" width="316" height="42" rx="8" '
         f'stroke="{color}" fill="{fill}"/>',
         f'<circle cx="{edge}" cy="{y}" r="4" fill="{color}"/>',
-        _text(x + 12, y - 4, _fit(name, 34 if protected else 38), 13.5, color, bold=True),
-        _text(x + 12, y + 14, _fit(summary, 38 if protected else 46), 11.5, "#eef5ff"),
+        _text(x + 12, y - 4, name, 13.5, color, bold=True, width=text_width, min_size=12),
+        _text(x + 12, y + 14, summary, 11.5, "#eef5ff", width=text_width, min_size=10),
         _lock(x + 290, y - 9) if protected else "",
         "</g>",
     ])
@@ -273,22 +280,25 @@ def _render(mcu, label, items):
     height = 76 + span + 72
     cy = 88 + span // 2
     model = str(mcu.get("name") or "")
-    size = max(11, min(18, 260 // max(_width(model), 1)))
+    chip_text_width = 176 - 2 * 8
     heading = "主控引脚-外设连接预演"
+    label_width = (1040 - 2 * 24) / 20 - _width(f" · {heading}")
     svg = [
         f'<svg class="pb-pinout-svg" xmlns="http://www.w3.org/2000/svg" role="img" '
         f'aria-label="{_xml(label)} · {heading}" viewBox="0 0 1040 {height}" '
         'font-family="Consolas, monospace">',
         f'<rect width="1040" height="{height}" rx="14" fill="#0a1421"/>',
-        _text(24, 32, f"{_fit(label, 52)} · {heading}", 20, "#f8fafc", bold=True),
+        _text(24, 32, f"{_fit(label, label_width)} · {heading}", 20, "#f8fafc", bold=True),
         _text(24, 60, PINOUT_DISCLAIMER_ZH, 15, "#f5b841"),
         f'<path d="M0 76H1040M0 {height - 48}H1040" stroke="#304562"/>',
         f'<rect x="424" y="88" width="192" height="{span}" rx="13" fill="#202e42" stroke="#657995"/>',
         f'<rect x="432" y="96" width="176" height="{span - 16}" rx="9" fill="#142134"/>',
         '<circle cx="448" cy="112" r="5" fill="#b9cbe1"><title>Pin 1</title></circle>',
-        _text(520, cy - 38, _fit(str(mcu.get("designator") or ""), 10), 24, "#5eead4", center=True, bold=True),
-        _text(520, cy - 5, _fit(model, 260 // size), size, "#f8fafc", center=True, bold=True),
-        _text(520, cy + 21, _fit(str(mcu.get("footprint") or ""), 18), 14, "#b9cbe1", center=True),
+        _text(520, cy - 38, str(mcu.get("designator") or ""), 24, "#5eead4",
+              center=True, bold=True, width=chip_text_width, min_size=18),
+        _text(520, cy - 5, model, 18, "#f8fafc", center=True, bold=True, width=chip_text_width, min_size=10.5),
+        _text(520, cy + 21, str(mcu.get("footprint") or ""), 14, "#b9cbe1",
+              center=True, width=chip_text_width, min_size=11),
         f'<path d="M468 {cy + 36}h104" stroke="#405573"/>',
         _text(520, cy + 61, f"{len(items)} 条已连信号", 14, "#d0deef", center=True),
     ]

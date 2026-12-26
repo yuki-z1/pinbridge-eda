@@ -337,6 +337,8 @@ _USB_HW_TOKENS = (
     "USBD_P",
 )
 _USB_CONNECTOR_PIN_TOKENS = ("DP", "DM", "DP1", "DP2", "DN1", "DN2", "D+", "D-", "USB_DP", "USB_DM", "USBD+", "USBD-")
+_CAN_SIGNAL_RE = re.compile(r"(?<![A-Z0-9])(?:FD)?CAN\d*[_-]?(?:TX|RX)D?(?![A-Z0-9])", re.I)
+_MATRIX_NET_RE = re.compile(r"(?:(?:KEY|KBD|MATRIX)[_-])?[LR]?(?:ROW|COL)[_-]?\d+", re.I)
 _PERIPH_NET_TOKENS = ("LED", "KEY", "BTN", "BUTTON", "PWM", "I2C", "SPI", "UART", "SCL", "SDA", "MOSI", "MISO", "TX", "RX", "GPIO")
 
 
@@ -398,11 +400,14 @@ def _is_esp_chip_enable_pin(pin_name: str, mcu_name: str = "") -> bool:
     return False
 
 
-def _is_crystal_peer(peer: dict[str, Any]) -> bool:
+def _is_crystal_peer(peer: dict[str, Any], net_name: str = "") -> bool:
     des = str(peer.get("designator") or "").strip().upper()
     name = str(peer.get("name") or "").strip().upper()
     pname = str(peer.get("pin_name") or "").strip().upper()
-    if des.startswith(("Y", "X", "XTAL")):
+    if des.startswith(("Y", "XTAL")):
+        return True
+    # X 也常用于连接器。明确的串行时钟网络上仍保留晶振型号和专用脚证据。
+    if des.startswith("X") and not _has_signal_token(net_name.upper(), ("SCK", "SCLK")):
         return True
     if any(k in name for k in ("MHZ", "KHZ", "XTAL", "CRYSTAL", "OSC")):
         return True
@@ -530,7 +535,7 @@ def _is_software_gpio(
 
     if has_clock_alias:
         is_osc_net = _has_hw_token(net_str, _CLOCK_HW_TOKENS + ("OSC", "HSE", "LSE", "XTAL", "CLK"))
-        if is_osc_net or any(_is_crystal_peer(p) for p in peers_list):
+        if is_osc_net or any(_is_crystal_peer(p, net_str) for p in peers_list):
             return False
         if not has_debug_alias:
             return True
@@ -546,7 +551,7 @@ def _is_software_gpio(
 
     if _has_hw_token(net_str, _DEBUG_HW_TOKENS + ("SWD",)) or _has_hw_token(net_str, _CLOCK_HW_TOKENS):
         return False
-    if any(_is_crystal_peer(p) for p in peers_list):
+    if any(_is_crystal_peer(p, net_str) for p in peers_list):
         return False
 
     # 3. USB 专用差分脚（含 PA11/PA12 等具备 GPIO 复用能力的 USB 口）：连向 USB 接口或 USB 差分网络时禁操作
@@ -637,13 +642,15 @@ def _classify_signal_role(
     elif _has_hw_token(combined, _DEBUG_HW_TOKENS + ("SWD",)):
         return "SWD"
     if (_has_hw_token(net_name, _CLOCK_HW_TOKENS + ("OSC", "HSE", "LSE", "XTAL"))
-            or any(_is_crystal_peer(p) for p in peers_list)):
+            or any(_is_crystal_peer(p, net_name) for p in peers_list)):
         return "CLOCK"
     if re.fullmatch(r"N\$\d+", net_name):
         if _has_hw_token(pin_name, _DEBUG_HW_TOKENS):
             return "SWD"
         if _has_hw_token(pin_name, _CLOCK_HW_TOKENS):
             return "CLOCK"
+    if _CAN_SIGNAL_RE.search(net_name) or _CAN_SIGNAL_RE.fullmatch(pin_name or ""):
+        return "CAN"
     if _has_signal_token(combined, ("SCL", "SDA", "I2C")):
         return "I2C"
     if _has_signal_token(combined, ("SCLK", "SCK", "MOSI", "MISO", "SPI", "NSS", "CS", "CSN", "NCS")):
@@ -656,8 +663,15 @@ def _classify_signal_role(
         return "CLOCK"
     if not has_md and _has_hw_token(combined, ("BOOT",)):
         return "RESET_BOOT"
+    if _MATRIX_NET_RE.fullmatch(net_name):
+        # 行列编号本身不代表 LED，也不能把矩阵开关当成独立按键。
+        led_peer = "LED" in peers_upper or any(
+            str(p.get("designator") or "").upper().startswith("D") and "LED" in str(p.get("name") or "").upper()
+            for p in peers_list
+        )
+        return "LED" if led_peer else "GPIO"
     if any(k in combined for k in ("KEY", "BTN", "BUTTON")) or any(p.startswith("SW") for p in peer_designators):
         return "BUTTON"
-    if "LED" in combined or "LED" in peers_upper or any(k in combined for k in ("ROW", "COL")):
+    if "LED" in combined or "LED" in peers_upper:
         return "LED"
     return "GPIO"

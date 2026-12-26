@@ -717,18 +717,25 @@ def run_schematic_diagnostics(
         rail_pin_count = len(rail_pins)
         decoupling_caps: set[str] = set()
         active_loads: set[str] = set()
+        passive_only = True
         for mp in rail_pins:
             mdes = str(mp.get("designator") or "").strip()
             if not mdes or mdes not in grouped_comps_diag:
+                passive_only = False
                 continue
             mc = grouped_comps_diag[mdes]
+            # 仅由接插件、开关和无源支路形成的扇出不按引脚数推断有源负载。
+            if mc["kind"] not in {"CONNECTOR", "SWITCH"} and not (
+                mc["kind"] in {"RESISTOR", "DIODE"} and len(mc["pins"]) == 2
+            ):
+                passive_only = False
             if mc["kind"] in {"IC", "LED"}:
                 active_loads.add(mdes)
             if not _is_ignored_reserved_component(mc, "") and _is_decoupling_capacitor(mc):
                 other_nets = {str(p.get("net") or "") for p in mc["pins"] if p.get("net") and p.get("net") != net_name}
                 if any(_is_ground_net(on) for on in other_nets):
                     decoupling_caps.add(mdes)
-        if not decoupling_caps and (rail_pin_count >= 10 or len(active_loads) >= 3):
+        if not passive_only and not decoupling_caps and (rail_pin_count >= 10 or len(active_loads) >= 3):
             issues.append(
                 {
                     "code": "POWER_RAIL_NO_DECOUPLING",

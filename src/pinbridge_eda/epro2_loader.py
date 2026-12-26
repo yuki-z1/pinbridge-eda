@@ -338,6 +338,83 @@ def _parse_epru_line(line: str) -> tuple[dict[str, Any], Any] | None:
     return outer, inner
 
 
+def _is_hex_session_client(value: Any) -> bool:
+    return isinstance(value, str) and len(value) == 16 and all(c in "0123456789abcdefABCDEF" for c in value)
+
+
+def _merge_repeated_dochead(doc: dict[str, Any], incoming: dict[str, Any]) -> bool:
+    """折叠同一文档的递增日志头与合法正文尾段，拒绝有歧义的引用或正文。"""
+    if doc["docType"] == "BLOB" and doc.get("uuid") == "BLOB" and incoming.get("uuid") == "BLOB":
+        # 不同图元库与主工程各自携带独立的图片 BLOB 分段，合并保留全部 blob ID。
+        doc["lines"].extend(incoming["lines"][1:])
+        doc["records"].extend(incoming["records"][1:])
+        return True
+
+    old = doc["records"][0][0]
+    new = incoming["records"][0][0]
+    before, after = old.get("ticket"), new.get("ticket")
+    if type(before) is not int or before < 0:
+        return False
+
+    def without_ticket(row):
+        return {k: v for k, v in row.items() if k != "ticket"}
+
+    def without_client(head):
+        return {k: v for k, v in head.items() if k != "client"}
+
+    if without_ticket(old) != without_ticket(new):
+        return False
+    # 嘉立创专业版部分导出会在成对递增元数据头后紧跟一条无 ticket 的正文头，
+    # 该正文头可使用独立的 16 位十六进制子会话 client，但其余头字段必须一致。
+    body_tail = "ticket" not in new and doc["docType"] in ("SYMBOL", "FOOTPRINT", "DEVICE", "SCH_PAGE", "PCB")
+    if body_tail:
+        if not doc.get("allow_body_tail"):
+            return False
+        same_client = incoming["head"].get("client") == doc["head"].get("client")
+        if not (same_client or _is_hex_session_client(incoming["head"].get("client"))):
+            return False
+        if not (without_client(incoming["head"]).items() <= without_client(doc["head"]).items()):
+            return False
+    elif type(after) is not int or after <= before or doc["head"] != incoming["head"]:
+        return False
+
+    if body_tail:
+        doc["allow_body_tail"] = False
+        if len(incoming["lines"]) > 1:
+            if not doc.get("meta") and incoming.get("meta"):
+                doc["meta"] = incoming["meta"]
+            existing_body = {
+                (r[0].get("type"), r[0].get("id"))
+                for r in doc["records"][1:]
+                if isinstance(r[0], dict) and r[0].get("type") == "META"
+            }
+            for ln, rec in zip(incoming["lines"][1:], incoming["records"][1:]):
+                if isinstance(rec[0], dict) and rec[0].get("type") == "META" and (rec[0].get("type"), rec[0].get("id")) in existing_body:
+                    continue
+                doc["lines"].append(ln)
+                doc["records"].append(rec)
+            # 若 incoming 含未解析的非 JSON 尾行，保持附加但不覆盖既有 META
+            if len(incoming["lines"]) > len(incoming["records"]):
+                doc["lines"].extend(incoming["lines"][len(incoming["records"]):])
+        return True
+
+    if len(doc["lines"]) > 1 and len(incoming["lines"]) > 1:
+        # 两边都有正文时不能用更大的 ticket 掩盖不同的 META、图元或损坏行。
+        if not (len(doc["lines"]) == len(doc["records"]) == len(incoming["lines"]) == len(incoming["records"])):
+            return False
+        for (a, x), (b, y) in zip(doc["records"][1:], incoming["records"][1:]):
+            if x != y or without_ticket(a) != without_ticket(b):
+                return False
+    doc["allow_body_tail"] = True
+    doc["lines"][0] = incoming["lines"][0]
+    doc["records"][0] = incoming["records"][0]
+    if len(incoming["lines"]) > 1:
+        doc["lines"][1:] = incoming["lines"][1:]
+        doc["records"][1:] = incoming["records"][1:]
+        doc["meta"] = incoming["meta"]
+    return True
+
+
 def unpack_epru_text_to_eprj3_dir(
     epru_text: str,
     out_dir: Path,
@@ -390,6 +467,8 @@ def unpack_epru_text_to_eprj3_dir(
         uid = str(d.get("uuid") or "")
         if dt and uid:
             if (dt, uid) in by_type_uuid:
+                if _merge_repeated_dochead(by_type_uuid[(dt, uid)], d):
+                    continue
                 raise Epro2FormatError(f".epru 存在重复的 {dt} 文档 UUID，无法确定引用。")
             by_type_uuid[(dt, uid)] = d
         by_type.setdefault(dt, []).append(d)

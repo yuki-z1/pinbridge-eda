@@ -5,7 +5,7 @@
 
 | 维度 | 核心指标速览 |
 | :--- | :--- |
-| **零依赖 MIT + 双系统 CI** | 28 个模块、560 项单测，覆盖拓扑、工作台、固件与主控引脚连接预演 |
+| **零依赖 MIT + 双系统 CI** | 29 个模块、570 项单测，覆盖拓扑、工作台、固件、主控引脚连接预演与真实大板回归 |
 | **跨芯片覆盖** | 24 个具名 MCU 家族（覆盖立创梁山派 GD32、地猛星 STM32G0、天猛星 MSPM0、ESP32 全系、CH32V、STC8H/32G 等）、6 套公开样例、5 套独立 HAL 分级真编/实板存证 |
 | **精度与可靠性** | 33 板网表压缩 99.66%、47 页参考板 PCB 疑似重叠误报下降 84.6%、改版 Diff 6 类分级 + 255 组红队对抗 & 10/10 变异全杀 |
 | **多模型双轨实测（严格分账）** | 路径 A（6 厂商 9/9 按量 API 首轮 100% + SDCC 通过）+ 路径 B（8 款编程宿主模型独立目录闭卷留证全员首轮 0 返工 + SDCC 通过，双轨合计覆盖 11 家主流模型厂商） |
@@ -367,7 +367,7 @@ PinBridge-EDA 在 **AI Agent 赛道**采用「**确定性引擎作底座与裁�
 
 ## 跨芯片架构 / 跨板型复用实证
 
-仓外工程仅在本地对照，来源与授权见[第三方声明](THIRD_PARTY_NOTICES.md)。
+仓外工程仅在本地对照，来源与授权见[第三方声明](THIRD_PARTY_NOTICES.md)；16+1 块显式宽松许可开源大板全链路压测与修复账本见[开源硬件实测验证账本](docs/open_hardware_validation.md)。
 
 > 免 `pip install` 复现前置：克隆仓库并在根目录运行下方表格命令前，Windows PowerShell 先执行 `$env:PYTHONPATH = "src"`（CMD 执行 `set PYTHONPATH=src`，macOS/Linux 在命令前加 `PYTHONPATH=src`）。
 
@@ -472,7 +472,7 @@ SYNTAX_FALLBACK: {"ok": true, "compiler": null, "compiler_checked": false, "comp
 
 | 回归范围 | 结果 |
 | --- | --- |
-| 当前回归套件（28 个模块） | 560 项单测，验收目标 `560/560` |
+| 当前回归套件（29 个模块） | 570 项单测，验收目标 `570/570` |
 | 其中红队回归专项（棒 7 核心层 + 棒 9 接口与服务层） | 核心解析 / PCB / Diff / 拓扑 53 项 + 模型客户端 / MCP / 桥接 / 引脚确认 / 固件与 Web 服务 37 项 |
 | 其中七个专项模块 | 主控引脚连接预演 20 项、Pages 展台 17 项、真实 PCB 几何边界 14 项、拓扑结构 1 项、L4 引脚约束 37 项、固件结构 4 项、跨芯片校验边界 39 项 |
 
@@ -538,6 +538,7 @@ pinbridge-eda/
 ├── docs/
 │   ├── assets/                    # README 网页工作台实景截图（无敏感信息）
 │   ├── hardware_validation/       # L5/L6 纯文本脱敏实证日志、JSON 与自动化边界报告（无照片/二进制）
+│   ├── open_hardware_validation.md # 16+1 块宽松许可开源大板全链路只读压测与修复账本（脱敏）
 │   ├── cli_verification.json      # 脱敏 CLI、在线网表/DRC 与画布高亮实测存证
 │   ├── proposal.md                # 项目立项方案与技术规划
 │   ├── acceptance_matrix.md       # 目标验收表（G1-G5）
@@ -604,7 +605,7 @@ pinbridge-eda/
 │               ├── firmware_pipeline.py # 固件生成与校验
 │               ├── export_diff_bridge.py # 导出、改版与画布高亮
 │               └── _facade_deps.py      # 门面依赖解析
-├── tests/                         # 28 个测试模块（560 项单测）
+├── tests/                         # 29 个测试模块（570 项单测）
 ├── .gitignore
 ├── LICENSE                        # MIT 开源协议
 ├── pyproject.toml

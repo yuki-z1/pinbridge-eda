@@ -6,7 +6,7 @@ import math
 import re
 from typing import Any
 
-from .signal_rules import _has_hw_token, _is_ground_net, _is_power_rail_net
+from .signal_rules import _MATRIX_NET_RE, _has_hw_token, _is_ground_net, _is_power_rail_net
 
 _RESERVED_COMP_TOKENS = ("NC", "DNC", "DNP", "DNI", "NM", "NF", "NOPOP", "NO_POP", "UNPOP", "RESERVED", "TESTPOINT")
 
@@ -18,6 +18,8 @@ def _classify_component_kind(comp: dict[str, Any]) -> str:
     is_ic_des = des.startswith(("U", "IC"))
     if des.startswith("LED") or (des.startswith("D") and "LED" in name):
         return "LED"
+    if des.startswith("KEYBOARD") and len(pins) > 2:
+        return "CONNECTOR"
     if des.startswith(("SW", "KEY", "BTN")) or re.match(r"^K\d+$", des) or (
         not is_ic_des and any(k in name for k in ("KEY", "BUTTON", "TACT", "SWITCH"))
     ):
@@ -247,6 +249,9 @@ def _analyze_pin_polarity(
             led_notes.append(f"{label} 另一端连至网络 {other_net}")
 
     def _inspect_switch(comp: dict[str, Any], attach_net: str, attach_pin_num: str, series_res: str | None = None) -> None:
+        # 行列扫描的有效电平取决于对侧驱动，不能从其他触点（如屏蔽地）推断。
+        if _MATRIX_NET_RE.fullmatch(net_name):
+            return
         label = _component_label(comp)
         other_nets: list[str] = []
         for p in comp.get("pins") or []:
