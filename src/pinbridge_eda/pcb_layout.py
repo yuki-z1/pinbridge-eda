@@ -1,7 +1,6 @@
 """Offline PCB geometry in mil, with a right-handed, Y-up board plane."""
 from __future__ import annotations
 
-import json
 import math
 import re
 from collections import defaultdict
@@ -12,10 +11,10 @@ from xml.etree import ElementTree as ET
 
 from .eprj3_parser import (
     _extract_attr_map, _merge_subdoc_records, _resolve_project_root,
-    _rank_active_boards, parse_log_document,
+    _rank_active_boards, _parse_log_pages,
     _strip_inner_line, _to_float as num,
 )
-from .epro2_loader import is_epro2_path, is_legacy_epro_path, open_epro2_as_eprj3_dir
+from .epro2_loader import _footprint_uuid, _load_json, is_epro2_path, is_legacy_epro_path, open_epro2_as_eprj3_dir
 from .llm_client import resolve_model_vision_capability
 
 MIL_PER_MM = 39.37007874
@@ -57,10 +56,22 @@ def _intersection(a, b):
         return dict(x1=x, y1=y, x2=u, y2=v)
 
 
+def _safe_coord(v):
+    # Leave room for products of coordinate differences in area and distance tests.
+    return isinstance(v, (int, float)) and -1e150 <= v <= 1e150
+
+
+def _valid_geometry(data):
+    return all(_safe_coord(num(data[k], math.nan))
+               for k in ("x", "y", "centerX", "centerY", "width", "height", "radius", "fontSize",
+                         "holeDiameter", "viaDiameter", "angle", "rotation", "padAngle")
+               if data.get(k) not in (None, ""))
+
+
 def _rotate(x, y, angle):
-    if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(angle)):
+    if not (_safe_coord(x) and _safe_coord(y) and math.isfinite(num(angle, math.nan))):
         return 0.0, 0.0
-    r = math.radians(angle)
+    r = math.radians(angle % 360)
     c, s = round(math.cos(r), 15), round(math.sin(r), 15)
     return x*c-y*s, x*s+y*c
 
@@ -169,9 +180,13 @@ def _pad_axis(p):
     return p.get("angle", 0)
 
 
+def _curved(p):
+    return p.get("padType") in ("CIRCLE", "ELLIPSE", "ROUND", "OVAL") or p.get("radius", 0) > 0
+
+
 def _pad_polygon(p, inset=1.5):
     """Inset along pad axes before rotating into the board plane."""
-    if not _oblique(p):
+    if not _oblique(p) and not _curved(p):
         return _corners(_inset(p["bbox"], inset, .4))
     x, y, angle = p["cx"], p["cy"], _pad_axis(p)
     if p.get("points"):
@@ -208,13 +223,9 @@ _UNIT_CIRCLE = [_rotate(1, 0, i*360/32) for i in range(33)]
 
 
 def _arc(start, end, sweep):
-    if (
-        not math.isfinite(sweep)
-        or not sweep
-        or abs(sweep) >= 360
-        or start == end
-        or not all(math.isfinite(v) for v in (*start, *end))
-    ):
+    if not all(_safe_coord(v) for v in (*start, *end)):
+        return []
+    if not 0 < abs(sweep) < 360 or start == end:
         return [end]
     x, y = start
     u, v = end
@@ -242,9 +253,12 @@ def _path(data):
     if not isinstance(data, list) or not data:
         return []
     if isinstance(data[0], dict):
-        return [(num(p.get("x")), num(p.get("y"))) for p in data if isinstance(p, dict)]
+        return [(num(p.get("x"), math.nan), num(p.get("y"), math.nan)) for p in data if isinstance(p, dict)]
     if isinstance(data[0], list):
-        return [tuple(map(num, p)) for p in data if isinstance(p, list) and len(p) == 2]
+        return [tuple(num(v, math.nan) for v in p) for p in data if isinstance(p, list) and len(p) == 2]
+    if any(v not in ("R", "CIRCLE", "M", "L", "ARC", "CARC", "Z")
+           and not _safe_coord(num(v, math.nan)) for v in data):
+        return []
     if data[0] == "R" and len(data) >= 5:
         x, y, w, h = map(num, data[1:5])
         angle = num(data[5]) if len(data) > 5 else 0
@@ -287,13 +301,28 @@ def _paths(data):
     """Distinguish a point list from an array of independent contours."""
     if not isinstance(data, list) or not data:
         return []
-    if isinstance(data[0], list) and not all(
-        isinstance(p, list) and len(p) == 2 and not isinstance(p[0], (list, dict))
-        for p in data
-    ):
-        return [pts for ring in data if len(pts := _path(ring)) >= 2]
-    points = _path(data)
-    return [points] if len(points) >= 2 else []
+    result = []
+    stack = [data]
+    while stack:
+        ring = stack.pop()
+        if not isinstance(ring, list) or not ring:
+            continue
+        if isinstance(ring[0], list) and not all(
+            isinstance(p, list) and len(p) == 2 and not isinstance(p[0], (list, dict)) for p in ring
+        ):
+            stack.extend(reversed(ring))
+            continue
+        points = _path(ring)
+        if len(points) >= 2 and all(_safe_coord(v) for p in points for v in p):
+            result.append(points)
+    return result
+
+
+def _has_area(points):
+    # A self-crossing ring can have zero signed area and still cover both lobes.
+    a = points[0]
+    b = next((p for p in points if p != a), None)
+    return b is not None and any(_cross(a, b, p) != 0 for p in points)
 
 
 def _pours(records):
@@ -301,10 +330,10 @@ def _pours(records):
     pours = dict(records.get("POUR", []))
     resolved = set()
     for key, data in records.get("POURED", []):
-        parent = data.get("pourId") or data.get("parentId") or key
+        parent = str(data.get("pourId") or data.get("parentId") or key)
         if key.startswith("["):
             try:
-                parts = json.loads(key)
+                parts = _load_json(key)
             except ValueError:
                 parts = None
             if isinstance(parts, list) and len(parts) == 2 and parts[0] == "POURED":
@@ -314,7 +343,10 @@ def _pours(records):
         # A stale result without its source has no reliable layer.
         if layer is None:
             continue
-        for shape in data.get("pourFill", [data]) or []:
+        shapes = data.get("pourFill", [data])
+        if not isinstance(shapes, list):
+            continue
+        for shape in shapes:
             if not isinstance(shape, dict) or not (shape.get("path") or shape.get("points")):
                 continue
             resolved.add(parent)
@@ -375,8 +407,11 @@ def _documents(path, warnings):
                 continue
             try:
                 raw, inner = line.split("||", 1)
-                header = json.loads(raw)
-                value = json.loads(_strip_inner_line(inner.strip()) or "null")
+                header = _load_json(raw)
+                payload = _strip_inner_line(inner.strip())
+                if not payload and isinstance(header, dict) and header.get("type") != "DELETE_DOC":
+                    continue
+                value = _load_json(payload or "null")
             except (ValueError, RecursionError):
                 warnings.append(f"{path.name} 第 {line_no} 行无法解析")
                 continue
@@ -405,7 +440,9 @@ def _records(rows):
 def _entries(items):
     if isinstance(items, list):
         items = {str(i): v for i, v in enumerate(items)}
-    for key, value in (items or {}).items():
+    if not isinstance(items, dict):
+        return
+    for key, value in items.items():
         meta = value if isinstance(value, dict) else {"name": value}
         yield meta, {str(v) for v in (key, meta.get("name"), meta.get("title"),
                                       meta.get("uuid"), meta.get("id")) if v}
@@ -423,9 +460,9 @@ def _board_filter(profile, board, root: Path) -> set[str] | None:
         sheets = []
         for path in sorted(root.glob("sch/*/*.esch2")):
             if path.parent.name in owners:
-                page = parse_log_document(path)
-                if not page.deleted:
-                    sheets.append({"board_uuid": owners[path.parent.name], "components": page.components})
+                for page in _parse_log_pages(path):
+                    if not page.deleted:
+                        sheets.append({"board_uuid": owners[path.parent.name], "components": page.components})
         active = _rank_active_boards(definitions, owners, sheets)
         if active:
             board = active[0]["uuid"]
@@ -480,7 +517,10 @@ def extract_pcb_layout(project_path: str | Path, board: str | None = None) -> di
     profile = {}
     if index:
         try:
-            profile = json.loads(index.read_text(encoding="utf-8-sig")).get("profile") or {}
+            meta = _load_json(index.read_text(encoding="utf-8-sig"))
+            if not isinstance(meta, dict) or not isinstance(meta.get("profile", {}), dict):
+                raise ValueError
+            profile = meta.get("profile", {})
         except ValueError:
             layout["warnings"].append("无法读取工程索引")
     selected = _board_filter(profile, board, root)
@@ -498,23 +538,25 @@ def extract_pcb_layout(project_path: str | Path, board: str | None = None) -> di
     for path in paths:
         footprints = {}
         devices = {}
-        board_records = None
+        candidates = []
         for head, rows in _documents(path, layout["warnings"]):
             kind = str(head.get("docType", "PCB")).upper()
             if kind == "FOOTPRINT":
-                footprints[head.get("uuid")] = _records(rows)
+                if isinstance(head.get("uuid"), str) and head["uuid"]:
+                    footprints[head["uuid"]] = _records(rows)
             elif kind == "DEVICE":
                 records = _records(rows)
                 attrs = _first(records, "META").get("attributes") or {}
-                fp_uuid = attrs.get("Footprint") or attrs.get("footprintUuid")
+                fp_uuid = (attrs.get("Footprint") or attrs.get("footprintUuid")) if isinstance(attrs, dict) else None
                 if not fp_uuid:
                     fp_uuid = next((a["value"] for _, a in records["ATTR"]
                                     if a.get("key") in ("Footprint", "footprintUuid") and a.get("value")), None)
-                if fp_uuid and head.get("uuid"):
+                fp_uuid = _footprint_uuid(fp_uuid)
+                if fp_uuid and isinstance(head.get("uuid"), str):
                     devices[head["uuid"]] = fp_uuid
-            elif kind == "PCB" and board_records is None:
+            elif kind == "PCB":
                 records = _records(rows)
-                title = _first(records, "META").get("title")
+                title = str(_first(records, "META").get("title") or "")
                 uid = str(head.get("uuid") or "")
                 keys = (uid,) if uid in known_ids else (path.stem, uid, title)
                 if selected and not selected.intersection(keys):
@@ -522,8 +564,8 @@ def extract_pcb_layout(project_path: str | Path, board: str | None = None) -> di
                 if not any(records[k] for k in ("COMPONENT", "PAD", "VIA", "LINE", "ARC",
                                                 "POLY", "PATH", "POUR", "POURED", "FILL")):
                     continue
-                board_records = records
-        if board_records is not None:
+                candidates.append(records)
+        for board_records in candidates:
             _populate(layout, board_records, footprints, devices)
             if any(layout[k] for k in GROUPS):
                 layout.update(has_pcb=True, pcb_skipped=False)
@@ -539,16 +581,21 @@ def _first(records, kind):
 def _populate(layout, records, footprints, devices=None):
     attrs = _extract_attr_map(records)
     for key, item in records["COMPONENT"]:
-        attr = {**(item.get("attrs") or {}), **attrs.get(key, {})}
-        dev_uuid = attr.get("Device") or item.get("deviceUuid") or ""
-        uuid = attr.get("Footprint") or item.get("footprintUuid") or (devices or {}).get(dev_uuid) or ""
+        if not _valid_geometry(item):
+            layout["warnings"].append(f"COMPONENT {key} 坐标或尺寸无效")
+            continue
+        inline = item.get("attrs")
+        attr = {**(inline if isinstance(inline, dict) else {}), **attrs.get(key, {})}
+        dev_uuid = str(attr.get("Device") or item.get("deviceUuid") or "")
+        uuid = (_footprint_uuid(attr.get("Footprint")) or _footprint_uuid(item.get("footprintUuid"))
+                or (devices or {}).get(dev_uuid) or _footprint_uuid(item.get("footprint")))
         fp = footprints.get(uuid, {})
         bottom = num(item.get("layerId")) == 2 or bool(item.get("isMirror"))
         x, y = num(item.get("x")), num(item.get("y"))
         comp = dict(id=key, layerId=int(num(item.get("layerId"), 1)), isMirror=bool(item.get("isMirror")),
-                    designator=attr.get("Designator") or item.get("designator") or key,
-                    footprint_uuid=uuid, footprint=_first(fp, "META").get("title", ""),
-                    name=attr.get("Name") or item.get("name") or "", x=x, y=y,
+                    designator=str(attr.get("Designator") or item.get("designator") or key),
+                    footprint_uuid=uuid, footprint=str(_first(fp, "META").get("title") or ""),
+                    name=str(attr.get("Name") or item.get("name") or ""), x=x, y=y,
                     angle=num(item.get("angle", item.get("rotation"))),
                     side="bottom" if bottom else "top", pads=[])
         if uuid not in footprints:
@@ -612,6 +659,9 @@ def _geometry(layout, records, comp=None):
     # REGION (including PROHIBIT) is a constraint, never a copper primitive.
     for kind in ("PAD", "VIA", "LINE", "ARC", "POLY", "PATH", "FILL", "POUR", "STRING", "ATTR"):
         for key, d in (_pours(records) if kind == "POUR" else records.get(kind, [])):
+            if not _valid_geometry(d):
+                layout["warnings"].append(f"{kind} {key} 坐标或尺寸无效")
+                continue
             layer = int(num(d.get("layerId"), 12))
             if bottom:
                 layer = FLIP.get(layer, layer)
@@ -623,13 +673,18 @@ def _geometry(layout, records, comp=None):
             angle = rotation + sign*num(d.get("padAngle", d.get("angle", d.get("rotation"))))
             if kind in ("PAD", "VIA"):
                 x, y = world(d.get("centerX", d.get("x")), d.get("centerY", d.get("y")))
-                pad = d.get("defaultPad") or d
-                hole = d.get("hole") or {}
+                pad = d.get("defaultPad") if isinstance(d.get("defaultPad"), dict) and d["defaultPad"] else d
+                hole = d.get("hole") if isinstance(d.get("hole"), dict) else {}
+                if not _valid_geometry(pad) or not _valid_geometry(hole):
+                    layout["warnings"].append(f"{kind} {key} 焊盘或钻孔尺寸无效")
+                    continue
                 hw = num(hole.get("width", d.get("holeDiameter")))
                 hh = num(hole.get("height")) or hw
                 w = num(pad.get("width", d.get("viaDiameter"))) or hw
                 h = num(pad.get("height")) or w
                 points = _path(pad.get("points"))
+                if points and (not all(_safe_coord(v) for p in points for v in p) or not _has_area(points)):
+                    continue
                 if points:
                     points = [(x+u, y+v) for u, v in (_rotate(a, sign*b, angle) for a,b in points)]
                 shape = "ELLIPSE" if kind == "VIA" else str(pad.get("padType", "RECT")).upper()
@@ -678,13 +733,15 @@ def _geometry(layout, records, comp=None):
                     layout["silk_texts"].append(glyph)
                 continue
             if kind in ("LINE", "ARC"):
-                a = (num(d.get("startX")), num(d.get("startY")))
-                b = (num(d.get("endX")), num(d.get("endY")))
+                a = (num(d.get("startX", 0), math.nan), num(d.get("startY", 0), math.nan))
+                b = (num(d.get("endX", 0), math.nan), num(d.get("endY", 0), math.nan))
+                if not all(_safe_coord(v) for v in (*a, *b)):
+                    continue
                 paths = [[a] + (_arc(a, b, num(d.get("angle"))) if kind == "ARC" else [b])]
             else:
                 paths = _paths(d.get("path") or d.get("points"))
             fill = kind in ("FILL", "POUR") and d.get("fill", True)
-            contours = [[world(*p) for p in path] for path in paths]
+            contours = [[world(*p) for p in path] for path in paths if not fill or _has_area(path)]
             for points in contours:
                 if (fill or d.get("closed")) and points[-1] != points[0]:
                     points.append(points[0])
@@ -751,7 +808,7 @@ def _collision(a, b, *, with_area=False):
     for p, q in _pad_pairs(a, b, common):
         if not _intersection(p["bbox"], q["bbox"]):
             continue
-        if _oblique(p) or _oblique(q):
+        if _oblique(p) or _oblique(q) or _curved(p) or _curved(q):
             overlap = _poly_overlap(_pad_polygon(p), _pad_polygon(q), 3, 16)
             if overlap:
                 return result("pad_overlap", *overlap)
@@ -826,6 +883,19 @@ def _silk_hits(g, p, core, local=None):
     hit = _intersection(g["bbox"], core)
     if not hit:
         return False
+    if g.get("fill"):
+        # A pad can be completely covered without intersecting a contour edge.
+        # Use the SVG even-odd rule for holes and nested islands.
+        cx, cy = (core["x1"] + core["x2"]) / 2, (core["y1"] + core["y2"]) / 2
+        rings = g.get("contours") or [g["points"]]
+        crossings = sum(
+            cx < ax + (cy - ay) * (bx - ax) / (by - ay)
+            for ring in rings for (ax, ay), (bx, by) in pairwise(ring) if (ay > cy) != (by > cy)
+        )
+        if crossings % 2:
+            return True
+    if not local and "text" in g and g.get("angle", 0) % 90:
+        local = dict(angle=0, core=_box(_local(_corners(core), p["cx"], p["cy"], 0)))
     if local:
         core = local["core"]
         if "text" in g:
@@ -858,7 +928,7 @@ class _Grid:
 
     @staticmethod
     def _box_finite(box):
-        return all(math.isfinite(box[k]) for k in ("x1", "y1", "x2", "y2"))
+        return bool(box) and all(_safe_coord(box[k]) for k in ("x1", "y1", "x2", "y2"))
 
     @staticmethod
     def _cells(box):
@@ -920,7 +990,7 @@ def check_pcb_layout(layout: dict[str, Any]) -> dict[str, Any]:
         grid.add(g["layer"], g["bbox"], index)
     groups = {}
     for p in layout["pads"]:
-        if not _Grid._box_finite(p["bbox"]) or not (math.isfinite(p["cx"]) and math.isfinite(p["cy"])):
+        if not _Grid._box_finite(p["bbox"]) or not all(_safe_coord(p.get(k, 0)) for k in ("cx", "cy", "angle")):
             continue
         core, local = _silk_core(p)
         if not _Grid._box_finite(local["core"] if local else core):
@@ -955,8 +1025,11 @@ def check_pcb_layout(layout: dict[str, Any]) -> dict[str, Any]:
 
 
 def _viewport(b, crop):
+    if not _Grid._box_finite(b):
+        b = _box([(0, 0)])
     w, h = _size(b)
     margin = max(80, .6*max(w,h)) if crop else max(20, .04*max(w,h))
+    margin = max(margin, math.ulp(max(map(abs, b.values()))) * 2)
     return _expand(b, max(margin,110-w/2), max(margin,110-h/2))
 
 
@@ -984,10 +1057,19 @@ def _draw(path, layout, view, markers, title, *, is_crop: bool = False):
     for offset,color,name in ((52,"#ef4444","TOP"),(62,"#60a5fa","BOT"),(72,"#ef4444","OVERLAP"),(89,"#fb923c","SILK")):
         label(root,x+offset*unit,y-3*unit,name,1.9*unit,color)
     panel = put(root, "svg", x=x,y=y,width=w,height=h,viewBox=f"{x} {y} {w} {h}",overflow="hidden")
-    rect(panel, layout["board_bbox"], fill="#1e293b")
+    if _Grid._box_finite(layout["board_bbox"]):
+        rect(panel, layout["board_bbox"], fill="#1e293b")
 
     def visible(group):
-        return (g for g in layout[group] if _intersection(g["bbox"], view))
+        for g in layout[group]:
+            if not _Grid._box_finite(g["bbox"]) or not _intersection(g["bbox"], view):
+                continue
+            if not all(_safe_coord(g[k]) for k in ("cx", "cy", "angle", "width", "height", "radius",
+                                                    "hole_width", "hole_height") if k in g):
+                continue
+            rings = g.get("contours") or [g.get("points", ())]
+            if all(_safe_coord(v) for ring in rings for point in ring for v in point):
+                yield g
 
     def line(g, color, opacity=1):
         if g.get("contours"):
@@ -997,7 +1079,7 @@ def _draw(path, layout, view, markers, title, *, is_crop: bool = False):
                 stroke=color, stroke_width=g["width"], opacity=opacity)
             return
         points = " ".join(f"{a:.5f},{-b:.5f}" for a,b in g["points"])
-        put(panel, "polyline", points=points, fill=color if g["fill"] else "none",
+        put(panel, "polyline", points=points, fill=color if g["fill"] else "none", fill_rule="evenodd",
             stroke=color, stroke_width=g["width"], stroke_linejoin="round",
             stroke_linecap="round", opacity=opacity)
 
@@ -1052,6 +1134,8 @@ def _draw(path, layout, view, markers, title, *, is_crop: bool = False):
             label(panel, 0, 0, g["text"], .82*g["height"], color, opacity=opacity,
                   transform=transform, text_anchor="middle")
     for i, issue in markers:
+        if not _Grid._box_finite(issue["bbox"]):
+            continue
         b = _expand(issue["bbox"], .45*unit)
         color = "#fb923c" if "pad_nums" in issue else "#ff3344"
         rect(panel,b,fill="none",stroke=color,stroke_width=.35*unit,stroke_dasharray=f"{unit} {unit/2}")
@@ -1086,7 +1170,8 @@ def render_pcb_views(layout: dict[str, Any], check_result: dict[str, Any],
     directory = Path(out_dir)
     directory.mkdir(parents=True, exist_ok=True)
     overview = directory/"pcb_overview.svg"
-    bounds = _union(g["bbox"] for group in GROUPS for g in layout[group])
+    boxes = [g["bbox"] for group in GROUPS for g in layout[group] if _Grid._box_finite(g["bbox"])]
+    bounds = _union(boxes) if boxes else layout["board_bbox"]
     markers = list(enumerate(sorted(result["issues"], key=_priority), 1))
     _draw(overview, layout, _viewport(bounds, False), markers, "PCB  /  OVERVIEW", is_crop=False)
     result["overview_svg"] = str(overview)

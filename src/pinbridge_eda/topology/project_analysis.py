@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 
-import json
 import re
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
 from pinbridge_eda.eprj3_parser import parse_eprj3_project
+from pinbridge_eda.epro2_loader import _load_json
 
 from .diagnostics_rules import _is_mechanical_mounting_hole, run_schematic_diagnostics
 from .mcu_classifier import extract_mcu_pinmap, list_mcu_candidates
 from .netlist_builder import build_project_topology
-from .polarity_analyzer import _classify_component_kind
-from .signal_rules import _is_ground_net, _is_power_rail_net
+from .polarity_analyzer import _classify_component_kind, _is_ignored_reserved_component
+from .signal_rules import _is_ground_net, _is_power_rail_net, _pin_number_key
 
 PCB_MISMATCH_DISPLAY_LIMIT = 10
 
@@ -46,8 +46,8 @@ def _check_pcb_net_consistency(
             raw_id = rec.get("id")
             if isinstance(raw_id, str) and raw_id.startswith("["):
                 try:
-                    raw_id = json.loads(raw_id)
-                except json.JSONDecodeError:
+                    raw_id = _load_json(raw_id)
+                except ValueError:
                     raw_id = None
             if not isinstance(raw_id, list) or len(raw_id) < 3:
                 continue
@@ -66,6 +66,7 @@ def _check_pcb_net_consistency(
         }
 
     sch_nets = topology.get("nets") or {}
+    pin_conflicts: dict[tuple[str, str], set[str]] = defaultdict(set)
     sch_pins_by_des: dict[str, dict[str, tuple[str, bool, tuple[str, ...]]]] = defaultdict(dict)
     for comp in (topology.get("components") or {}).values():
         des = str(comp.get("designator") or "").strip()
@@ -79,6 +80,11 @@ def _check_pcb_net_consistency(
             net_entry = sch_nets.get(net) or {} if net else {}
             is_auto = bool(net_entry.get("auto")) if net else False
             aliases_tuple = tuple(net_entry.get("aliases") or ([net] if net else []))
+            previous = sch_pins_by_des[des].get(pnum)
+            if previous and previous[0]:
+                if net and net != previous[0]:
+                    pin_conflicts[des, pnum].update((previous[0], net))
+                continue
             sch_pins_by_des[des][pnum] = (net, is_auto, aliases_tuple)
 
     mech_hole_designators: set[str] = set()
@@ -114,8 +120,17 @@ def _check_pcb_net_consistency(
     for des in sorted(sch_des & pcb_des_with_pads):
         sp = sch_pins_by_des[des]
         pp = pcb_pads_by_des[des]
-        for pnum in sorted(sp, key=lambda x: (0, int(x)) if x.isdigit() else (1, x)):
+        for pnum in sorted(sp, key=_pin_number_key):
             snet, is_auto, aliases_tuple = sp[pnum]
+            if (des, pnum) in pin_conflicts:
+                checked_pins += 1
+                mismatches.append({
+                    "designator": des, "pin_num": pnum,
+                    "schematic_net": ",".join(sorted(pin_conflicts[des, pnum])),
+                    "pcb_net": ",".join(sorted(pp.get(pnum, ()))) or None,
+                    "reason": "原理图同一脚号对应多个不同网络",
+                })
+                continue
             if pnum not in pp:
                 if snet:
                     checked_pins += 1
@@ -166,7 +181,7 @@ def _check_pcb_net_consistency(
             else:
                 alias_set = set(aliases_tuple) if aliases_tuple else {snet}
                 hit_nets = pnets & alias_set
-                if hit_nets:
+                if hit_nets and pnets <= alias_set:
                     matched_pins += 1
                     if len(alias_set) > 1:
                         short_net_pcb_groups[snet].update(hit_nets)
@@ -290,7 +305,7 @@ def _build_layout_preview(
     nets_map = topology.get("nets") or {}
 
     # 1. 从真实 topology["nets"] 收集精确坐标点的引脚归属与器件引脚包围盒
-    pt_to_pin: dict[tuple[float, float], dict[str, Any]] = {}
+    pt_to_pin: dict[tuple[str, float, float], dict[str, Any]] = {}
     comp_pin_pts: dict[str, list[tuple[float, float]]] = {}
     net_is_power: dict[str, bool] = {}
 
@@ -308,8 +323,9 @@ def _build_layout_preview(
             px = round(float(px_raw), 2)
             py = round(float(py_raw), 2)
             comp_pin_pts.setdefault(des, []).append((px, py))
+            scope = str(pin.get("comp_id") or "").partition(":")[0]
             pt_to_pin.setdefault(
-                (px, py),
+                (scope, px, py),
                 {
                     "designator": des,
                     "pin_num": str(pin.get("pin_num") or ""),
@@ -359,7 +375,7 @@ def _build_layout_preview(
 
     wire_items: list[dict[str, Any]] = []
     wired_pairs: set[tuple[str, frozenset[str]]] = set()
-    for sch in parsed.get("schematics") or []:
+    for sheet_idx, sch in enumerate(parsed.get("schematics") or []):
         sheet_title = sch.get("title") or sch.get("schematic") or ""
         for seg in sch.get("wire_segments") or []:
             x1 = round(float(seg.get("start_x") or 0.0), 2)
@@ -369,8 +385,8 @@ def _build_layout_preview(
             xs.extend([x1, x2])
             ys.extend([y1, y2])
             wire_net = str(seg.get("net") or "")
-            p1 = pt_to_pin.get((x1, y1))
-            p2 = pt_to_pin.get((x2, y2))
+            p1 = pt_to_pin.get((f"s{sheet_idx}", x1, y1))
+            p2 = pt_to_pin.get((f"s{sheet_idx}", x2, y2))
             from_part = p1["designator"] if p1 else ""
             to_part = p2["designator"] if p2 else ""
             is_pwr = bool(
@@ -490,6 +506,7 @@ def _build_review_summaries(
                 "part_class": str(comp.get("part_class") or "").strip(),
                 "sheet": str(comp.get("sheet") or "").strip(),
                 "kind": _classify_component_kind(comp),
+                "reserved": _is_ignored_reserved_component(comp, ""),
                 "pins": list(comp.get("pins") or []),
             }
         else:
@@ -548,7 +565,7 @@ def _build_review_summaries(
             _POWER_IC_NAME_RE.search(name_u) is not None or (len(rails) >= 2 and des_u != mcu_des)
         )
 
-        if kind == "CAPACITOR" and rails and has_gnd:
+        if kind == "CAPACITOR" and rails and has_gnd and not grouped[des]["reserved"]:
             decoupling_total += 1
             for r in rails:
                 decoupling_by_rail[r] += 1

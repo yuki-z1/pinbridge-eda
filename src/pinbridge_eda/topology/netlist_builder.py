@@ -279,9 +279,7 @@ def extract_sheet_netlist(sheet: dict[str, Any]) -> dict[str, Any]:
         pins_raw = sym.get("pins") or []
         comp_part_id = comp.get("part_id") or ""
         if sym.get("multipart") and comp_part_id:
-            filtered = [p for p in pins_raw if p.get("part_id") == comp_part_id]
-            if filtered:
-                pins_raw = filtered
+            pins_raw = [p for p in pins_raw if p.get("part_id") == comp_part_id]
 
         comp_y_dir = str(comp.get("y_axis_direction") or sheet.get("y_axis_direction") or "down")
         sym_y_dir = str(sym.get("y_axis_direction") or comp_y_dir)
@@ -329,9 +327,7 @@ def extract_sheet_netlist(sheet: dict[str, Any]) -> dict[str, Any]:
         pins_raw = sym.get("pins") or []
         b_part_id = bridge.get("part_id") or ""
         if sym.get("multipart") and b_part_id:
-            filtered = [p for p in pins_raw if p.get("part_id") == b_part_id]
-            if filtered:
-                pins_raw = filtered
+            pins_raw = [p for p in pins_raw if p.get("part_id") == b_part_id]
         b_y_dir = str(bridge.get("y_axis_direction") or sheet.get("y_axis_direction") or "down")
         sym_y_dir = str(sym.get("y_axis_direction") or b_y_dir)
         pts: list[tuple[str, float, float]] = []
@@ -422,7 +418,6 @@ def extract_sheet_netlist(sheet: dict[str, Any]) -> dict[str, Any]:
                     if _point_to_segment_dist(px, py, other["start_x"], other["start_y"], other["end_x"], other["end_y"]) < _EPS:
                         ok1 = _pt_key(float(other["start_x"]), float(other["start_y"]))
                         bus_uf.union(pk, ok1)
-                        break
 
         # 同名总线干线合并
         for bnet, nodes in bus_net_anchors.items():
@@ -556,6 +551,10 @@ def extract_sheet_netlist(sheet: dict[str, Any]) -> dict[str, Any]:
     groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for pin_info in resolved_pins:
         groups[uf.find(pin_info["pt_key"])].append(pin_info)
+    # A sheet may tie two global labels together without any component on that sheet.
+    for root, labels in root_to_explicit_names.items():
+        if len(labels) > 1:
+            groups.setdefault(root, [])
 
     nets: list[dict[str, Any]] = []
     unconnected: list[dict[str, Any]] = []
@@ -692,6 +691,8 @@ def build_project_topology(parsed_project: dict[str, Any]) -> dict[str, Any]:
             # 自动匿名网络加上图页前缀防止跨页误合并；显式网络归并到短接等价规范主名
             if is_auto:
                 global_key = f"{scope_prefix}{s_res['sheet']}:{raw_name}" if s_res["sheet"] else f"{scope_prefix}{raw_name}"
+                while global_key in alias_to_canon or global_key in merged_nets:
+                    global_key = f"{scope_prefix}{global_key}"
                 net_aliases = [global_key]
             else:
                 global_key = alias_to_canon.get(raw_name, raw_name)

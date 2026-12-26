@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -102,14 +103,16 @@ def _is_ignored_reserved_component(comp: dict[str, Any], net_name: str) -> bool:
             attrs.get("LCSC Part Name"),
         )
     )
+    # The unit in "100 nF" is not the assembly flag NF.
+    text_fields = re.sub(r"(?<=\d)\s+nF\b", "nF", text_fields, flags=re.I)
     if _has_hw_token(text_fields, _RESERVED_COMP_TOKENS):
         return True
     return any(zh in text_fields for zh in ("不焊", "空贴", "预留", "测试点"))
 
 
 def _parse_resistance_ohms(value: Any) -> float | None:
-    text = str(value).strip().upper()
-    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([RKM]?)(\d*)\s*(?:Ω|OHMS?)?", text)
+    text = str(value).strip()
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([RrKkMm]?)(\d*)\s*(?:Ω|(?i:ohms?))?", text)
     if not match:
         return None
     number, unit, fraction = match.groups()
@@ -117,7 +120,9 @@ def _parse_resistance_ohms(value: Any) -> float | None:
         if not unit or "." in number:
             return None
         number += "." + fraction
-    return float(number) * {"": 1, "R": 1, "K": 1000, "M": 1000000}[unit]
+    scale = .001 if unit == "m" else {"": 1, "R": 1, "K": 1000, "M": 1000000}[unit.upper()]
+    ohms = float(number) * scale
+    return ohms if math.isfinite(ohms) else None
 
 
 def _resolve_two_hop_termination(
@@ -133,6 +138,7 @@ def _resolve_two_hop_termination(
 
     nets = topology.get("nets") or {}
     components = topology.get("components") or {}
+    terminations = set()
     for member in (nets.get(start_net) or {}).get("pins") or []:
         cid = member.get("comp_id")
         if not cid or cid in exclude_comp_ids:
@@ -143,9 +149,11 @@ def _resolve_two_hop_termination(
         other_net, _ = _get_two_pin_other_net(comp, start_net, str(member.get("pin_num") or ""))
         res_label = _component_label(comp)
         if _is_ground_net(other_net):
-            return "GND", other_net, res_label
+            terminations.add(("GND", other_net, res_label))
         if _is_power_rail_net(other_net):
-            return "POWER", other_net, res_label
+            terminations.add(("POWER", other_net, res_label))
+    if len({rail for _, rail, _ in terminations}) == 1:
+        return min(terminations)
     return "OTHER", start_net, None
 
 
@@ -204,10 +212,16 @@ def _analyze_pin_polarity(
         other_pin_u = other_pin_name.upper()
         other_net_u = other_net.upper()
         res_via = series_res or hop2_res
+        anode = {"A", "ANODE", "+"}
+        cathode = {"K", "CATHODE", "KATHODE", "-"}
+        if ((term_kind == "GND" and (pin_u in cathode or other_pin_u in anode)) or
+                (term_kind == "POWER" and (pin_u in anode or other_pin_u in cathode))):
+            led_notes.append(f"{label} 引脚极性与端接方向冲突，请核对接线")
+            return
 
         if term_kind == "GND":
             _add_hint("active_high")
-            if "KATHODE" in other_net_u or "CATHODE" in other_net_u or other_pin_u in {"K", "CATHODE", "-"} or pin_u in {"A", "ANODE", "+"}:
+            if "KATHODE" in other_net_u or "CATHODE" in other_net_u or other_pin_u in cathode or pin_u in anode:
                 role_text = "阴极"
             else:
                 role_text = "另一端"
@@ -221,7 +235,7 @@ def _analyze_pin_polarity(
                 led_notes.append(f"{label} {role_text}直接接地（高电平有效）")
         elif term_kind == "POWER":
             _add_hint("active_low")
-            if "ANODE" in other_net_u or other_pin_u in {"A", "ANODE", "+"} or pin_u in {"K", "CATHODE", "-"}:
+            if "ANODE" in other_net_u or other_pin_u in anode or pin_u in cathode:
                 role_text = "阳极"
             else:
                 role_text = "另一端"
