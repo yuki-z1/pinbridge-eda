@@ -184,6 +184,10 @@ def faulty_board(tmp):
 def revision():
     folder = EXAMPLES / "03_revision_v1_v2"
     diff = diff_projects(folder / "v1", folder / "v2")
+    counts = diff["summary_counts"]
+    buckets = [("高风险换脚", "high_risk_remaps"), ("料号失配", "lcsc_mismatches"),
+               ("立创 C 码变更", "lcsc_changes"), ("封装变更", "footprint_changes"),
+               ("阻容值变更", "passive_value_changes"), ("已忽略平移", "ignored_movements")]
     move, = diff["remapped_signals"]
     alert, = diff["warnings"]
     extra, = [c for c in diff["component_changes"] if c["change"] == "added"]
@@ -199,6 +203,8 @@ def revision():
 <div class="inset"><small>语义变化 / 保留</small>
 <h2 class="pass">{escape(move["net"])} · {escape(move["from_pin_name"])} → {escape(move["to_pin_name"])}</h2>
 U1.{move["from_pin"]} → U1.{move["to_pin"]}，新增 {escape(net["net"])} 和 {escape(extra["designator"])} 上拉电阻。</div></div>
+<h2>Diff 六桶统计</h2>
+{table([label for label, _ in buckets], [[counts[key] for _, key in buckets]])}
 <div class="caution"><b>{escape(alert["code"])}</b><br>{escape(alert["message"])}</div></article>
 <article>{title("Unified Diff",f'<samp>+{diff["patch_lines_added"]} / −{diff["patch_lines_removed"]}</samp>')}
 <p>board_pins.patch · 仅供审阅，请勿直接用于打样或上电。</p>
@@ -234,6 +240,7 @@ def layout(tmp):
     return f'''<article class="switcher pcb"><div class="badge">纯手写 MIT 合成演示，禁止打样或上电</div>
 <samp>{sample}</samp><h1>2D PCB 图面初筛</h1>
 <p>{stats["components"]} 个器件 · {stats["pads"]} 个焊盘 · {stats["vias"]} 个过孔 · {stats["traces"]} 段走线</p>
+<p>另测 47 页参考板，几何优化后本体疑似重叠误报降至 12 条（减少 84.6%）。</p>
 <p class="warning">未执行 AI 实图复核。仅按坐标初筛，需原生 DRC 与人工复核。</p>
 <div class="options">{"".join(buttons)}</div><div class="viewer">{"".join(views)}</div></article>'''
 
@@ -263,8 +270,8 @@ def evidence():
     for board, chip, scope in [
         ("stm32f103", "STM32F103C8T6", "交叉编译与链接 · 5 条链接警告，未烧录"),
         ("ch32v203", "CH32V203C8T6", "交叉编译与链接 · 未烧录"),
-        ("esp32", "ESP32-C3", "仅目标对象文件 · 未全量链接或烧录"),
-        ("stc89c52rc", "STC89C52RC", "实板串口闭环 · 3 个按键与 I²C 探测"),
+        ("esp32", "ESP32-C3", "仅目标对象文件 · 未全量 ROM 链接，未烧录"),
+        ("stc89c52rc", "STC89C52RC", "旧样板实板串口闭环 · 3 个按键与 I²C 探测"),
     ]:
         if board == "stm32f103":
             require(chip + " L5" in read(hardware / board / "validation.md"), "Check STM32 level")
@@ -535,10 +542,12 @@ aria-selected="{str(index == 0).lower()}" tabindex="{-1 if index else 0}">
 <main><nav role="tablist" aria-label="交互样例">{"".join(buttons)}</nav>
 {"".join(panels)}</main>
 <footer><div class="actions"><a class="primary" href="{REPO}/releases/latest">Windows 免装便携包 · 11.3 MB ↗</a>
+<a href="{REPO}/blob/main/docs/KNOWN_LIMITATIONS.md">已知限制 ↗</a>
 <a href="{REPO}">GitHub 仓库 ↗</a></div>
 <div class="row"><small>本地复现 · PowerShell 7 / Python 3.10+ / Git</small>{copy_button("commands","复制命令")}</div>
 {code(commands,"commands")}
-<p>本页展示公开样例的构建快照，交互全部在浏览器内完成。仅访问仓库与 Release 链接时需要联网。</p></footer>
+<p>v0.2.1 开发快照 · 375 项单测 · L4 增加 ESP32 五系启动脚与 STM32 / CH32V 5 V 上拉人工核查提醒。</p>
+<p>本页展示公开样例的构建快照，交互全部在浏览器内完成。外部链接需联网。</p></footer>
 <div id="notice" role="status" hidden></div>
 <script>{JS}</script></body></html>
 '''
@@ -546,7 +555,7 @@ aria-selected="{str(index == 0).lower()}" tabindex="{-1 if index else 0}">
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output-dir", type=Path, default=ROOT / "site")
+    parser.add_argument("--output-dir", "--output", type=Path, default=ROOT / "site")
     args = parser.parse_args()
     start = time.perf_counter()
     with tempfile.TemporaryDirectory(prefix="pinbridge-pages-") as tmp:

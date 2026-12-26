@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONPATH: src
+  PYTHONUTF8: "1"
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check runtime dependencies
+        run: |
+          python - <<'PY'
+          import tomllib
+          with open("pyproject.toml", "rb") as source:
+              deps = tomllib.load(source)["project"]["dependencies"]
+          if deps != []:
+              raise SystemExit(f"Expected no runtime dependencies, got {deps!r}")
+          PY
+      - name: Check workbench and bridge syntax
+        run: |
+          node --check src/pinbridge_eda/web/static/app.js
+          node --check extensions/easyeda-pro/pinbridge_local_bridge.mjs
+      - name: Check Pages byte for byte
+        run: |
+          python scripts/build_pages_demo.py --output "$RUNNER_TEMP/pages"
+          cmp site/index.html "$RUNNER_TEMP/pages/index.html"
+      - name: Run HAL tests with SDCC
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends sdcc sdcc-libraries
+          sdcc --version
+          python -m unittest discover -s tests -p "test_hal_adapters.py" -v
+
+  tests:
+    # Packaging invokes powershell.exe. The documentation contract checks CRLF.
+    runs-on: windows-latest
+    steps:
+      - run: git config --global core.autocrlf true
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run full suite (SDCC coverage in offline job)
+        shell: powershell
+        run: |
+          # Resolve Get-FileHash in the nested Windows PowerShell process.
+          $env:PSModulePath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules;$env:ProgramFiles\WindowsPowerShell\Modules"
+          python -m unittest discover -s tests -p "test_*.py" -v
