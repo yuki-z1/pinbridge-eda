@@ -4,7 +4,7 @@
 
 PinBridge-EDA 为个人独立开源参赛作品，非嘉立创 / EasyEDA 官方出品。主仓代码采用 [MIT License](LICENSE)。核心运行时仅依赖 Python ≥ 3.10 标准库，零第三方运行时依赖。可选构建依赖 `setuptools` 由用户构建环境提供，遵循其自身开源协议。
 
-`examples/01`–`04` 四套公开样例均为本仓库原创或纯手写合成，采用 MIT 许可。**`examples/04_pcb_layout_demo` 使用纯手写合成测试映射，仅作软件功能演示，严禁据此制作实物、打样或通电。**
+`examples/01`–`06` 六套公开样例均为本仓库原创或纯手写合成，采用 MIT 许可。**`examples/04_pcb_layout_demo`、`examples/05_riscv_ch32v203_board` 与 `examples/06_esp32_strapping_demo` 均为纯手写软件演示或门禁验证样例，严禁据此制作实物、打样或通电。**
 
 ## 仓外参考工程
 

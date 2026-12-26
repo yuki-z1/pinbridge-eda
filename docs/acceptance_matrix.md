@@ -8,19 +8,19 @@
 
 当前 CLI 默认预设与 `models_matrix.example.json` 已升级为 `deepseek-v4.1-flash-1214`。历史评测表保留当时实际使用的模型 ID（`deepseek-v4-pro`、`deepseek-v4.1-flash`、`deepseek-v4.1-flash-1017`），历史存证不随预设更新。
 
-样例 01 历史按量评测从原始 `.esch2` 到紧凑模型 Prompt 为 `77,437 → 2,784 chars`，缩减 `96.4%`。CLI `--compact --json` 含元信息，须另按相同单位比较字符数或字节数。
+样例 01 当前 V3 强门禁按量评测从原始 `.esch2` 到紧凑模型 Prompt 为 `77,437 → 3,742 chars`，缩减 `95.2%`（2026-12-12 历史基线 `2,784 chars / 96.4%` 已归档至 [benchmarks/results/archive_20261212_pre_v3_report.md](../benchmarks/results/archive_20261212_pre_v3_report.md)）。CLI `--compact --json` 含元信息，须另按相同单位比较字符数或字节数。
 
-14 个测试模块共 **`291/291`** 项通过，0 项 `expected failures`。其中 PCB 布局 26 项、拓扑引擎 46 项、生成与校验 56 项、网页工作台 40 项、CLI 18 项，另含引脚确认持久化 12 项、独立 HAL 适配 9 项与 L4 硬件约束 7 项。
+25 个测试模块共 **`448/448`** 项通过（0 failure / 0 error，含 Windows/Linux 双系统 GitHub Actions CI）。核心涵盖：固件生成与校验 57 项（含结构守卫 4 项）、拓扑引擎 46 项（含结构守卫 1 项）、跨芯片校验边界 39 项、L4 硬件引脚约束 37 项、网页工作台与服务模块化 41+4 项、PCB 布局与真实边界 26+14 项、对抗与 V3 Fuzz 回归 21+9 项、CLI 与 `doctor` 20+2 项、语义 Diff 20 项、`.eprj3` 解析 19 项、独立 HAL 适配 16 项、Pages 展台 15 项、引脚确认持久化 12 项、客户端桥接与探针 11+11 项、样例与评测 11 项、MCP 7 项、跨芯片样例 3 项及便携包与桥接壳 2 项。
 
 ## 一、核心交付目标（G1–G5）
 
 | 目标 ID | 目标名称 | 权重 | 核心验收指标 | 预期产物与客观验证证据 | 当前状态 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **G1** | `.eprj3` V3/V4 容器日志规范解析与容错 | 20% | 正确按 `DOCHEAD` 隔离库与主文档、按最高 `ticket` 合并、`\|\|""` 与 `DELETE_DOC` 删除语义；损坏 JSON 行与孤立 `.eprj3` 索引不崩溃 | `src/pinbridge_eda/eprj3_parser.py` 及 `tests/test_eprj3_parser.py`（官方四层板实测 0 告警；孤立索引与多工程父目录防呆全通） | ✅ 已完成并经真板校准 |
-| **G2** | `lceda-pro` CLI 实时连接、网表拓扑与假连接体检 | 20% | 成功探测 CLI、提取在线网表与 `SCH_Drc.check`，恢复精确原理图网表、识别主控引脚拓扑；检出大小写/近似拼写假连接且对对称通道 0 误触发告警 | `eda_bridge.py`、`topology_engine.py`、`tests/test_topology_engine.py` 与 `docs/cli_verification.json`（在线 Protel2 网表 + DRC + 离线四层板全通） | ✅ 离线与在线实测全通 |
-| **G3** | 引脚头文件与自检代码生成 + 网表一致性校验 | 25% | 准确识别外设驱动极性，生成 `board_pins.h` 与 Bring-up 自检代码；核对头文件对解析网表的信号脚覆盖率并检查自检源文件的宿主编译结果；无 MCU 板优雅跳过固件生成 | `firmware_gen.py`、`verifier.py`、`tests/test_firmware_gen_and_verifier.py` 及官方四层板实测（20/20 信号引脚 `100%` 覆盖、`sdcc` 编译通过） | ✅ 核心生成与门禁已完成 |
+| **G2** | `lceda-pro` CLI 实时连接、网表拓扑与假连接体检 | 20% | 成功探测 CLI、提取在线网表与 `SCH_Drc.check`，恢复精确原理图网表、识别主控引脚拓扑；检出大小写/近似拼写假连接且对对称通道 0 误触发告警 | `topology/` 模块化子包（保留兼容门面 `topology_engine.py`）、`pinbridge doctor` 零弹窗离线体检、`eda_bridge.py`、`cli_probe.py`、`tests/test_topology_engine.py`（46 项）、`tests/test_topology_structure.py`（1 项）与 `docs/cli_verification.json`（在线 Protel2 网表 + DRC + 离线四层板全通） | ✅ 离线与在线实测全通 |
+| **G3** | 引脚头文件与自检代码生成 + 网表一致性校验 | 25% | 准确识别外设驱动极性，生成 `board_pins.h` 与 Bring-up 自检代码；核对头文件对解析网表的信号脚覆盖率并检查自检源文件的宿主编译结果；无 MCU 板优雅跳过固件生成 | `firmware/` 模块化子包（保留兼容门面 `firmware_gen.py`）、`web/services/` 服务模块化子包、5 套独立 HAL（`hal_adapters.py`）、24 个具名 L4 家族（`l4_pin_constraints.py`，外加 `generic_pin_name_only` 回退）、零依赖双帧 stdio MCP（`mcp_server.py`）、`verifier.py`、`tests/test_firmware_gen_and_verifier.py`（57 项）及四层板实测（20/20 信号引脚 `100%` 覆盖、`sdcc` 编译通过） | ✅ 核心生成与门禁已完成 |
 | **G4** | 改版语义 Diff 固件同步、统一 CLI 与编辑器实时高亮 | 20% | 过滤坐标/ticket/匿名网络噪音提取 V1→V2 引脚与 BOM 变更并生成 `.patch`；注册统一 `pinbridge` CLI 并实测调用 `SCH_SelectControl` 实时高亮 | `diff_engine.py`、`cli.py`、`tests/test_diff_engine.py`、`tests/test_cli.py` 及 `docs/cli_verification.json`（真机 `doCrossProbeSelect`/`doSelectPrimitives` 实测通过） | ✅ 引擎、CLI 与真机高亮已完成 |
-| **G5** | 多厂商全球大模型横向实测与双形态交付 | 15% | 同一套测试用例横向实测申报的多家全球模型厂商（重点对比旗舰 vs 平价模型通过率，确保 ≥ 6 家全量通过）；公开 `examples/` 样例集、完善中文 `README`、`AGENTS.md`、`SKILL.md`、零依赖工作台与演示视频 | [benchmarks/results/benchmark_report.md](../benchmarks/results/benchmark_report.md)、[benchmark_summary.json](../benchmarks/results/benchmark_summary.json) 与 `benchmarks/results/traces/*_trace.json`（实测 `6` 家厂商 / `9` 个模型首轮 Pass@1 `100%` + 自检源文件宿主 `sdcc` 编译 `100%` 通过；注：2026-12-12 存证采集于 12/20 强门禁落地之前，口径为当时的 `@pinbridge` 100% 覆盖与宿主 `sdcc` C89 编译，历史存证保持原貌未在新门禁下重跑；`examples/01` 模型 Prompt 缩减率 `96.4%`）；早期预览版演示视频 [`BV1krCizAE5V`](https://www.bilibili.com/video/BV1krCizAE5V/)；`examples/` + `AGENTS.md` + `SKILL.md` + `web/` + 单测全绿 | ✅ 已完成（6 家厂商按量跑分 + 演示视频 + 全量单测全绿） |
+| **G5** | 多厂商全球大模型横向实测与双形态交付 | 15% | 同一套测试用例横向实测申报的多家全球模型厂商（重点对比旗舰 vs 平价模型通过率，确保 ≥ 6 家全量通过）；公开 `examples/` 样例集、完善中文 `README`、`AGENTS.md`、`SKILL.md`、零依赖工作台与演示视频 | [benchmarks/results/benchmark_report.md](../benchmarks/results/benchmark_report.md)、[benchmark_summary.json](../benchmarks/results/benchmark_summary.json) 与 `benchmarks/results/traces/*_trace.json`（**2026-12-25 V3 强门禁路径 A**：实测 `6` 家研发厂商 / `9` 个模型首轮 Pass@1 `100%` + 自检源文件宿主 `sdcc` 编译 `100%` 通过，`examples/01` 紧凑 Prompt `77,437 → 3,742 chars`、缩减 `95.2%`；2026-12-12 历史基线 `2,784 chars / 96.4%` 已归档至 [archive_20261212_pre_v3_report.md](../benchmarks/results/archive_20261212_pre_v3_report.md)）；**路径 B**：8 款编程宿主模型独立目录闭卷留证全员首轮 0 返工 + `sdcc` 编译通过（与路径 A 严格分账）；最新 v0.2.0 实机演示成片（03:50）[`BV1zkSjzpEHZ`](https://www.bilibili.com/video/BV1zkSjzpEHZ/)；零 CDN 在线交互展台（https://yuki-z1.github.io/pinbridge-eda/）；11.3 MB Windows 免装便携包（`packaging/`）与双系统 GitHub Actions CI（`.github/workflows/ci.yml`）；`examples/` + `AGENTS.md` + `SKILL.md` + `web/` + 448/448 单测全绿 | ✅ 已完成（路径 A 6 厂商 + 路径 B 8 宿主分账留证 + v0.2.0 实机演示 + 在线展台与双系统 CI 全绿） |
 
 ### G1–G5 复核索引
 
@@ -29,10 +29,10 @@
 | 目标 | 复核命令 | 预期结果与证据位置 |
 | :--- | :--- | :--- |
 | G1 | `python -m unittest discover -s tests -p "test_eprj3_parser.py"` | 19 项通过。解析与容错断言见 `tests/test_eprj3_parser.py`。 |
-| G2 | `python -m unittest discover -s tests -p "test_topology_engine.py"` | 46 项通过。离线拓扑见 `tests/test_topology_engine.py`，在线网表与 DRC 存证见 [cli_verification.json](cli_verification.json)。 |
-| G3 | `python -m unittest discover -s tests -p "test_firmware_gen_and_verifier.py"` | 56 项通过。生成与校验断言见 `tests/test_firmware_gen_and_verifier.py`，样例 `examples/01_normal_stm32_board` 的头文件预期覆盖 14/14；配套 `test_pin_overrides.py`（12 项）、`test_hal_adapters.py`（9 项）与 `test_l4_pin_constraints.py`（7 项）。 |
-| G4 | `python -m unittest discover -s tests -p "test_cli.py"` | 18 项通过。见 `tests/test_cli.py`，V2 会话不匹配时 `live_highlight.skipped=true` 且保留离线差异。真机高亮记录见 [cli_verification.json](cli_verification.json)。 |
-| G5 | `python -m unittest discover -s tests -p "test_examples_and_benchmark.py"` | 11 项通过。样例与评测流程见 `tests/test_examples_and_benchmark.py`，6 家厂商、9 项模型的历史结果见 [benchmark_summary.json](../benchmarks/results/benchmark_summary.json)。 |
+| G2 | `python -m unittest discover -s tests -p "test_topology_engine.py"` | 46 项通过。配套 `test_topology_structure.py`（1 项）、`test_eda_bridge.py`（11 项）与 `test_cli_probe.py`（11 项）；在线网表与 DRC 存证见 [cli_verification.json](cli_verification.json)。 |
+| G3 | `python -m unittest discover -s tests -p "test_firmware_gen_and_verifier.py"` | 57 项通过。样例 `examples/01_normal_stm32_board` 的头文件预期覆盖 14/14；配套 `test_firmware_gen_structure.py`（4 项）、`test_pin_overrides.py`（12 项）、`test_hal_adapters.py`（16 项）、`test_l4_pin_constraints.py`（37 项）、`test_verifier_cross_chip_edges.py`（39 项）、`test_cross_chip_examples.py`（3 项）与 `test_mcp_server.py`（7 项）。 |
+| G4 | `python -m unittest discover -s tests -p "test_cli.py"` | 20 项通过。配套 `test_cli_doctor.py`（2 项）与 `test_diff_engine.py`（20 项）；V2 会话不匹配时 `live_highlight.skipped=true` 且保留离线差异，真机高亮记录见 [cli_verification.json](cli_verification.json)。 |
+| G5 | `python -m unittest discover -s tests -p "test_examples_and_benchmark.py"` | 11 项通过。配套 `test_web_server.py`（41 项）、`test_web_service_structure.py`（4 项）、`test_pages_demo.py`（15 项）、`test_packaging_and_bridge_shell.py`（2 项）、`test_pcb_layout.py`（26 项）、`test_pcb_epcb2_realworld_edges.py`（14 项）、`test_adversarial_edge_cases.py`（21 项）与 `test_v3_fuzz_regressions.py`（9 项）；路径 A 6 家厂商 / 9 项模型 2026-12-25 V3 强门禁存证见 [benchmark_summary.json](../benchmarks/results/benchmark_summary.json)（2026-12-12 历史基线归档见 [archive_20261212_pre_v3_report.md](../benchmarks/results/archive_20261212_pre_v3_report.md)）。 |
 
 ### 固件验收范围
 
@@ -41,7 +41,7 @@
 | 头文件引脚覆盖 | `verification.signal_coverage=1.0` 表示 `board_pins.h` 覆盖解析网表中的全部信号脚。 |
 | 自检源文件宿主 C89 编译 | 根据 `verification_level` 区分 `compiled` 和 `static_only`。只有前者计入宿主编译通过，检查范围限于提交的源文件及其包含的头文件。 |
 | 高级驱动模板 | 单独检查专用脚操作及模板与头文件联编。四层板历史导出中，三款旗舰模型误配 `BOOT0`，DeepSeek 模板引用 `PIN_KEY_GPIO_PORT` 导致联编失败。`8f52bd2` 加固了 Prompt，未重跑这些历史表项。 |
-| 目标芯片与实板 | **分账记账**：① **`STM32F103C8T6` L5 目标工具链真实交叉编译链接通过（非实板）**：外部独立引用 `STMicroelectronics/STM32CubeF1`，3 个应用源文件（`bringup_test.c`、`hal/stm32_hal.c`、`l5_app/main.c`）在 `arm-none-eabi-gcc 14.2.1`（`-std=c99 -O2 -Wall -Wextra`）下零错误零警告编译通过，目标平台链接成功产出 `firmware.elf`（`19,736 B`）与 `firmware.bin`（`6,196 B`，`text=6176`/`data=20`/`bss=1752`，`HAL_GPIO_Init`/`HAL_I2C_IsDeviceReady` 已真实链接），保留 5 条已知链接器警告（4 条标准 `newlib-nano` 桩函数 `_close`/`_lseek`/`_read`/`_write` + 1 条 `RWX LOAD` 段警告，完整记录于 [build.log](hardware_validation/stm32f103/build.log) / [validation.md](hardware_validation/stm32f103/validation.md)）。② **`STC89C52RC` L6 本地脱敏样板实机串口闭环通过**（原私板工程与二进制不随公开仓分发）：详见第三节小结及 [serial.log](hardware_validation/stc89c52rc/serial.log) / [build_summary.json](hardware_validation/stc89c52rc/build_summary.json) / [validation.md](hardware_validation/stc89c52rc/validation.md)。其余架构仍限于草稿/宿主范围。 |
+| 目标芯片与实板 | **分账记账**：① **`STM32F103C8T6` L5 目标工具链真实交叉编译链接通过（非实板）**：外部独立引用 `STMicroelectronics/STM32CubeF1`，3 个应用源文件（`bringup_test.c`、`hal/stm32_hal.c`、`l5_app/main.c`）在 `arm-none-eabi-gcc 14.2.1`（`-std=c99 -O2 -Wall -Wextra`）下零错误零警告编译通过，目标平台链接成功产出 `firmware.elf`（`19,736 B`）与 `firmware.bin`（`6,196 B`，`text=6176`/`data=20`/`bss=1752`，`HAL_GPIO_Init`/`HAL_I2C_IsDeviceReady` 已真实链接），保留 5 条已知链接器警告（4 条标准 `newlib-nano` 桩函数 `_close`/`_lseek`/`_read`/`_write` + 1 条 `RWX LOAD` 段警告，完整记录于 [build.log](hardware_validation/stm32f103/build.log) / [validation.md](hardware_validation/stm32f103/validation.md)）。② **`STC89C52RC` L6 本地脱敏样板实机串口闭环通过**（原私板工程与二进制不随公开仓分发）：详见第三节小结及 [serial.log](hardware_validation/stc89c52rc/serial.log) / [build_summary.json](hardware_validation/stc89c52rc/build_summary.json) / [validation.md](hardware_validation/stc89c52rc/validation.md)。③ **`CH32V203C8T6` L5 RISC-V 全量交叉编译链接实证（非实板）**：仓外 MIT 验证板搭配仓外 `openwch/ch32v20x`（commit `b375bbb`，无显式顶级 License，未拷入主仓），在 `xPack riscv-none-elf-gcc 14.2.0` 下零错误零警告编译并全量链接产出 `firmware.elf`（`13,252 B`）与 `firmware.bin`（`3,884 B`，`text=3884`/`data=0`/`bss=2108`，0 警告，`10/10` 关键符号真实链接，未实板烧录，详见 [ch32v203/validation.md](hardware_validation/ch32v203/validation.md)）。④ **`ESP32-C3` / 经典 `ESP32` `L5-compile` 目标对象实编实证（未全量 ROM 链接、非实板）**：仓外 MIT 验证板搭配仓外官方 `Apache-2.0` `espressif/esp-idf v5.4` 公开头文件，在 `xPack riscv-none-elf-gcc 14.2.0` 下 `-c` 实编产出 `c3_bringup_test.o` 与 `c3_esp32_hal.o`（0 错误、0 条 PinBridge 警告、0 条 `driver/i2c.h` 弃用警告）+ `GPIO34` 纯输入脚三层拦截反例（反汇编确认非法/禁输出分支生成 `li a0, -3`，未全量 ROM 链接与烧录，详见 [esp32/validation.md](hardware_validation/esp32/validation.md)）。其余架构仍限于草稿/宿主范围。 |
 
 ---
 
@@ -51,8 +51,8 @@
 | :--- | :--- | :--- |
 | **输入** | `.eprj3` 工程目录（单/多页原理图与可选 PCB）、`.epro2`/`.epru` 压缩包，或 V1/V2 对比工程 | `tests/test_eprj3_parser.py`、`tests/test_examples_and_benchmark.py` |
 | **EDA 操作** | 离线 `.eprj3` 拓扑解析与体检；显式 `analyze --live` 联动 `lceda-pro` 在联网表、`SCH_Drc` 与画布高亮 | `docs/cli_verification.json`、`tests/test_eda_bridge.py` |
-| **输出** | 离线 CLI 正常生成 `board_pins.h`、`bringup_test.c`、`report.md`（可选 `--hal stm32` 输出物理分离的 `pinbridge_hal.h` 与 `hal/stm32_hal.c` / `hal/generic.c`）。调用模型生成另含实际调用轨迹 `llm_trace.json`。Web 工作台导出按所选功能含 `verify_trace.log`。故障阻断仅出 `report.md`。PCB 图面检查输出整板及按问题裁剪的局部 SVG 与 JSON。Diff 输出 `diff_report.md` 与可选 `board_pins.patch`。 | `tests/test_web_server.py`、`tests/test_cli.py` |
-| **验收方法** | `@pinbridge` 100% 网表逐行核验 + 本机 `sdcc`/`gcc`/`clang` 编译（无编译器则静态语法检查）+ `STM32F103C8T6` 外部 `STM32CubeF1` L5 真实交叉编译链接实证 + `STC89C52RC` L6 本地脱敏样板实机串口闭环实证（分账记账） | 14 个模块，`291/291` 通过 |
+| **输出** | 离线 CLI 正常生成 `board_pins.h`、`bringup_test.c`、`report.md`（可选 `--hal generic|stc51|stm32|ch32|esp32` 输出 5 套物理分离的 `pinbridge_hal.h` 与对应 `hal/*.c`）；另提供零依赖双帧 stdio MCP Server（`pinbridge mcp`）与 `pinbridge doctor` 零弹窗离线体检。调用模型生成另含实际调用轨迹 `llm_trace.json`。Web 工作台导出按所选功能含 `verify_trace.log`。故障阻断仅出 `report.md`。PCB 图面检查输出整板及按问题裁剪的局部 SVG 与 JSON。Diff 输出 `diff_report.md` 与可选 `board_pins.patch`。 | `tests/test_web_server.py`、`tests/test_cli.py` |
+| **验收方法** | `@pinbridge` 100% 网表逐行核验 + 本机 `sdcc`/`gcc`/`clang` 编译（无编译器则静态语法检查）+ `STM32F103C8T6` 外部 `STM32CubeF1` L5 交叉编译链接实证 + `CH32V203C8T6` 外部 `openwch/ch32v20x` L5 RISC-V 交叉编译链接实证 + `ESP32-C3`/经典 `ESP32` `L5-compile` 目标对象实编实证 + `STC89C52RC` L6 本地脱敏样板实机串口闭环实证（严格分账记账） | 25 个模块，`448/448` 通过 |
 
 在仓库根目录任选一种环境复现。
 
@@ -77,6 +77,8 @@ PYTHONPATH=src python3 -m unittest discover -s tests -p "test_*.py" -v
 | `examples/02_faulty_diagnostics_board` | ARM Cortex-M3 (`STM32F103C8T6`) | 本仓公开样例 (`MIT`) | 5 器件 / 7 网络；检出损坏行、`NET_CASE_MISMATCH`、`DUPLICATE_DESIGNATOR`、`PIN_COUNT_MISMATCH` 等并安全阻断（exit 1） |
 | `examples/03_revision_v1_v2` | ARM Cortex-M3 (`STM32F103C8T6`) | 本仓公开样例 (`MIT`) | V1: 3 器件 / 5 网络 → V2: 4 器件 / 6 网络；过滤坐标与 ticket 噪音，检出 `PA0→PA1` 换脚、2 处 BOM 变更与 `FOOTPRINT_LCSC_MISMATCH` |
 | `examples/04_pcb_layout_demo` | ARM Cortex-M0+ (`STM32G030J6M6`) | 纯手写合成测试映射 (`MIT`) | 10 器件 / 9 网络；离线 2D SVG 渲染与排版体检演示（疑似重叠与丝印压焊盘各 1 处，禁止打样或上电） |
+| `examples/05_riscv_ch32v203_board` | **RISC-V** (`CH32V203C8T6`, LQFP-48) | 纯手写 MIT 验证样例 (`MIT`) | `10/10` 信号脚 100% 覆盖，L4 `ch32v` 初筛 0 冲突 / 0 提醒，配合 `--hal ch32` 输出（禁打样/上电） |
+| `examples/06_esp32_strapping_demo` | Xtensa (`ESP32-WROOM-32E`) | 纯手写 MIT 验证样例 (`MIT`) | `8/8` 信号脚 100% 覆盖，L4 `esp32_classic` 提示 3 处 Strapping 风险（含 GPIO12 上拉冲突）+ GPIO34 纯输入脚拦截（`can_output=0`），配合 `--hal esp32` 输出（禁打样/上电） |
 | `rev3-4layer`（四层参考板） | **RISC-V** (`CH32V203C8T6`) | 仓外参考仓库 `easyeda/using-easyeda-cli-to-design-pcb-with-ai`（公开页面未检索到显式 License） | **294 器件 / 74 网络 / 717 焊盘 0 误触发告警**，头文件信号脚 `20/20` 覆盖、自检源文件宿主 `sdcc` 编译 0 报错；`JLCEDA Pro 4.1.123` 在联网表 `407,558` chars、`336` 在线图元与高亮实测通过（见 [cli_verification.json](cli_verification.json)） |
 | `pix-esp32-p4`（六层板历史实测） | RISC-V (`ESP32-P4`) | 硬件授权以立创开源硬件平台页面为准，配套固件仓 MIT | 7 页原理图 / 134 器件 / 80 网络 / 490 焊盘 0 焊盘网络差异 / 0 误触发告警。`.epro2` 原包直读与展开 `.eprj3` 指标 100% 一致。`.esch2` `3,874,785` chars → `--compact` `11,925` chars（缩减 `99.69%`），`--compact --json` 含元信息 `11,988` chars。`generate` 与 `verify` 均退出码 0（`signal_coverage=100%`，`SDCC` 0 报错） |
 
@@ -150,11 +152,11 @@ PYTHONPATH=src python3 -m unittest discover -s tests -p "test_*.py" -v
    - `generate "<temp>/passive_demo" --out "<temp>/out_passive"` 输出：`提示: 未检测到主控 MCU，已保留网表与 BOM 体检结果并自动跳过固件生成；如为冷门主控可通过 --mcu <位号> 手动指定。` 并生成完整连续编号的网表/BOM `report.md`。
 3. **无 C 编译器 / 无嘉立创客户端离线降级**：
    - 工作台 `/api/status` 返回 `c_compiler_available: false, lceda_available: false` 并以可关闭温和提示指路 `setup_tools\一键安装_C编译器_SDCC.bat`；`check_c_syntax` 自动切换静态语法核对并返回 `ok: true, compiler_checked: false`。
-4. **多模型实测存证（G5 已完成）**：已使用 `benchmarks/run_benchmark.py` 对 `examples/01_normal_stm32_board` 执行路径 A 统一按量跑分（原始 `.esch2` `77,437` chars → 紧凑拓扑 Prompt `2,784` chars，体积直降 `96.4%`），覆盖阿里云（通义千问）、月之暗面（Kimi）、智谱AI（GLM）、MiniMax（稀宇科技）、DeepSeek（深度求索）与 Google（Gemini）共 **6 家研发厂商 / 9 项已实测模型**（含 `flagship` 6 项、`economy` 3 项），全员首轮 Pass@1 `100%` 且 `sdcc` 编译 `100%` 通过（历史基线说明：2026-12-12 存证采集于 12/20 强门禁落地之前，口径为当时的 `@pinbridge` 100% 覆盖与宿主 `sdcc` C89 编译；历史存证保持原貌未在新门禁下重跑）；脱敏结果与轨迹见 [benchmark_report.md](../benchmarks/results/benchmark_report.md)、[benchmark_summary.json](../benchmarks/results/benchmark_summary.json) 及 `benchmarks/results/traces/*_trace.json`。
+4. **多模型实测存证（G5 已完成）**：已使用 `benchmarks/run_benchmark.py` 对 `examples/01_normal_stm32_board` 执行 **2026-12-25 V3 强门禁路径 A** 统一按量跑分（原始 `.esch2` `77,437` chars → 紧凑拓扑 Prompt `3,742` chars，体积直降 `95.2%`），覆盖阿里云（通义千问）、月之暗面（Kimi）、智谱AI（GLM）、MiniMax（稀宇科技）、DeepSeek（深度求索）与 Google（Gemini）共 **6 家研发厂商 / 9 项已实测模型**（含 `flagship` 6 项、`economy` 3 项），全员首轮 Pass@1 `100%` 且 `sdcc` 编译 `100%` 通过（历史基线说明：2026-12-12 存证 `2,784 chars / 96.4%` 已单独归档至 [archive_20261212_pre_v3_report.md](../benchmarks/results/archive_20261212_pre_v3_report.md)）；脱敏结果与轨迹见 [benchmark_report.md](../benchmarks/results/benchmark_report.md)、[benchmark_summary.json](../benchmarks/results/benchmark_summary.json) 及 `benchmarks/results/traces/*_trace.json`。另设 **路径 B** 编程宿主独立留证（2026-12-25 V3 强门禁同口径下 8 款宿主模型独立子目录闭卷留证、全员首轮 0 返工 + `sdcc` 编译通过，详见 [README.md 路径 B 实测表](../README.md#路径-b2026-12-25-v3-强门禁同口径多宿主闭卷实测表独立记账不计入路径-a)），与路径 A 严格分账、绝不混算。
 
 ## 五、原包与 PCB 图面验收
 
-2D PCB 检查用 200 mil 空间网格筛选候选对，再用分离轴定理（SAT）精确判定 45° 等非正交旋转焊盘的碰撞。历史测试中，含 600 个器件的合成板单次检查耗时 `11.18 ms`。
+2D PCB 检查用 200 mil 空间网格筛选候选对，再用分离轴定理（SAT）精确判定 45° 等非正交旋转焊盘的碰撞。历史测试中，含 600 个器件的合成板单次检查耗时 `11.18 ms`。当前精度与性能实证：47 页参考板离线扫描 0 崩溃，改进板框拼接与稀疏封装凸包判断后器件本体疑似重叠误报由 `78 → 12`（直降 `84.6%`，该比例仅适用于本次对照，剩余 12 条仍须原厂 DRC 终审）；合成 `500–5,000` 器件大板 2D PCB 检查耗时 `0.36s–3.67s`（实测 `0.3563s / 0.7613s / 1.7325s / 3.6651s`，对数拟合斜率 `1.022` 近线性扩展）。
 
 只读差异探针以 `lceda-pro 4.1.128` 的 **16 条帮助记录（含 15 条命令/子命令与 `--mcp` 全局选项帮助，全局选项共 3 个：`--help`、`--search`、`--mcp`）** 为历史基准。`pinbridge-probe --snapshot-cli` 采集帮助快照，`pinbridge-probe --diff-snapshot OLD` 对比当前 CLI，追加 `--new-snapshot NEW` 可离线对比两份快照。探针不预设通信协议。
 

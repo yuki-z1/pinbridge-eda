@@ -14,6 +14,7 @@
 - **Windows PowerShell**：`$env:PYTHONPATH = "<仓库路径>\src"; python -m pinbridge_eda "<子命令>" ...`
 - **Linux / macOS**：`PYTHONPATH="<仓库路径>/src" python3 -m pinbridge_eda "<子命令>" ...`
 - **标准 MCP 接入**：亦可通过 `python -m pinbridge_eda mcp` 以零依赖标准 stdio MCP Server（JSON-RPC 2.0，支持 NDJSON 与 `Content-Length` 双帧，含 6 个工具与 3 个内置 Prompt）直接接入任意兼容 MCP 的客户端。
+- **离线一键体检**：首次环境自检可运行零弹窗离线命令 `python -m pinbridge_eda doctor --json`（仅检查可选工具链与 MCP stdio 能力，不拉起 `lceda-pro` 客户端）。
 - `probe --json` 退出码 `1` 且 `offline_ready: true` 表示可选客户端缺失或在线探测超时/未通过。结合 `cli_path`、`doctor`、`sch_netlist_api` 判断，离线核心链路仍可用。
 - `analyze` 退出码 `2` 仅当 `code == "MULTI_PROJECT_PARENT_DIR"` 时进入多工程发现分流，读取 `discovered_projects` 与可选的 `suggested_diff_pairs`。
 
@@ -56,11 +57,12 @@
 
 ### 6.1 Python 运行环境与标准测试命令
 - **Python 运行环境**：零第三方依赖（见 [pyproject.toml](pyproject.toml)，`dependencies = []`、`requires-python >= 3.10`）；测试统一使用标准库 `unittest`（未依赖 `pytest`），直接通过 `python`（Linux/macOS 可用 `python3`）配合 `PYTHONPATH` 运行。
-- **一键全量单测**（在主仓库根目录或 Worktree 根目录执行）：
+- **一键全量单测**（在主仓库根目录或 Worktree 根目录执行；当前回归基线为 **25 个测试模块共 `448/448` 项通过**）：
   ```powershell
   $env:PYTHONPATH = "$PWD\src"
   python -m unittest discover -s tests -p "test_*.py" -v
   ```
+- **公开样例基线**：仓库内置 **6 套公开样例**（01–03 进入 Benchmark 离线基线，04 演示 PCB 2D 渲染与排版初筛，05/06 验证跨芯片 CH32V203 与 ESP32 L4 约束及 HAL 输出保护）。
 - **定向回归测试**（因 `tests/` 目录无 `__init__.py`，统一通过 `discover -s tests -p "<文件名>"` 运行）：
   - 公开样例与 Benchmark 回归：`python -m unittest discover -s tests -p "test_examples_and_benchmark.py" -v`
   - CLI 参数与输出契约回归：`python -m unittest discover -s tests -p "test_cli.py" -v`
@@ -72,10 +74,10 @@
   - `src/pinbridge_eda/eprj3_parser.py`：`.eprj3` 工程与 `.esch2` / `.epcb2` / `.epan2` V3/V4 日志解析、多板/多页与模板合并
   - `src/pinbridge_eda/epro2_loader.py`：`.epro2` / `.epru` 压缩包安全解包与格式校验
 - **拓扑、固件、校验与桥接**：
-  - `src/pinbridge_eda/topology_engine.py`：原理图网表拓扑恢复、MCU 引脚角色识别、假连接与通电前体检（`analyze_project`）
-  - `src/pinbridge_eda/firmware_gen.py`：`board_pins.h` / `bringup_test.c` / `report.md` 生成、7 行分项验证矩阵与人话 DRC 转译
+  - `src/pinbridge_eda/topology_engine.py`（兼容门面）与 `src/pinbridge_eda/topology/`（Wave 1 模块化子包：`netlist_builder.py` / `signal_rules.py` / `mcu_classifier.py` / `polarity_analyzer.py` / `diagnostics_rules.py` / `project_analysis.py`）：原理图网表拓扑恢复、MCU 引脚角色识别、假连接与通电前体检（`analyze_project`）
+  - `src/pinbridge_eda/firmware_gen.py`（兼容门面）与 `src/pinbridge_eda/firmware/`（Wave 2 模块化子包：`storage_and_gate.py` / `topology_plan.py` / `renderers.py` / `pipeline.py` / `_facade_deps.py`）：`board_pins.h` / `bringup_test.c` / `report.md` 生成、7 行分项验证矩阵与人话 DRC 转译
   - `src/pinbridge_eda/hal_adapters.py`：独立 HAL 适配层（5 套后端：`generic` / `stm32` / `stc51` / `esp32` / `ch32`，含端口时钟使能、ESP-IDF v5 `i2c_master.h` 条件编译、`Makefile.ch32.example`、`Makefile.stm32.example`、`CMakeLists.txt.esp32.example`、I2C 探测绑定与 `.new` 防覆盖保护）
-  - `src/pinbridge_eda/l4_pin_constraints.py`：L4 确定性硬件引脚约束初筛（10 家族声明式规则表：经典 ESP32 / S3 / C3 / C6 / P4、STM32、CH32V、RP2040/2350、STC89C52/8051、nRF52 及通用回退）
+  - `src/pinbridge_eda/l4_pin_constraints.py`：L4 确定性硬件引脚约束初筛（**24 个具名家族**声明式规则表：经典 ESP32 / S2 / S3 / C3 / C6 / H2 / P4、STM32 通用 / G0 / F4 / H7、GD32F30x / F4xx、AT32F4xx、TI MSPM0、CH32V 通用 / V00x / V103 / V30x、STC89 / 8051、STC8H / G / A 与 STC32G、ATmega328、RP2040 / 2350、nRF52，外加 `generic_pin_name_only` 回退）
   - `src/pinbridge_eda/mcp_server.py`：零依赖标准 stdio MCP Server（JSON-RPC 2.0，兼容 NDJSON 与 `Content-Length` 双帧，6 工具 + 3 Prompt + 原工程只读隔离守卫）
   - `src/pinbridge_eda/pin_overrides.py`：工程外五元组引脚确认持久化（改版变化自动失效重提示）
   - `src/pinbridge_eda/verifier.py`：`@pinbridge` 网表一致性门禁与宿主 C 编译器/静态语法校验
@@ -85,8 +87,8 @@
 - **PCB 渲染与布局检查**：
   - `src/pinbridge_eda/pcb_layout.py`：mil 几何解析（`extract_pcb_layout`）、同面重叠/丝印压焊盘检测（`check_pcb_layout`）、离线 2D SVG 总览与局部裁剪渲染（`render_pcb_views`、`inspect_and_render_pcb_layout`）
 - **CLI 入口与工作台**：
-  - `src/pinbridge_eda/cli.py` & `src/pinbridge_eda/__main__.py`：统一子命令入口（`probe` / `pcb-view` / `analyze` / `generate` / `verify` / `diff` / `highlight` / `bench` / `web` / `mcp`）
-  - `src/pinbridge_eda/web/`：`server.py`、`service.py`、`storage.py` 及 `static/` 零依赖本地网页工作台
+  - `src/pinbridge_eda/cli.py` & `src/pinbridge_eda/__main__.py`：统一子命令入口（`doctor` / `probe` / `pcb-view` / `analyze` / `generate` / `verify` / `diff` / `highlight` / `bench` / `web` / `mcp`）
+  - `src/pinbridge_eda/web/`：`server.py`、`service.py`（兼容门面）、`services/`（Wave 1 模块化工作台服务子包：`environment.py` / `models_store.py` / `analysis_pcb.py` / `firmware_pipeline.py` / `export_diff_bridge.py` / `_facade_deps.py`）、`storage.py` 及 `static/` 零依赖本地网页工作台
 - **轻量化交付外壳**：
   - `packaging/`：Windows 免安装便携包构建脚本（基于官方 Python Embeddable Package，含 `PinBridge_Workbench.bat`、`pinbridge-mcp.bat`、`smoke_test_portable.ps1` 与 `SHA256SUMS.txt`）
   - `extensions/easyeda-pro/`：仅限回环地址的中立轻量 ES Module 本地桥接骨架与 MCP 配置模板
