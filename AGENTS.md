@@ -57,7 +57,7 @@
 
 ### 6.1 Python 运行环境与标准测试命令
 - **Python 运行环境**：零第三方依赖（见 [pyproject.toml](pyproject.toml)，`dependencies = []`、`requires-python >= 3.10`）；测试统一使用标准库 `unittest`（未依赖 `pytest`），直接通过 `python`（Linux/macOS 可用 `python3`）配合 `PYTHONPATH` 运行。
-- **一键全量单测**（在主仓库根目录或 Worktree 根目录执行；当前回归基线为 **25 个测试模块共 `448/448` 项通过**）：
+- **一键全量单测**（在主仓库根目录或 Worktree 根目录执行；当前回归基线为 **27 个测试模块共 `538/538` 项通过**）：
   ```powershell
   $env:PYTHONPATH = "$PWD\src"
   python -m unittest discover -s tests -p "test_*.py" -v
