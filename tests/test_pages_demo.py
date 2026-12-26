@@ -152,7 +152,15 @@ class PagesDemoTests(unittest.TestCase):
                       "2026-12-25", "路径 A", "6 厂商 · 9/9", "路径 B", "独立记账"):
             self.assertIn(token, self.page)
         bodies = re.findall(r'<table class="bench">.*?<tbody>(.*?)</tbody>', self.page, re.S)
-        self.assertEqual([b.count("<tr>") for b in bodies], [9, 5])
+        self.assertEqual([b.count("<tr>") for b in bodies], [9, 8])
+        for model in (
+            "GPT-6.3-Astra (Medium)",
+            "Claude Opus 5.5 (Medium)",
+            "MiniMax-M4",
+            "腾讯混元 4（Tencent Hunyuan 4）",
+        ):
+            self.assertIn(model, bodies[1])
+        self.assertNotIn("<td>GPT-6</td>", bodies[1])
         self.assertNotIn("Token", bodies[1])
 
 

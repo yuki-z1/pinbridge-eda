@@ -3,6 +3,14 @@
 [![CI](https://github.com/yuki-z1/pinbridge-eda/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yuki-z1/pinbridge-eda/actions/workflows/ci.yml)
 [**免安装在线交互展台**](https://yuki-z1.github.io/pinbridge-eda/) · [B 站 v0.2.0 实机演示 03:50 · BV1zkSjzpEHZ](https://www.bilibili.com/video/BV1zkSjzpEHZ/) · [v0.2.0 Release](https://github.com/yuki-z1/pinbridge-eda/releases/tag/v0.2.0)
 
+| 维度 | 核心指标速览 |
+| :--- | :--- |
+| **零依赖 MIT + 双系统绿勾 CI** | 448/448 全绿单测（25 模块），核心拓扑 / Web / 固件三大引擎已全模块化拆清 |
+| **跨芯片覆盖** | 24 个具名 MCU 家族（覆盖立创梁山派 GD32、地猛星 STM32G0、天猛星 MSPM0、ESP32 全系、CH32V、STC8H/32G 等）、6 套公开样例、5 套独立 HAL 分级真编/实板存证 |
+| **精度与可靠性** | 33 板网表压缩 99.66%、47 页参考板 PCB 疑似重叠误报下降 84.6%、改版 Diff 6 类分级 + 255 组红队对抗 & 10/10 变异全杀 |
+| **多模型双轨实测（严格分账）** | 路径 A（6 厂商 9/9 按量 API 首轮 100% + SDCC 通过）+ 路径 B（8 款编程宿主模型独立目录闭卷留证全员首轮 0 返工 + SDCC 通过，双轨合计覆盖 11 家主流模型厂商） |
+| **零门槛交付** | 零 CDN 在线交互展台 + 11.3 MB Windows 免装零弹窗便携包 + 零依赖双帧 stdio MCP + `pinbridge doctor` 一键体检 |
+
 #嘉立创EDA AI生态热身赛
 
 > 项目仓库（个人开源参赛作品，非嘉立创 / EasyEDA 官方出品）：<https://github.com/yuki-z1/pinbridge-eda>
@@ -292,13 +300,16 @@ PinBridge-EDA 在 **AI Agent 赛道**采用「**确定性引擎作底座与裁�
 
 | 编程宿主 | 实际模型 | 样例 01 信号脚覆盖 & GPIO 映射 | V3 强门禁 `verify` & 自修复轮次 | 样例 02 故障板阻断 | 附加实测核验与留证说明 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `Antigravity` | `Claude Sonnet 5.5 (Medium)` | `100.0% (14/14)` · `gpio_mapping 10/10` | `ok=true` (`compiled` / `sdcc`) · 首轮 `0` 轮 | 退出码 `1`（仅 `report.md`） | 手写草稿，专用脚零 GPIO 宏；同目录先跑的 `Claude Opus 5.5 (Medium)` 曾触发 V3 强门禁经 2 轮自修复通过（因目录被后序 Sonnet 覆盖，仅作门禁拦截实录备注，不计独立留证） |
-| `Codex 桌面端` | `GPT-6` | `100.0% (14/14)` · `gpio_mapping 10/10` | `ok=true` (`compiled` / `sdcc`) · 首轮 `0` 轮 | 退出码 `1`（仅 `report.md`） | 同步完成 `stm32` 与 `ch32` HAL 生成正例核验通过，及将 `LED_STATUS` 篡改为 `PB0` 的反例拦截双测（双双退出码 `1` 精准报 `HAL_PORT_BIT_MISMATCH`） |
+| `Antigravity` | `Claude Sonnet 5.5 (Medium)` | `100.0% (14/14)` · `gpio_mapping 10/10` | `ok=true` (`compiled` / `sdcc`) · 首轮 `0` 轮 | 退出码 `1`（仅 `report.md`） | 手写草稿，专用脚零 GPIO 宏 |
+| `Antigravity` | `Claude Opus 5.5 (Medium)` | `100.0% (14/14)` · `gpio_mapping 10/10` | `ok=true` (`compiled` / `sdcc`) · 首轮 `0` 轮 | 退出码 `1`（仅 `report.md`） | 独立目录留证，专用脚零 GPIO 宏（注：此前同目录早轮曾触发 V3 强门禁经 2 轮自修复通过，保留为门禁拦截历史备注） |
+| `Codex 桌面端` | `GPT-6.3-Astra (Medium)` | `100.0% (14/14)` · `gpio_mapping 10/10` | `ok=true` (`compiled` / `sdcc`) · 首轮 `0` 轮 | 退出码 `1`（仅 `report.md`） | 同步完成 `stm32` 与 `ch32` HAL 生成正例核验通过，及将 `LED_STATUS` 篡改为 `PB0` 的反例拦截双测（双双退出码 `1` 精准报 `HAL_PORT_BIT_MISMATCH`） |
 | `Antigravity` | `Orchestrator (Neon)` | `100.0% (14/14)` · `gpio_mapping 10/10` | `ok=true` (`compiled` / `sdcc`) · 首轮 `0` 轮 | 退出码 `1`（仅 `report.md`） | MCP `tools/list` 实测返回 `6` 个标准工具 |
 | `WorkBuddy` | `Step-5` | `100.0% (14/14)` · `gpio_mapping 10/10` | `ok=true` (`compiled` / `sdcc`) · 首轮 `0` 轮 | 退出码 `1`（仅 `report.md`） | MCP `tools/list` 实测返回 `6` 个标准工具 |
 | `WorkBuddy` | `Xiaomi MiMo-V2.6-Pro`（`.prerun_bak` 留证） | `100.0% (14/14)` · `gpio_mapping 10/10` | `ok=true` (`compiled` / `sdcc`) · 首轮 `0` 轮 | 退出码 `1`（仅 `report.md`） | 完整留存于同目录 `.prerun_bak` 备份（`board_pins.h` / `bringup_test.c` / `verify.json` / `SUMMARY.md`），经 V3 `verify` + `SDCC 4.5.0` 独立复验 `RC=0`；MCP `tools/list` 返回 `6` 个工具 |
+| `WorkBuddy` | `MiniMax-M4` | `100.0% (14/14)` · `gpio_mapping 10/10` | `ok=true` (`compiled` / `sdcc`) · 首轮 `0` 轮 | 退出码 `1`（仅 `report.md`） | 独立目录留证，另完成独立交叉编译与 `PINBRIDGE_SIMULATION_ONLY` 分支均 exit 0；MCP `tools/list` 返回 `6` 个工具 |
+| `WorkBuddy` | `腾讯混元 4（Tencent Hunyuan 4）` | `100.0% (14/14)` · `gpio_mapping 10/10` | `ok=true` (`compiled` / `sdcc`) · 首轮 `0` 轮 | 退出码 `1`（仅 `report.md`） | 独立目录留证，专用脚零 GPIO 宏；MCP `tools/list` 返回 `6` 个工具 |
 
-- **同目录覆盖轮次诚实说明**：`WorkBuddy` 同工作目录后续覆盖轮次中，`MiniMax-M4` 轮次核心源码已被后序运行覆盖（仅余汇编/列表中间文件），无完整独立源码留存故不列入正式表；末轮面板选择 `混元 4（Tencent Hunyuan Hy）` 的运行虽留有完整通过产物（`14/14` + `compiled/sdcc` + MCP 6 工具），但宿主汇总自报会话运行底座回显为 `claude-opus-6` 存在归因歧义，故仅作同目录覆盖留档备注、不作为独立纯血模型计入。
+- **独立子目录留证说明**：上述 8 项均具备独立子目录完整留证（`board_pins.h` / `bringup_test.c` / `verify.json` / `ex02/report.md` / `SUMMARY.md`），路径 A 与路径 B 严格分账、绝不混算。
 
 ### 路径 B：历史多宿主验证（独立终端宿主，不计入路径 A 按量榜单）
 

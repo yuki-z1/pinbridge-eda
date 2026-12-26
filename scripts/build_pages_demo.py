@@ -295,7 +295,15 @@ def evidence():
         if line.startswith("| `"):
             cells = [c.replace("`", "").strip() for c in line.split("|")[1:6]]
             b_rows.append(cells)
-    require(len(b_rows) == 5, "Recheck archived host table")
+    require(len(b_rows) == 8, "Recheck archived host table")
+    b_models = {row[1] for row in b_rows}
+    for expected in (
+        "GPT-6.3-Astra (Medium)",
+        "Claude Opus 5.5 (Medium)",
+        "MiniMax-M4",
+        "腾讯混元 4（Tencent Hunyuan 4）",
+    ):
+        require(expected in b_models, f"Missing expected Path B model: {expected}")
     hardware = ROOT / "docs/hardware_validation"
     proofs = []
     for board, chip, scope in [
