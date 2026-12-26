@@ -1,9 +1,13 @@
 # PinBridge-EDA
 
+[![CI](https://github.com/yuki-z1/pinbridge-eda/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yuki-z1/pinbridge-eda/actions/workflows/ci.yml)
+[**免安装在线交互展台**](https://yuki-z1.github.io/pinbridge-eda/) · [B 站 v0.2.0 实机演示 03:50 · BV1zkSjzpEHZ](https://www.bilibili.com/video/BV1zkSjzpEHZ/) · [v0.2.0 Release](https://github.com/yuki-z1/pinbridge-eda/releases/tag/v0.2.0)
+
 #嘉立创EDA AI生态热身赛
 
 > 项目仓库（个人开源参赛作品，非嘉立创 / EasyEDA 官方出品）：<https://github.com/yuki-z1/pinbridge-eda>
-> 🎬 v0.2.0 实机演示视频（03:50 成片，B 站 `BV1zkSjzpEHZ`）：<https://www.bilibili.com/video/BV1zkSjzpEHZ/>
+>
+> 路径 A 在样例 01 上实测 6 家厂商，9/9 首轮通过。路径 B 的编程宿主实测单独记账。
 
 从嘉立创EDA专业版工程恢复网表，检查连接与 PCB 布局，生成引脚头文件和板级自检草稿，并追踪硬件改版对固件的影响。
 
@@ -442,12 +446,22 @@ SYNTAX_FALLBACK: {"ok": true, "compiler": null, "compiler_checked": false, "comp
 
 ---
 
-## 目录结构
+## 单元测试与 v0.2.1 开发进展
 
-17 个测试模块共 **`316/316`** 项通过，0 项 `expected failures`（较 `v2` 的 `291` 项新增 `mcp_server`、`packaging_and_bridge_shell` 与 `v3_fuzz_regressions` 三个测试模块及多项 L4/HAL/Web 静态探测防弹窗回归用例）。
+| 回归范围 | 结果 |
+| --- | --- |
+| 全量单元测试（20 个模块） | **375/375 通过** |
+| 其中四个专项模块 | Pages 展台 12 项、真实 PCB 几何边界 14 项、拓扑结构 1 项、L4 引脚约束 24 项 |
+
+- **PCB 几何**。隔离 `.epcb2` 图页，改进板框拼接与稀疏封装的凸包判断。47 页参考板的本体疑似重叠误报减少 84.6%，剩余 12 条仍需原厂 DRC 终审。
+- **[GitHub Pages 展台](https://yuki-z1.github.io/pinbridge-eda/)**。零 CDN，免安装查看公开样例的网表、故障阻断、改版、PCB 和验证记录。
+- **拓扑引擎**。`topology_engine.py` 保留兼容入口，六个实现模块移入 [topology/](src/pinbridge_eda/topology/)。
+- **L4 与 Diff**。新增 ESP32 五系 Strapping、STM32 / CH32V 的 5 V 上拉 FT 人工核查提醒。Diff 分六桶统计高风险换脚、料号失配、立创 C 码变更、封装变更、阻容值变更和已忽略平移。
+
+### 性能与硬件验证
 
 - **对抗压测与大规模 PCB 性能实测**：隔离沙盒执行 **255 组** 4 路只读对抗 Fuzzing（C 宏/门禁/HAL、畸形工程/拓扑/Diff、PCB 几何奇异点、MCP/Web 状态机），轻量内存变异测试 **`10/10` 杀死（0 存活盲区）**，击穿的 P0 与高确定性 P1 均已最小外科修复并固化为回归单测；合成 **500 / 1,000 / 2,000 / 5,000** 器件大板的 2D PCB 检查耗时为 `0.3563s / 0.7613s / 1.7325s / 3.6651s`（峰值内存 `0.578 / 1.195 / 2.182 / 6.145 MB`，对数拟合斜率 **`1.022`**，近似严格线性扩展）。
-- **5 套独立 HAL 工具链验证分级口径**：`generic` 已通过宿主 `SDCC 4.5.0` 实编；`stc51` 已通过宿主 `SDCC 4.5.0` 实编及 `STC89C52RC` **L6 实板串口闭环**；`stm32`（`STM32F103C8T6`）与 `ch32`（`CH32V203C8T6`）均已完成 **L5 目标平台交叉编译与全量链接**（产出 `.elf`/`.bin`，未实物烧录）；`esp32`（`ESP32-C3` + 经典 `ESP32` `GPIO34` 反例）已完成 **`L5-compile` 目标交叉编译对象实证**（真实 `riscv-none-elf-gcc` + 官方 Apache-2.0 `espressif/esp-idf v5.4` 公开头文件 `-c` 实编通过，**未做全量 ESP-IDF ROM 链接与实物烧录**）。
+- **5 套独立 HAL 工具链验证分级口径**：`generic` 已通过宿主 `SDCC 4.5.0` 实编；`stc51` 已通过宿主 `SDCC 4.5.0` 实编及 `STC89C52RC` **旧样板 L6 实板串口闭环**；`stm32`（`STM32F103C8T6`）与 `ch32`（`CH32V203C8T6`）均已完成 **L5 目标平台交叉编译与全量链接**（产出 `.elf`/`.bin`，未实物烧录）；`esp32`（`ESP32-C3` + 经典 `ESP32` `GPIO34` 反例）已完成 **`L5-compile` 目标交叉编译对象实证**（真实 `riscv-none-elf-gcc` + 官方 Apache-2.0 `espressif/esp-idf v5.4` 公开头文件 `-c` 实编通过，**未做全量 ESP-IDF ROM 链接与实物烧录**）。
 
 > **STM32 L5 目标工具链实证（非实板通电）**：`examples/01_normal_stm32_board`（`--hal stm32`）搭配仓外官方 `STMicroelectronics/STM32CubeF1` 驱动，3 个应用源文件（`bringup_test.c`、`hal/stm32_hal.c`、`l5_app/main.c`）在 `arm-none-eabi-gcc 14.2.1`（`-std=c99 -O2 -Wall -Wextra`）下零错误零警告编译通过，目标平台链接成功产出 `firmware.elf`（`19,736 B`）与 `firmware.bin`（`6,196 B`，`text=6176`/`data=20`/`bss=1752`，`HAL_GPIO_Init` 与 `HAL_I2C_IsDeviceReady` 已真实链接），保留 5 条已知链接器警告（4 条标准 `newlib-nano` 桩函数 `_close`/`_lseek`/`_read`/`_write` + 1 条 `RWX LOAD` 段警告，完整记录于 [build.log](docs/hardware_validation/stm32f103/build.log) / [validation.md](docs/hardware_validation/stm32f103/validation.md)；**L5 链接通过 ≠ L6 实物板上电通过**，主仓未拷入 ST 官方源码）。
 
@@ -455,7 +469,7 @@ SYNTAX_FALLBACK: {"ok": true, "compiler": null, "compiler_checked": false, "comp
 
 > **ESP32 `L5-compile` 目标交叉编译对象实证（非全量 ROM 链接、非实板通电）**：仓外 MIT 验证板 `ESP32-C3FH4`（`--hal esp32`，`7/7` 覆盖）搭配仓外官方 `espressif/esp-idf v5.4` 公开头文件（`Apache-2.0`，未拷入主仓），在 `xPack riscv-none-elf-gcc 14.2.0`（`-march=rv32imc_zicsr -mabi=ilp32 -std=gnu99 -O2 -Wall -Wextra -c`）下编出 `c3_bringup_test.o`（`text=998`）与 `c3_esp32_hal.o`（`text=937`/`bss=52`），0 错误、0 条 PinBridge 警告与 0 条 `driver/i2c.h` 弃用警告，并精确绑定 `gpio_config`/`gpio_set_level`/`gpio_get_level`/`i2c_master_get_bus_handle`/`i2c_master_probe`/`vTaskDelay`；同步完成经典 `ESP32-WROOM-32E` `GPIO34` 纯输入脚接 LED 三层拦截反例（L4 门禁、生成期 `can_output=0` 与防篡改双阻断；详见 [build.log](docs/hardware_validation/esp32/build.log) / [build_summary.json](docs/hardware_validation/esp32/build_summary.json) / [validation.md](docs/hardware_validation/esp32/validation.md)）。
 
-### 实板验证小结（STC89C52RC L6 脱敏闭环，与 STM32 L5 分开记账）
+### 实板验证小结（STC89C52RC 旧样板 L6 脱敏闭环，与 STM32 L5 分开记账）
 
 > 本地脱敏样板实机串口存证，原私板工程与二进制不随公开仓分发；以下结果仅记在 `STC89C52RC` 样板名下，与上方 `STM32F103C8T6` L5 交叉编译链接实证严格分账（脱敏档案：[serial.log](docs/hardware_validation/stc89c52rc/serial.log) / [build_summary.json](docs/hardware_validation/stc89c52rc/build_summary.json) / [validation.md](docs/hardware_validation/stc89c52rc/validation.md)）。
 
@@ -479,8 +493,11 @@ SYNTAX_FALLBACK: {"ok": true, "compiler": null, "compiler_checked": false, "comp
 [12:58:07.792] [KEY] #3 KEY3 (pin14) PRESSED -> LED=G_ON/R_OFF
 ```
 
+## 目录结构
+
 ```text
 pinbridge-eda/
+├── .github/workflows/ci.yml       # 离线检查、展台防漂移与单元测试
 ├── AGENTS.md                      # Agent / Harness 入口速查（白名单/黑名单与跨目录调用）
 ├── THIRD_PARTY_NOTICES.md          # 许可与仓外工程来源
 ├── start_workbench.bat            # Windows 一键启动本地工作台（免 pip install，UTF-8）
@@ -498,6 +515,7 @@ pinbridge-eda/
 │   ├── cli_verification.json      # 脱敏 CLI、在线网表/DRC 与画布高亮实测存证
 │   ├── proposal.md                # 项目立项方案与技术规划
 │   ├── acceptance_matrix.md       # 目标验收表（G1-G5）
+│   ├── KNOWN_LIMITATIONS.md       # 已知限制与验证边界
 │   ├── architecture.md            # 系统分层架构说明
 │   └── video_plan.md              # 演示视频分镜与实拍脚本
 ├── examples/                    # 01–03 原理图与对比基准；04 合成 2D PCB 演示
@@ -506,6 +524,8 @@ pinbridge-eda/
 │   ├── 02_faulty_diagnostics_board/ # 样例二：含假连接/冲突/损坏行的故障板
 │   ├── 03_revision_v1_v2/         # 样例三：V1->V2 噪音过滤与改版 Diff 工程
 │   └── 04_pcb_layout_demo/        # 合成 PCB 演示
+├── scripts/build_pages_demo.py    # 从公开样例构建交互展台
+├── site/index.html                # 自包含 GitHub Pages 页面
 ├── skills/
 │   └── pinbridge-eda/
 │       └── SKILL.md               # Agent Skill 规范说明书
@@ -529,10 +549,17 @@ pinbridge-eda/
 │       ├── mcp_server.py          # 零依赖标准 stdio MCP Server（JSON-RPC 2.0 双帧，6 工具 + 3 Prompt）
 │       ├── pcb_layout.py          # PCB 布局初筛与 SVG 渲染
 │       ├── pin_overrides.py       # 工程外五元组引脚确认持久化（改版变化自动失效重提示）
-│       ├── topology_engine.py     # 确定性网表拓扑恢复、坐标提取与假连接体检引擎
+│       ├── topology_engine.py     # 拓扑兼容门面与命令行入口
+│       ├── topology/
+│       │   ├── netlist_builder.py   # 单页连线与跨页合并
+│       │   ├── signal_rules.py      # 网络与引脚角色
+│       │   ├── mcu_classifier.py    # 主控评分与引脚映射
+│       │   ├── polarity_analyzer.py # 端接与有效电平
+│       │   ├── diagnostics_rules.py # 原理图诊断
+│       │   └── project_analysis.py  # 工程分析与通电审查汇总
 │       ├── verifier.py            # 引脚网表一致性门禁与 C 编译器语法检查
 │       └── web/                   # 零第三方依赖本地网页工作台（http.server 纯 JSON + 静态前端解耦）
-├── tests/                         # 17 个测试模块
+├── tests/                         # 20 个测试模块
 ├── .gitignore
 ├── LICENSE                        # MIT 开源协议
 ├── pyproject.toml
@@ -557,7 +584,7 @@ DeepSeek 按量调用前在本地环境设置 `DEEPSEEK_API_KEY`，不要将密�
 $env:PYTHONPATH = "src"
 
 # 1) 运行全量单元测试
-python -m unittest discover -s tests -v
+python -m unittest discover -s tests -p "test_*.py" -v
 
 # 2) 探测本机 lceda-pro CLI 与 API 环境
 python -m pinbridge_eda probe --json
@@ -600,6 +627,8 @@ python -m pinbridge_eda mcp
 系统内置 `sk-sp-` 错配拦截：检测到 `sk-sp-` 订阅密钥填写到按量计费地址时，工作台与客户端会在请求发出前硬阻断并提示改填订阅专属地址。
 
 ## 安全与隐私说明
+
+**编译通过不等于安全通电放行。** 打样前请查阅[已知限制与验证边界](docs/KNOWN_LIMITATIONS.md)，核对 HAL 实证等级、原厂 DRC 和具体料号的数据手册。
 
 离线确定性解析默认在本地完成，仅读取指定工程，不扫描用户个人工程目录。主动开启模型功能后，任务所需的工程网表摘要、器件名、网络名、代码和诊断信息会发送至所选模型服务商。禁止向未授权模型提交商业或保密工程。导出的轨迹、报告与截图可能含工程设计信息，公开分享前须人工复核。
 
