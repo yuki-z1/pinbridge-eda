@@ -3,7 +3,7 @@
 #嘉立创EDA AI生态热身赛
 
 > 项目仓库（个人开源参赛作品，非嘉立创 / EasyEDA 官方出品）：<https://github.com/yuki-z1/pinbridge-eda>
-> 🎬 早期 1 分 59 秒预览版演示视频（B 站 `BV1krCizAE5V`，待替换为最新 3–5 分钟成片 BV 号）：<https://www.bilibili.com/video/BV1krCizAE5V/>
+> 🎬 v0.2.0 实机演示视频（03:50 成片，B 站 `BV1zkSjzpEHZ`）：<https://www.bilibili.com/video/BV1zkSjzpEHZ/>
 
 从嘉立创EDA专业版工程恢复网表，检查连接与 PCB 布局，生成引脚头文件和板级自检草稿，并追踪硬件改版对固件的影响。
 
