@@ -26,6 +26,7 @@ from pinbridge_eda.eda_bridge import (
 from pinbridge_eda.eprj3_parser import MultiProjectParentError
 from pinbridge_eda.epro2_loader import Epro2FormatError
 from pinbridge_eda.firmware_gen import generate_firmware_bundle, translate_drc_violations
+from pinbridge_eda.l4_pin_constraints import build_l4_summary, evaluate_l4_pin_constraints
 from pinbridge_eda.llm_client import (
     LlmClientError,
     PROVIDER_PRESETS,
@@ -343,6 +344,8 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
     payload = {
         **analysis,
         "drc_zh": drc_zh,
+        # 压缩后 peers 变为字符串，须先按原始引脚信息判断外设驱动。
+        "l4_summary": build_l4_summary(evaluate_l4_pin_constraints(analysis.get("mcu"))),
     }
     if slim_mode:
         payload = _compact_analyze_payload(payload, keep_review=review_mode)

@@ -25,8 +25,25 @@
 
 - **PCB 几何**。离线 2D 初筛检查同面重叠、丝印压焊盘等。47 页参考板的器件本体疑似重叠误报降至 12 条（减少 84.6%），该比例仅适用于这次对照。逐条查看局部图，并用原厂原生 DRC 终审。
 - **PCB 电气与机械**。初筛不覆盖 3D 干涉、阻抗或高速信号仿真，也不能完整验证多层铜皮的电气连通性。
-- **L4 启动脚**。经典 ESP32、S3、C3、C6、P4 的 Strapping 提醒用于人工复查。按具体料号的原厂数据手册核对复位采样时的上下拉和外设驱动状态。
-- **L4 电平**。STM32、CH32V 的 5 V 上拉提醒仅作保守筛查。请按具体料号、封装和工作模式核对原厂数据手册的 FT 标记及限制。没有告警也不能推定耐压。
+
+### L4 引脚约束
+
+**L4 规则按公开手册共性整理，未逐料号联网核验，量产须核对具体料号原厂 PDF**。
+
+规则库覆盖 24 个具名 MCU 家族/子系，包含立创梁山派（GD32F470）、地猛星（STM32G0）、天猛星（MSPM0）及多款国产 MCU。具体子系优先匹配。未知型号仅按引脚名初筛，通用回退不计入 24 项。
+
+| 规则集 | 适用范围与复核重点 |
+| --- | --- |
+| 经典 ESP32、S2、S3、C3、C6、H2、P4 | 核对 Strapping 脚的复位偏置和外设负载，以及 USB、调试和纯输入脚限制。 |
+| STM32 通用、G0、F4、H7 | 核对调试口、启动选项与专用脚。G0 的 PA14 合并提示 SWCLK 和 BOOT0 风险。 |
+| GD32F30x、GD32F4xx、AT32F4xx、TI MSPM0 | 分别核对调试与启动脚。MSPM0 需确认 BSL 调用配置。 |
+| CH32V 通用、V00x、V103、V30x | V00x 重点核对 PD1/SWIO 和复位通路，V203 沿用通用规则。 |
+| STC89/8051、STC8H/G/A 与 STC32G、ATmega328 系列 | 核对 ISP 下载负载、复位配置或熔丝。传统 8051 的 P0 上拉提醒不套用于 STC8 或 STC32G。 |
+| RP2040/RP2350、nRF52 | 分别核对 QSPI/ADC 和 NFC/复位脚复用。 |
+
+ESP32-H2 的 GPIO2 在[旧版 ESP-IDF 文档](https://docs.espressif.com/projects/esp-idf/en/v5.1/esp32h2/api-reference/peripherals/gpio.html)中列为 Strapping 脚，[系列数据手册](https://documentation.espressif.com/esp32-h2_datasheet_en.pdf)的启动配置表仅列 GPIO8、GPIO9、GPIO25。GPIO2 保留浮空偏置核查提醒，请按芯片版本确认。
+
+STM32、GD32、AT32、CH32V、MSPM0 的 5 V 外部上拉提醒依赖 `drive_hints`。请按封装、供电域和工作模式核对耐压标记及掉电倒灌风险，尤其注意 STM32H7 的 FT/TT/TT_a 与 VDD 域。没有告警也不能推定耐压。
 
 ## 多模型评测如何计数
 

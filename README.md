@@ -63,6 +63,8 @@ python3 -m pinbridge_eda pcb-view examples/04_pcb_layout_demo --out-dir outputs/
 
 用 05 查看 CH32V203 的 L4 规则集，用 06 对照 ESP32 启动脚提醒与纯输入脚保护。**05、06 为纯手写 MIT 教学与门禁验证样例，禁止直接打样或通电。**
 
+`analyze --compact --json` 在顶层返回与 MCP 一致的 `l4_summary`，包含状态、规则集、检查脚数、错误和提醒计数、总命中数及按规则聚合的 `rules`。错误排在提醒前，同级按规则 ID 和诊断码排序。无 MCU 时状态为 `not_applicable`，各计数为 0。`--review` 和完整 JSON 也提供同一摘要，CLI 精简模式不附带 `l4_constraints` 明细。
+
 ### 方式四 · 标准 MCP Server 接入 & Windows 免安装便携包
 
 - **标准 stdio MCP Server**：运行 `python -m pinbridge_eda mcp`（零第三方依赖，JSON-RPC 2.0，自动兼容 NDJSON 与 `Content-Length` 双帧），或直接点击工作台顶栏 **「复制 MCP」** 按钮一键获取脱敏 JSON 配置（参考模板见 [extensions/easyeda-pro/mcp_config.template.json](extensions/easyeda-pro/mcp_config.template.json)）。内置 6 个只读优先工具（`pinbridge_probe` / `pinbridge_analyze` / `pinbridge_verify` / `pinbridge_diff` / `pinbridge_pcb_view` / `pinbridge_generate_draft`）与 3 个 Prompt 模板，硬拦截写入原工程目录。
@@ -454,15 +456,16 @@ SYNTAX_FALLBACK: {"ok": true, "compiler": null, "compiler_checked": false, "comp
 
 | 回归范围 | 结果 |
 | --- | --- |
-| 当前回归基线（25 个模块） | 433 项单测 |
-| 其中六个专项模块 | Pages 展台 15 项、真实 PCB 几何边界 14 项、拓扑结构 1 项、L4 引脚约束 24 项、固件结构 4 项、跨芯片校验边界 39 项 |
+| 当前回归套件（25 个模块） | 448 项单测 |
+| 其中六个专项模块 | Pages 展台 15 项、真实 PCB 几何边界 14 项、拓扑结构 1 项、L4 引脚约束 37 项、固件结构 4 项、跨芯片校验边界 39 项 |
 
-Wave 2 合并后已按全量回归实测结果统一校准模块数、单测总数与展台快照。
+表中统计 unittest 发现的测试用例数。Windows 便携包测试需要 PowerShell 允许调用脚本解析器。
 
 - **PCB 几何**。隔离 `.epcb2` 图页，改进板框拼接与稀疏封装的凸包判断。47 页参考板的本体疑似重叠误报减少 84.6%，剩余 12 条仍需原厂 DRC 终审。
 - **[GitHub Pages 展台](https://yuki-z1.github.io/pinbridge-eda/)**。零 CDN，免安装查看 6 套公开样例、Diff 6 桶统计与跨芯片 L4 摘要，也可复制 `pinbridge doctor` 的离线诊断命令。
 - **核心模块**。Wave 1 与 Wave 2 将拓扑分析、工作台服务和固件生成分别拆到 `topology/`、`web/services/` 和 `firmware/`，保留原有导入入口。详见[系统架构](docs/architecture.md)。
-- **L4 与 Diff**。新增 ESP32 五系 Strapping、STM32 / CH32V 的 5 V 上拉 FT 人工核查提醒。Diff 分六桶统计高风险换脚、料号失配、立创 C 码变更、封装变更、阻容值变更和已忽略平移。
+- **L4 引脚约束**覆盖 [24 个 MCU 家族/子系](docs/KNOWN_LIMITATIONS.md#l4-引脚约束)，包括立创生态中的 GD32F470、STM32G0、MSPM0 及 CH32V、AT32、STC 等。启动、调试、下载复用和 5 V 上拉风险均需按具体料号复核。
+- **Diff** 分六桶统计高风险换脚、料号失配、立创 C 码变更、封装变更、阻容值变更和已忽略平移。
 
 ### 性能与硬件验证
 
@@ -558,7 +561,7 @@ pinbridge-eda/
 │       │   ├── pipeline.py         # 生成、校验与结果汇总
 │       │   └── _facade_deps.py     # 门面依赖解析
 │       ├── hal_adapters.py        # 独立 HAL 适配层（generic/stm32/stc51/esp32/ch32 与 .new 防覆盖保护）
-│       ├── l4_pin_constraints.py  # L4 确定性硬件引脚约束规则库（10 家族声明式规则表 + 通用回退）
+│       ├── l4_pin_constraints.py  # L4 声明式引脚约束规则库（24 个 MCU 家族/子系 + 通用回退）
 │       ├── llm_client.py          # 零依赖多厂商模型客户端（OpenAI/Anthropic、sk-sp- 错配拦截与高级功能 Prompt）
 │       ├── mcp_server.py          # 零依赖标准 stdio MCP Server（JSON-RPC 2.0 双帧，6 工具 + 3 Prompt）
 │       ├── pcb_layout.py          # PCB 布局初筛与 SVG 渲染
@@ -583,7 +586,7 @@ pinbridge-eda/
 │               ├── firmware_pipeline.py # 固件生成与校验
 │               ├── export_diff_bridge.py # 导出、改版与画布高亮
 │               └── _facade_deps.py      # 门面依赖解析
-├── tests/                         # 25 个测试模块（433 项单测）
+├── tests/                         # 25 个测试模块（448 项单测）
 ├── .gitignore
 ├── LICENSE                        # MIT 开源协议
 ├── pyproject.toml
