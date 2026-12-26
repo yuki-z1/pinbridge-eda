@@ -113,6 +113,33 @@ class PagesDemoTests(unittest.TestCase):
                       'class="del">--- a/board_pins.h', 'class="add">+++ b/board_pins.h', "@@"):
             self.assertIn(token, self.page)
 
+    def test_cross_chip_samples_and_l4(self):
+        self.assertIn("纯手写 MIT 教学与门禁验证样例，禁止直接打样或通电", self.page)
+        body = self.page.split('<table class="samples">')[1].split("</tbody>")[0]
+        ch32, esp32 = re.findall(r"<tr><td>(.*?)</td></tr>", body)
+        for token in ("05_riscv_ch32v203_board", "10/10", "ch32v", "冲突 0 · 提醒 0", "ch32_hal.c"):
+            self.assertIn(token, ch32)
+        for token in ("06_esp32_strapping_demo", "8/8", "esp32_classic", "冲突 0 · 提醒 3",
+                      "GPIO12", "GPIO2", "GPIO0", "esp32_hal.c", "GPIO34", "can_output=0"):
+            self.assertIn(token, esp32)
+        self.assertIn("L4 规则集", body)
+
+    def test_offline_doctor_and_snapshot(self):
+        self.assertEqual(self.pre("doctor-cmd"), "python -m pinbridge_eda doctor --json")
+        self.assertIn('data-copy="doctor-cmd"', self.page)
+        footer = self.page.split("<footer>")[1].split("</footer>")[0]
+        for token in ("pinbridge doctor", "零弹窗", "不拉起 lceda-pro", "MCP stdio",
+                      "topology/", "web/services/", "firmware/", "6 套公开样例", "L4"):
+            self.assertIn(token, footer)
+        self.assertRegex(footer, r"\d+\s*项单测")
+
+    def test_diff_summary_buckets(self):
+        panel = self.page.split('id="revision"')[1].split("</section>")[0]
+        self.assertEqual(re.findall(r"<dt>(.*?)</dt><dd>(\d+)</dd>", panel), [
+            ("高风险换脚", "1"), ("料号失配", "1"), ("立创 C 码变更", "0"),
+            ("封装变更", "1"), ("阻容值变更", "0"), ("已忽略平移", "1"),
+        ])
+
     def test_pcb_views_and_disclosures(self):
         for token in ("纯手写 MIT 合成演示，禁止打样或上电", "未执行 AI 实图复核", "#1", "#2",
                       "(1330.5, 668.5)", "(1304.0, 302.0)"):

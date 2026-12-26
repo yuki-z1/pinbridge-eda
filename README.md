@@ -15,7 +15,7 @@
 >
 > **路径 B · 编程宿主交互式验证** 在授权宿主内交互完成工程任务，单独记录宿主、样例、校验结果与限制，不并入路径 A 的厂商数、Pass@1、Token 成本或排行榜。
 
-## 3 分钟体验 · 3 种打开方式
+## 3 分钟体验 · 4 种打开方式
 
 离线体验只需 Python 3.10+，免 Key、免硬件，无需安装第三方依赖或嘉立创客户端。
 
@@ -59,7 +59,9 @@ python3 -m pinbridge_eda pcb-view examples/04_pcb_layout_demo --out-dir outputs/
 
 样例 01 预期覆盖 14/14 个信号脚。无 C 编译器时降级为 `static_only`。打开 `outputs/pcb_demo/pcb_overview.svg` 查看两个标记及对应的局部图。
 
-仓库提供**四套离线样例（01 正常 / 02 植错 / 03 改版 / 04 合成）**。01–03 为原理图与 Benchmark 离线基线（不含 `.epcb2`）；`04_pcb_layout_demo` 为纯手写 MIT 轻量合成样本，专用于验证 PinBridge 离线 2D SVG 渲染与排版体检规则（不可直接打样或上电，非嘉立创客户端原生导出；真实客户端打开与复杂多层板验证请见下文 `rev3-4layer` / `pix-esp32-p4`）。
+仓库提供 **6 套公开样例**。01–03 是原理图与 Benchmark 离线基线（不含 `.epcb2`）。04 是手写合成 PCB，用于验证离线 SVG 渲染与排版初筛，禁止打样或上电。真实客户端与多层板验证见下文 `rev3-4layer` 和 `pix-esp32-p4`。
+
+用 05 查看 CH32V203 的 L4 规则集，用 06 对照 ESP32 启动脚提醒与纯输入脚保护。**05、06 为纯手写 MIT 教学与门禁验证样例，禁止直接打样或通电。**
 
 ### 方式四 · 标准 MCP Server 接入 & Windows 免安装便携包
 
@@ -280,7 +282,7 @@ PinBridge-EDA 在 **AI Agent 赛道**采用「**确定性引擎作底座与裁�
   - **验收范围**：路径 A 和四层板表中的覆盖率只统计 `board_pins.h` 与网表的信号脚匹配。宿主 C89 编译检查 `bringup_test.c`。高级驱动模板须另查专用脚操作并与头文件联编。两表均未验证目标芯片原厂 SDK 联编、烧录或上电实测。
   - **自适应参数说明**：实测中针对 `kimi-k3.1-pro` 返回不兼容请求参数报错时，客户端的自动适配处理**仅为剥离不兼容请求参数（非模型降级）**。
   - **后续 Prompt 加固**：`8f52bd2` 明确禁止对 `software_gpio: false` 的专用脚生成 GPIO 操作。加固后未重跑上述历史表项，三款旗舰模型误配 `BOOT0` 和 DeepSeek 模板联编失败的记录仍保留。
-- 仓库提供 4 套公开样例，其中 01–03 进入 Benchmark 离线基线，04 独立演示 PCB 2D 渲染与排版初筛。执行 `python benchmarks/run_benchmark.py --dry-run --out-dir outputs/bench_dry_run` 复现离线基线。按量复现与合并见[评测指南](benchmarks/README.md)。
+- 6 套公开样例中，只有 01–03 进入 Benchmark 离线基线。04 演示 PCB 2D 渲染与排版初筛，05、06 验证跨芯片 L4 约束与 HAL 输出保护。执行 `python benchmarks/run_benchmark.py --dry-run --out-dir outputs/bench_dry_run` 复现离线基线。按量复现与合并见[评测指南](benchmarks/README.md)。
 
 ### 路径 B：2026-12-25 V3 强门禁同口径多宿主闭卷实测表（独立记账，不计入路径 A）
 
@@ -357,6 +359,8 @@ PinBridge-EDA 在 **AI Agent 赛道**采用「**确定性引擎作底座与裁�
 | **`02_faulty_diagnostics_board`** | ARM Cortex-M3 (`STM32F103C8T6`) | 本仓库内置公开样例 (`MIT`) | 5 器件（R1 重号） / 7 网络；植入 5 类假连接/重名/损坏行缺陷 + 简化符号触发 `PIN_COUNT_MISMATCH`；安全门禁精准阻断（exit 1）并输出人话 `report.md` | `python -m pinbridge_eda generate examples/02_faulty_diagnostics_board --out outputs/ex02` |
 | **`03_revision_v1_v2`** | ARM Cortex-M3 (`STM32F103C8T6`) | 本仓库内置公开样例 (`MIT`) | V1: 3 器件 / 5 网络 → V2: 4 器件 / 6 网络；过滤 `(+240,+240)` 平移与 `+5000` ticket 噪音；精准检出 `PA0(Pin 10)→PA1(Pin 11)` 换脚与 2 处 BOM 变更 | `python -m pinbridge_eda diff examples/03_revision_v1_v2/v1 examples/03_revision_v1_v2/v2 --out outputs/ex03` |
 | **`04_pcb_layout_demo`** | STM32G030J6M6 | 纯手写 MIT 轻量合成样本（非客户端原生导出） | 10 器件 / 9 网络；离线 2D SVG 渲染与排版体检演示（疑似重叠与丝印压盘各 1 处，禁止打样或上电） | `python -m pinbridge_eda pcb-view examples/04_pcb_layout_demo --out-dir outputs/pcb_demo --json` |
+| **`05_riscv_ch32v203_board`** | RISC-V（CH32V203） | 纯手写 MIT 教学与门禁验证样例，禁止直接打样或通电 | `10/10` 信号脚覆盖，L4 `ch32v` 初筛 0 冲突、0 提醒 | `python -m pinbridge_eda generate examples/05_riscv_ch32v203_board --hal ch32 --out outputs/ex05 --json` |
+| **`06_esp32_strapping_demo`** | Xtensa（ESP32-WROOM-32E） | 纯手写 MIT 教学与门禁验证样例，禁止直接打样或通电 | `8/8` 信号脚覆盖，L4 `esp32_classic` 提示 3 处 Strapping 风险，含 GPIO12 上拉冲突。GPIO34 纯输入脚在 HAL 中标记为 `can_output=0` | `python -m pinbridge_eda generate examples/06_esp32_strapping_demo --hal esp32 --out outputs/ex06 --json` |
 | **`rev3-4layer`**（四层参考板） | **RISC-V** (`CH32V203C8T6`, LQFP-48) | 仓外参考仓库 [`using-easyeda-cli-to-design-pcb-with-ai`](https://github.com/easyeda/using-easyeda-cli-to-design-pcb-with-ai)（公开页面未检索到显式 License，未拷入主仓） | **294 器件**（基础库 30 / 扩展库 264）/ **74 网络** / `57` 内嵌库无解析告警；头文件信号脚 **20/20** 覆盖、自检源文件宿主 `sdcc` 编译 0 报错；`JLCEDA Pro 4.1.123` 在联网表 `407,558` chars、`336` 在线图元与 `doCrossProbeSelect` 高亮全通 | 脱敏实测存证见 [cli_verification.json](docs/cli_verification.json) |
 | **`pix-esp32-p4`**（6 层开源板 · 原包 `.epro2` 直读实测） | **RISC-V** (`ESP32-P4NRW32X`, 7 页原理图 / QFN-104) | 立创开源硬件平台 [`li-chuang-kai-fa-ban/project_tboybngb`](https://oshwhub.com/li-chuang-kai-fa-ban/project_tboybngb) & 配套固件仓 [`BitBrow/pix-esp32-p4`](https://github.com/BitBrow/pix-esp32-p4)（硬件授权以原平台为准，配套固件仓 MIT，独立本地参照，未拷入主仓） | **7 页原理图 / 134 器件 / 80 网络 / 490 焊盘 0 焊盘网络差异 / 0 误触发告警**；`.esch2` `3,874,785` → `--compact` `11,925` chars（**压缩率 99.69%**）；直读 `.epro2` 与展开 `.eprj3` 指标一致；`generate` & `verify` 均退出码 0（`signal_coverage=100%` + `SDCC` 0 报错） | `python -m pinbridge_eda analyze ProPrj_pix-esp32-p4.epro2 --compact --json` & `generate ... --out outputs/p4` |
 
@@ -450,12 +454,14 @@ SYNTAX_FALLBACK: {"ok": true, "compiler": null, "compiler_checked": false, "comp
 
 | 回归范围 | 结果 |
 | --- | --- |
-| 全量单元测试（20 个模块） | **375/375 通过** |
-| 其中四个专项模块 | Pages 展台 12 项、真实 PCB 几何边界 14 项、拓扑结构 1 项、L4 引脚约束 24 项 |
+| 当前回归基线（23 个模块） | 390 项单测 |
+| 其中四个专项模块 | Pages 展台 15 项、真实 PCB 几何边界 14 项、拓扑结构 1 项、L4 引脚约束 24 项 |
+
+Wave 2 合并后，由主控按全量回归实测结果统一校准模块数、单测总数与展台快照。
 
 - **PCB 几何**。隔离 `.epcb2` 图页，改进板框拼接与稀疏封装的凸包判断。47 页参考板的本体疑似重叠误报减少 84.6%，剩余 12 条仍需原厂 DRC 终审。
-- **[GitHub Pages 展台](https://yuki-z1.github.io/pinbridge-eda/)**。零 CDN，免安装查看公开样例的网表、故障阻断、改版、PCB 和验证记录。
-- **拓扑引擎**。`topology_engine.py` 保留兼容入口，六个实现模块移入 [topology/](src/pinbridge_eda/topology/)。
+- **[GitHub Pages 展台](https://yuki-z1.github.io/pinbridge-eda/)**。零 CDN，免安装查看 6 套公开样例、Diff 6 桶统计与跨芯片 L4 摘要，也可复制 `pinbridge doctor` 的离线诊断命令。
+- **核心模块**。Wave 1 与 Wave 2 将拓扑分析、工作台服务和固件生成分别拆到 `topology/`、`web/services/` 和 `firmware/`，保留原有导入入口。详见[系统架构](docs/architecture.md)。
 - **L4 与 Diff**。新增 ESP32 五系 Strapping、STM32 / CH32V 的 5 V 上拉 FT 人工核查提醒。Diff 分六桶统计高风险换脚、料号失配、立创 C 码变更、封装变更、阻容值变更和已忽略平移。
 
 ### 性能与硬件验证
@@ -518,12 +524,14 @@ pinbridge-eda/
 │   ├── KNOWN_LIMITATIONS.md       # 已知限制与验证边界
 │   ├── architecture.md            # 系统分层架构说明
 │   └── video_plan.md              # 演示视频分镜与实拍脚本
-├── examples/                    # 01–03 原理图与对比基准；04 合成 2D PCB 演示
-│   ├── README.md                  # 4 套公开测试样例一键复现指南
+├── examples/                      # 6 套公开样例，01–03 进入评测基线
+│   ├── README.md                  # 样例复现指南
 │   ├── 01_normal_stm32_board/     # 样例一：正常 STM32F103 多外设板
 │   ├── 02_faulty_diagnostics_board/ # 样例二：含假连接/冲突/损坏行的故障板
 │   ├── 03_revision_v1_v2/         # 样例三：V1->V2 噪音过滤与改版 Diff 工程
-│   └── 04_pcb_layout_demo/        # 合成 PCB 演示
+│   ├── 04_pcb_layout_demo/        # 合成 PCB 演示
+│   ├── 05_riscv_ch32v203_board/   # CH32V203 RISC-V，ch32v，10/10 信号脚
+│   └── 06_esp32_strapping_demo/   # ESP32-WROOM-32E，esp32_classic，8/8 信号脚
 ├── scripts/build_pages_demo.py    # 从公开样例构建交互展台
 ├── site/index.html                # 自包含 GitHub Pages 页面
 ├── skills/
@@ -536,13 +544,19 @@ pinbridge-eda/
 │   └── pinbridge_eda/
 │       ├── __init__.py
 │       ├── __main__.py            # python -m pinbridge_eda 入口
-│       ├── cli.py                 # 统一总入口 CLI（probe/pcb-view/analyze/generate/verify/diff/highlight/bench/web/mcp）
+│       ├── cli.py                 # CLI（doctor/probe/pcb-view/analyze/generate/verify/diff/highlight/bench/web/mcp）
 │       ├── cli_probe.py           # 本机 lceda-pro CLI 环境与 API 探测
 │       ├── diff_engine.py         # 改版语义 Diff 引擎与 Unified Diff 补丁生成
 │       ├── eda_bridge.py          # lceda-pro 会话、在线网表、DRC 与画布高亮桥接
 │       ├── eprj3_parser.py        # .eprj3 多文档容器最终一致性解析器（含孤立索引防呆）
 │       ├── epro2_loader.py        # .epro2 / .epru 原生安全加载与临时目录托管展开器
-│       ├── firmware_gen.py        # board_pins.h / 自检代码生成、分级门禁、7 行分项验证矩阵与人话 DRC
+│       ├── firmware_gen.py        # 固件生成兼容门面
+│       ├── firmware/              # Wave 2 合并后的固件生成子包
+│       │   ├── storage_and_gate.py # 文件写入与分级门禁
+│       │   ├── topology_plan.py    # 引脚与自检计划
+│       │   ├── renderers.py        # 头文件、自检代码与报告渲染
+│       │   ├── pipeline.py         # 生成、校验与结果汇总
+│       │   └── _facade_deps.py     # 门面依赖解析
 │       ├── hal_adapters.py        # 独立 HAL 适配层（generic/stm32/stc51/esp32/ch32 与 .new 防覆盖保护）
 │       ├── l4_pin_constraints.py  # L4 确定性硬件引脚约束规则库（10 家族声明式规则表 + 通用回退）
 │       ├── llm_client.py          # 零依赖多厂商模型客户端（OpenAI/Anthropic、sk-sp- 错配拦截与高级功能 Prompt）
@@ -558,8 +572,18 @@ pinbridge-eda/
 │       │   ├── diagnostics_rules.py # 原理图诊断
 │       │   └── project_analysis.py  # 工程分析与通电审查汇总
 │       ├── verifier.py            # 引脚网表一致性门禁与 C 编译器语法检查
-│       └── web/                   # 零第三方依赖本地网页工作台（http.server 纯 JSON + 静态前端解耦）
-├── tests/                         # 20 个测试模块
+│       └── web/                   # 本地工作台
+│           ├── server.py          # HTTP 路由
+│           ├── static/            # 无构建前端
+│           ├── service.py         # 工作台服务兼容门面
+│           └── services/
+│               ├── environment.py       # 本机环境与状态
+│               ├── models_store.py      # 模型配置与发现
+│               ├── analysis_pcb.py      # 体检、PCB 与 SVG
+│               ├── firmware_pipeline.py # 固件生成与校验
+│               ├── export_diff_bridge.py # 导出、改版与画布高亮
+│               └── _facade_deps.py      # 门面依赖解析
+├── tests/                         # 当前基线 23 个测试模块
 ├── .gitignore
 ├── LICENSE                        # MIT 开源协议
 ├── pyproject.toml
@@ -569,6 +593,8 @@ pinbridge-eda/
 ---
 
 ## 命令行速查（免 `pip install`）
+
+首次使用可先运行 `pinbridge doctor`。该命令零弹窗、零第三方依赖，仅离线检查可选工具链与 MCP stdio 能力，不拉起 `lceda-pro` 客户端。需要验证编辑器连通性时再运行 `probe`。
 
 `probe --json` 退出码 `1` 且 `offline_ready: true` 表示可选客户端缺失或在线探测超时/未通过。结合 `cli_path`、`doctor`、`sch_netlist_api` 判断，离线核心链路仍可用。`analyze` 退出码 `2` 仅当 `code == "MULTI_PROJECT_PARENT_DIR"` 时进入多工程发现分流，读取 `discovered_projects` 与可选的 `suggested_diff_pairs`。
 
@@ -582,6 +608,9 @@ DeepSeek 按量调用前在本地环境设置 `DEEPSEEK_API_KEY`，不要将密�
 
 ```powershell
 $env:PYTHONPATH = "src"
+
+# 零弹窗离线诊断
+python -m pinbridge_eda doctor --json
 
 # 1) 运行全量单元测试
 python -m unittest discover -s tests -p "test_*.py" -v

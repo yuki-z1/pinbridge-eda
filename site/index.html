@@ -65,6 +65,16 @@ tbody tr:hover{background:#1b2a39}
 .matrix td{padding:13px 6px}
 .matrix td:nth-child(-n+2){white-space:nowrap}
 .matrix td:last-child{font-size:13px}
+.samples{font-size:14px;min-width:820px}
+.samples td:nth-child(-n+4){white-space:nowrap;font:13px var(--mono)}
+.samples td:nth-child(4){color:var(--green)}
+.samples td:nth-child(5){min-width:150px}
+.buckets{display:grid;grid-template-columns:repeat(6,1fr);gap:10px}
+.buckets div{padding:12px;background:#0a141f;border-radius:9px;color:var(--muted);font-size:14px}
+.buckets dd{margin:4px 0 0;font:bold 24px var(--mono);color:var(--text)}
+.buckets div:first-child dd{color:#ffadb3}
+.buckets div:nth-child(2) dd{color:var(--amber)}
+.buckets div:last-child dd{color:var(--muted)}
 pre{font:14px/1.7 var(--mono);background:#080f19;color:#cedff2;border-radius:8px;
  border:1px solid var(--line);margin:12px 0 0;padding:16px;max-height:470px;tab-size:4}
 #report,#config,#response,footer pre{white-space:pre-wrap}
@@ -94,6 +104,7 @@ footer .row{margin-top:20px}
 #notice{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#e8fff5;
  color:#0c2420;padding:12px 20px;border-radius:8px;z-index:2}
 @media(max-width:1000px){
+ .buckets{grid-template-columns:repeat(3,1fr)}
  .split{grid-template-columns:minmax(0,1fr)}
  .hero{grid-template-columns:1.1fr 1fr;padding:20px}
  header>div{flex-wrap:wrap;padding:14px 0}
@@ -107,6 +118,7 @@ footer .row{margin-top:20px}
  nav button{flex-direction:column;font-size:13px;gap:5px;padding:10px 0}
 }
 @media(max-width:600px){
+ .buckets{grid-template-columns:repeat(2,1fr)}
  body{font-size:14px}
  .brand{font-size:19px;gap:7px}
  .brand svg{width:32px;height:32px}
@@ -265,7 +277,12 @@ aria-selected="false" tabindex="-1">
 <tr><td>目标 SDK 构建</td><td class="not_executed">未执行</td><td>未执行目标 MCU SDK 编译与链接</td></tr>
 <tr><td>实板验证</td><td class="not_executed">未执行</td><td>未执行实物开发板烧录、上电与实测</td></tr></tbody></table>
 <p>此板未含 PCB，未执行原生 ERC / DRC。未联网核验原厂数据手册，待人工确认。</p></article></div>
-<article class="switcher hal" id="hal"><div class="title"><h2>HAL 代码预览</h2><small>05 / C</small></div>
+<article><div class="title"><h2>跨芯片样例 · L4 硬件约束</h2></div>
+<p class="warning"><strong>纯手写 MIT 教学与门禁验证样例，禁止直接打样或通电</strong></p>
+<div class="scroll"><table class="samples"><thead><tr><th>公开样例</th><th>主控</th><th>信号脚覆盖</th><th>L4 规则集</th><th>初筛结果</th><th>HAL 草稿</th></tr></thead><tbody>
+<tr><td>05_riscv_ch32v203_board</td><td>CH32V203C8T6</td><td>100.0% (10/10)</td><td>ch32v</td><td>冲突 0 · 提醒 0</td><td>已生成 ch32_hal.c</td></tr>
+<tr><td>06_esp32_strapping_demo</td><td>ESP32-WROOM-32E</td><td>100.0% (8/8)</td><td>esp32_classic</td><td>冲突 0 · 提醒 3 · GPIO12、GPIO2、GPIO0</td><td>esp32_hal.c · GPIO34 纯输入，can_output=0，拒绝输出初始化与写电平</td></tr></tbody></table></div>
+<p>样例 06 的 Strapping 提醒需人工复核启动采样电平。覆盖率仅反映网表一致性，未执行实板测试。</p></article><article class="switcher hal" id="hal"><div class="title"><h2>HAL 代码预览</h2><small>05 / C</small></div>
 <div class="options"><button data-view="generic" aria-pressed="true">generic</button><button data-view="stm32" aria-pressed="false">stm32</button><button data-view="ch32" aria-pressed="false">ch32</button><button data-view="stc51" aria-pressed="false">stc51</button><button data-view="esp32" aria-pressed="false">esp32</button></div>
 <p>同一份 STM32 网表生成的适配草稿。异构后端可能跳过不匹配的引脚，需按实际芯片重新生成。通用桩默认返回未实现。</p>
 <div id="generic" ><div class="row"><samp>generic_hal.c</samp><button class="copy" data-copy="generic-c">复制代码</button></div><pre id="generic-c" tabindex="0">/* 通用 HAL 桩与测试替身：NormalStm32Board */
@@ -1317,8 +1334,7 @@ hidden><article><samp>03_revision_v1_v2</samp><h1>V1 → V2 硬件改版</h1>
 <h2 class="pass">LED_STATUS · PA0 → PA1</h2>
 U1.10 → U1.11，新增 I2C1_SCL 和 R_PU 上拉电阻。</div></div>
 <h2>Diff 六桶统计</h2>
-<div class="scroll"><table class=""><thead><tr><th>高风险换脚</th><th>料号失配</th><th>立创 C 码变更</th><th>封装变更</th><th>阻容值变更</th><th>已忽略平移</th></tr></thead><tbody>
-<tr><td>1</td><td>1</td><td>0</td><td>1</td><td>0</td><td>1</td></tr></tbody></table></div>
+<dl class="buckets"><div><dt>高风险换脚</dt><dd>1</dd></div><div><dt>料号失配</dt><dd>1</dd></div><div><dt>立创 C 码变更</dt><dd>0</dd></div><div><dt>封装变更</dt><dd>1</dd></div><div><dt>阻容值变更</dt><dd>0</dd></div><div><dt>已忽略平移</dt><dd>1</dd></div></dl>
 <div class="caution"><b>FOOTPRINT_LCSC_MISMATCH</b><br>器件 LED1 封装由 0603 变更为 0805，但立创物料 C 码仍为 C2286（未同步更新），打样/SMT 贴片前请核对封装与料号一致性</div></article>
 <article><div class="title"><h2>Unified Diff</h2><samp>+15 / −6</samp></div>
 <p>board_pins.patch · 仅供审阅，请勿直接用于打样或上电。</p>
@@ -1405,7 +1421,11 @@ hidden><article><samp>HARDWARE VALIDATION</samp><h1>跨架构实证</h1>
 <pre id="commands" tabindex="0">git clone https://github.com/yuki-z1/pinbridge-eda.git
 Set-Location pinbridge-eda
 python scripts/build_pages_demo.py &amp;&amp; Start-Process site/index.html</pre>
-<p>v0.2.1 开发快照 · 375 项单测 · L4 增加 ESP32 五系启动脚与 STM32 / CH32V 5 V 上拉人工核查提醒。</p>
+<div class="row"><h2>pinbridge doctor · 零弹窗离线诊断</h2><button class="copy" data-copy="doctor-cmd">复制命令</button></div>
+<p>在仓库根目录设置 PYTHONPATH=src 后运行。零第三方依赖，仅静态检查可选工具链与 MCP stdio 能力，不拉起 lceda-pro 客户端。</p>
+<pre id="doctor-cmd" tabindex="0">python -m pinbridge_eda doctor --json</pre>
+<p>v0.2.1 开发快照 · Wave 1 + Wave 2 · topology/、web/services/、firmware/ 三大模块化子包</p>
+<p>6 套公开样例 · 390 项单测 · pinbridge doctor · Diff 6 桶统计 · L4 硬件约束初筛</p>
 <p>本页展示公开样例的构建快照，交互全部在浏览器内完成。外部链接需联网。</p></footer>
 <div id="notice" role="status" hidden></div>
 <script>
