@@ -6,7 +6,7 @@ import math
 import re
 from typing import Any
 
-from .signal_rules import _MATRIX_NET_RE, _has_hw_token, _is_ground_net, _is_power_rail_net
+from .signal_rules import _MATRIX_NET_RE, _has_hw_token, _is_ground_net, _is_power_rail_net, _split_net_tokens
 
 _RESERVED_COMP_TOKENS = ("NC", "DNC", "DNP", "DNI", "NM", "NF", "NOPOP", "NO_POP", "UNPOP", "RESERVED", "TESTPOINT")
 
@@ -170,6 +170,12 @@ def _analyze_pin_polarity(
     """对主控非电源引脚追踪一度/二度对端元件与电源极性，生成 AI 友好的接线摘要。"""
     if not net_name or role == "POWER":
         return "", []
+    # 复位/启动脚即使直连电源或地也保留专用角色，共轨负载不代表该脚的驱动极性。
+    if role == "RESET_BOOT":
+        # 仅处理明确的电源网名，保留 NRST_3V3 等带电压后缀的信号分析。
+        tokens = _split_net_tokens(net_name)
+        if tokens and (all(map(_is_ground_net, tokens)) or all(map(_is_power_rail_net, tokens))):
+            return f"直连 {net_name}，请核对复位/启动电平", []
 
     nets = topology.get("nets") or {}
     components = topology.get("components") or {}

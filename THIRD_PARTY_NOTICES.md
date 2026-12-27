@@ -6,6 +6,10 @@ PinBridge-EDA 为个人独立开源参赛作品，非嘉立创 / EasyEDA 官方�
 
 `examples/01`–`06` 六套公开样例均为本仓库原创或纯手写合成，采用 MIT 许可。**`examples/04_pcb_layout_demo`、`examples/05_riscv_ch32v203_board` 与 `examples/06_esp32_strapping_demo` 均为纯手写软件演示或门禁验证样例，严禁据此制作实物、打样或通电。**
 
+## 仓外画板工具
+
+[easyeda/easyeda-eprj3-skill](https://github.com/easyeda/easyeda-eprj3-skill)（v2.2.11，提交 `acb1ed3`）采用 MIT License，`Copyright (c) 2026 easyeda-eprj3-skill contributors`。第三方独立开源项目，非本项目自研、非嘉立创 / EasyEDA 官方出品。仅作[仓外联用演练](docs/upstream_ai_workflow.md)的上游参考，未拷入主仓，未随本仓分发。
+
 ## 仓外参考工程
 
 以下工程仅作仓外本地对照验证，未将原图或源码拷入主仓，未随本仓分发。

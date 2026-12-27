@@ -100,6 +100,9 @@ def _diagnostic_items(issues: list[dict[str, Any]], source: str) -> list[dict[st
             "message_zh": _text(advice["summary_zh"] or issue.get("message_zh")),
             "fix_hint_zh": _text(advice["fix_hint_zh"]),
         }
+        # 通用诊断中的电源网示例不能当成其他信号网的改名指令。
+        if item["code"] == "NET_CASE_MISMATCH" and "VCC_3V3" not in item["targets"]:
+            item["fix_hint_zh"] = "先核对所列网络的端点与设计意图。同一网络统一标签拼写和大小写，独立网络改用可区分的名称。"
         if source == "pcb_layout":
             item.update(side=_text(issue.get("side")), components=_strings(issue.get("components")),
                         pad_nums=_strings(issue.get("pad_nums")))
