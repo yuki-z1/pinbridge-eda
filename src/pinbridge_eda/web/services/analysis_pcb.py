@@ -32,6 +32,7 @@ from pinbridge_eda.pin_overrides import apply_pin_overrides_to_analysis, build_p
 from pinbridge_eda.pinout_preview import build_pinout_preview
 from pinbridge_eda.repair_brief import build_repair_brief
 from pinbridge_eda.sch_layout_rules import SCH_OUT_OF_FRAME_CODE, SCH_SYMBOL_OVERLAP_CODE, check_schematic_layout
+from pinbridge_eda.sch_render import render_sch_for_web_session
 from pinbridge_eda.web.storage import load_models_store, load_pin_overrides, record_recent_project
 
 from ._facade_deps import resolve_service_attr, service_function
@@ -517,8 +518,13 @@ def run_layout_check(project_path: str, kind: str = "sch", *, clearance_mil: flo
     validated = service_function(validate_project_path)(project_path)
     parsed = service_function(parse_eprj3_project)(validated)
     health = parsed.get("project_health") or {}
+    try:
+        extra = {"sch_view": render_sch_for_web_session(validated, parsed)} if kind == "sch" else {}
+    except Exception:
+        extra = {"sch_view": {"ok": False, "warnings": ["原理图渲染失败，仍可查看坐标初筛结果。"]}}
     if health.get("is_orphan_index") or not health.get("has_schematics"):
         return {
+            **extra,
             "ok": True,
             "kind": kind,
             "incomplete": True,
@@ -682,6 +688,7 @@ def run_layout_check(project_path: str, kind: str = "sch", *, clearance_mil: flo
         )
 
     return {
+        **extra,
         "ok": True,
         "kind": "sch",
         "pcb_skipped": bool(health.get("pcb_skipped")),

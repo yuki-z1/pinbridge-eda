@@ -15,6 +15,7 @@ from typing import Any
 from pinbridge_eda.eda_bridge import LcedaBridgeError
 from pinbridge_eda.epro2_loader import Epro2FormatError
 from pinbridge_eda.llm_client import LlmClientError
+from pinbridge_eda.sch_render import cleanup_sch_view_sessions, resolve_sch_svg_file
 from pinbridge_eda.web import service
 
 STATIC_DIR = (Path(__file__).resolve().parent / "static").resolve()
@@ -35,6 +36,7 @@ class WorkbenchHTTPServer(ThreadingHTTPServer):
             super().server_close()
         finally:
             service.cleanup_pcb_view_sessions()
+            cleanup_sch_view_sessions()
 
 
 class WorkbenchHandler(BaseHTTPRequestHandler):
@@ -107,15 +109,18 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _serve_pcb_svg(self, raw: str) -> None:
+        self._serve_svg(raw, "/api/pcb-svg", service.resolve_pcb_svg_file)
+
+    def _serve_svg(self, raw: str, prefix: str, resolve) -> None:
         route = urllib.parse.unquote(raw)
-        parts = route.removeprefix("/api/pcb-svg/").split("/")
+        parts = route.removeprefix(prefix + "/").split("/")
         forbidden = ("..", "\\", "%2e", "%2f", "%5c", "\x00")
         if (len(parts) != 2 or not all(parts)
                 or any(s in path.lower() for path in (raw, route) for s in forbidden)):
             self._send_json(400, {"ok": False, "error": "非法路径请求"})
             return
         try:
-            target, filename = service.resolve_pcb_svg_file(*parts)
+            target, filename = resolve(*parts)
             data = target.read_bytes()
         except PermissionError:
             self._send_json(403, {"ok": False, "error": "禁止访问该文件"})
@@ -137,6 +142,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         raw = self.path.partition("?")[0]
         if raw == "/api/pcb-svg" or raw.startswith("/api/pcb-svg/"):
             self._serve_pcb_svg(raw)
+            return
+        if raw == "/api/sch-svg" or raw.startswith("/api/sch-svg/"):
+            self._serve_svg(raw, "/api/sch-svg", resolve_sch_svg_file)
             return
         parsed = urllib.parse.urlparse(self.path)
         route = parsed.path
