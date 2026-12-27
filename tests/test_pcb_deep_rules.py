@@ -292,9 +292,9 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(result, original)
 
     def test_unfilled_pour_contour_skipped(self):
-        layout = board(traces=[trace("GND", [(0, 0), (100, 0)], width=1, fill=False, is_pour=True),
-                               trace("SIG", [(0, 0), (100, 0)], width=6)])
-        result = run_pcb_deep_checks(layout)
+        pour_trace = {**line("GND", width=1, points=[(0, 0), (100, 0)], fill=False), "is_pour": True}
+        sig_trace = line("SIG", width=6, points=[(0, 0), (100, 0)])
+        result = run_pcb_deep_checks(board(traces=[pour_trace, sig_trace]))
         self.assertEqual(result["counts"]["clearance_risk"], 0)
         self.assertEqual(result["counts"]["power_trace_thin"], 0)
 
@@ -306,6 +306,6 @@ class IntegrationTests(unittest.TestCase):
         self.assertAlmostEqual(max(xs), 1000.0)
         self.assertAlmostEqual(min(ys), 100.0)
         self.assertAlmostEqual(max(ys), 500.0)
-        layout = board(outlines=[dict(points=pts)], pads=[pad("U1", "1", 600, 300, net="VCC")])
+        layout = board(outlines=[dict(points=pts)], pads=[pad(600, 300, net="VCC", ref="U1")])
         result = run_pcb_deep_checks(layout)
         self.assertEqual(result["counts"]["edge_clearance"], 0)
