@@ -1,15 +1,36 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "pinbridge-eda"
-version = "0.1.0"
+version = "0.2.1"
 description = "面向嘉立创EDA专业版的原理图到嵌入式引脚定义、板级自检代码与改版同步 AI Agent"
 readme = "README.md"
 license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = []
+authors = [{ name = "PinBridge-EDA Contributors" }]
+keywords = ["easyeda", "lceda", "eda", "embedded", "mcp", "pcb", "firmware", "stm32", "esp32", "ch32"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering :: Electronic Design Automation (EDA)",
+  "Topic :: Software Development :: Embedded Systems",
+]
+
+[project.urls]
+Homepage = "https://github.com/yuki-z1/pinbridge-eda"
+Repository = "https://github.com/yuki-z1/pinbridge-eda"
+Demo = "https://yuki-z1.github.io/pinbridge-eda/"
+Issues = "https://github.com/yuki-z1/pinbridge-eda/issues"
 
 [project.scripts]
 pinbridge = "pinbridge_eda.cli:main"

@@ -12,7 +12,7 @@ __all__ = [
     "generate_firmware_bundle",
     "diff_projects",
 ]
-__version__ = "0.1.0"
+__version__ = "0.2.1"
 
 
 def __getattr__(name: str) -> Any:

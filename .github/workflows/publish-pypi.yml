@@ -1,0 +1,95 @@
+name: Publish to PyPI
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build and check tools
+        run: python -m pip install --upgrade pip build twine
+      - name: Build sdist and wheel
+        run: python -m build
+      - name: Validate distributions with twine
+        run: twine check --strict dist/*
+      - name: Verify wheel in clean virtualenv
+        run: |
+          python -m venv "$RUNNER_TEMP/verify-venv"
+          "$RUNNER_TEMP/verify-venv/bin/pip" install --no-deps dist/*.whl
+          "$RUNNER_TEMP/verify-venv/bin/pinbridge" --help
+          "$RUNNER_TEMP/verify-venv/bin/pinbridge" doctor --json | python - <<'PY'
+          import json
+          import sys
+          payload = json.load(sys.stdin)
+          assert payload.get("ok") is True, f"doctor ok is not True: {payload!r}"
+          print("DOCTOR_JSON_OK")
+          PY
+          "$RUNNER_TEMP/verify-venv/bin/python" - <<'PY'
+          import importlib.metadata
+          import pathlib
+          import zipfile
+          import pinbridge_eda
+          from pinbridge_eda import mcp_server
+
+          assert pinbridge_eda.__version__ == "0.2.1", pinbridge_eda.__version__
+          assert mcp_server.SERVER_VERSION == "0.2.1", mcp_server.SERVER_VERSION
+          assert importlib.metadata.version("pinbridge-eda") == "0.2.1"
+
+          reqs = importlib.metadata.requires("pinbridge-eda")
+          assert not reqs, f"Expected zero runtime dependencies, got: {reqs!r}"
+
+          wheels = list(pathlib.Path("dist").glob("*.whl"))
+          assert len(wheels) == 1, f"Expected 1 wheel, got: {wheels!r}"
+          required_static = {"index.html", "app.js", "style.css"}
+          with zipfile.ZipFile(wheels[0]) as zf:
+              names = zf.namelist()
+              meta_names = [n for n in names if n.endswith(".dist-info/METADATA")]
+              assert len(meta_names) == 1, f"Expected 1 METADATA, got: {meta_names!r}"
+              meta_text = zf.read(meta_names[0]).decode("utf-8")
+              req_lines = [line for line in meta_text.splitlines() if line.startswith("Requires-Dist:")]
+              assert not req_lines, f"Unexpected Requires-Dist in wheel: {req_lines!r}"
+              for fname in required_static:
+                  entry = f"pinbridge_eda/web/static/{fname}"
+                  assert entry in names, f"Missing {entry} in wheel"
+                  assert zf.getinfo(entry).file_size > 0, f"Empty {entry} in wheel"
+
+          static_dir = pathlib.Path(pinbridge_eda.__file__).resolve().parent / "web" / "static"
+          for fname in required_static:
+              fpath = static_dir / fname
+              assert fpath.is_file() and fpath.stat().st_size > 0, f"Missing or empty installed asset: {fpath}"
+          print("WHEEL_VERIFY_OK")
+          PY
+      - name: Upload built distributions
+        uses: actions/upload-artifact@v4
+        with:
+          name: pypi-dist
+          path: dist/
+
+  publish:
+    needs: build-and-verify
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/pinbridge-eda
+    permissions:
+      id-token: write
+    steps:
+      - name: Download built distributions
+        uses: actions/download-artifact@v4
+        with:
+          name: pypi-dist
+          path: dist/
+      - name: Publish package distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/

@@ -1,7 +1,7 @@
 # PinBridge-EDA
 
 [![CI](https://github.com/yuki-z1/pinbridge-eda/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yuki-z1/pinbridge-eda/actions/workflows/ci.yml)
-[**免安装在线交互展台**](https://yuki-z1.github.io/pinbridge-eda/) · [B 站 v0.2.0 实机演示 03:50 · BV1zkSjzpEHZ](https://www.bilibili.com/video/BV1zkSjzpEHZ/) · [v0.2.0 Release](https://github.com/yuki-z1/pinbridge-eda/releases/tag/v0.2.0)
+[**免安装在线交互展台**](https://yuki-z1.github.io/pinbridge-eda/) · [B 站 v0.2.0 实机演示 03:50 · BV1zkSjzpEHZ](https://www.bilibili.com/video/BV1zkSjzpEHZ/) · [v0.2.1 Release](https://github.com/yuki-z1/pinbridge-eda/releases/tag/v0.2.1)
 
 | 维度 | 核心指标速览 |
 | :--- | :--- |
@@ -25,7 +25,7 @@
 
 ## 3 分钟体验 · 4 种打开方式
 
-离线体验只需 Python 3.10+，免 Key、免硬件，无需安装第三方依赖或嘉立创客户端。
+离线体验只需 Python 3.10+，免 Key、免硬件，无需安装第三方依赖或嘉立创客户端；也可在 `v0.2.1` 发布上线后通过 `pip install pinbridge-eda`（零第三方依赖）直接安装命令行与工作台。
 
 ### 方式一 · 直接和 AI 对话用（主力推荐）
 
@@ -43,7 +43,7 @@
 
 ### 方式三 · 命令行极速验货（给评委与开发者）
 
-在仓库根目录任选一组命令。01 生成并校验固件草稿，04 输出带异常标记的板图。
+随 `v0.2.1` 发布上线后，可通过 `pip install pinbridge-eda`（零第三方依赖）安装并直接执行 `pinbridge` 命令（标准包仅含运行包体、不含仓库 `examples/`）。如需直接体验内置样例，在仓库根目录任选一组命令。01 生成并校验固件草稿，04 输出带异常标记的板图。
 
 **PowerShell**
 
@@ -76,7 +76,7 @@ python3 -m pinbridge_eda pcb-view examples/04_pcb_layout_demo --out-dir outputs/
 ### 方式四 · 标准 MCP Server 接入 & Windows 免安装便携包
 
 - **标准 stdio MCP Server**：运行 `python -m pinbridge_eda mcp`（零第三方依赖，JSON-RPC 2.0，自动兼容 NDJSON 与 `Content-Length` 双帧），或直接点击工作台顶栏 **「复制 MCP」** 按钮一键获取脱敏 JSON 配置（参考模板见 [extensions/easyeda-pro/mcp_config.template.json](extensions/easyeda-pro/mcp_config.template.json)）。内置 6 个只读优先工具（`pinbridge_probe` / `pinbridge_analyze` / `pinbridge_verify` / `pinbridge_diff` / `pinbridge_pcb_view` / `pinbridge_generate_draft`）与 3 个 Prompt 模板，硬拦截写入原工程目录。
-- **Windows 免安装便携包**：见 [packaging/README.md](packaging/README.md)，可通过 `packaging/build_windows_portable.ps1` 基于官方 Python Embeddable Package 组装独立便携目录（双击 `PinBridge_Workbench.bat` 优先以系统 Edge `--app` 模式弹出无地址栏独立桌面应用窗，另附零横幅 `pinbridge-mcp.bat`、`smoke_test_portable.ps1` 与 `SHA256SUMS.txt`）。
+- **Windows 免安装便携包（`v0.2.1`）**：前往 [GitHub `v0.2.1` Release](https://github.com/yuki-z1/pinbridge-eda/releases/tag/v0.2.1) 下载解压即可使用（构建说明见 [packaging/README.md](packaging/README.md)，通过 `packaging/build_windows_portable.ps1` 基于官方 Python Embeddable Package 组装独立便携目录；双击 `PinBridge_Workbench.bat` 优先以系统 Edge `--app` 模式弹出无地址栏独立桌面应用窗，另附零横幅 `pinbridge-mcp.bat`、`smoke_test_portable.ps1` 与 `SHA256SUMS.txt`）。
 
 ---
 
@@ -626,7 +626,7 @@ pinbridge-eda/
 
 DeepSeek 按量调用前在本地环境设置 `DEEPSEEK_API_KEY`，不要将密钥写入仓库。
 
-> 前置条件：Python >= 3.10（零第三方依赖）。开箱运行公开样例请在克隆后的仓库根目录配合 `PYTHONPATH=src` 直跑，或执行 `pip install -e .`（标准 wheel 仅含运行包体、不含仓库根 `examples/`）；完成 `pip install -e .` 后可用 `pinbridge` 替代 `python -m pinbridge_eda`。
+> 前置条件：Python >= 3.10（零第三方依赖）。随 `v0.2.1` 发布上线后也可执行 `pip install pinbridge-eda`（零第三方依赖）直接使用 `pinbridge` 命令；开箱运行公开样例请在克隆后的仓库根目录配合 `PYTHONPATH=src` 直跑，或执行 `pip install -e .`（标准 wheel 仅含运行包体、不含仓库根 `examples/`）；完成安装后可用 `pinbridge` 替代 `python -m pinbridge_eda`。
 
 ```powershell
 $env:PYTHONPATH = "src"
