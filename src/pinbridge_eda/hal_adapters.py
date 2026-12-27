@@ -139,9 +139,10 @@ def _safe_off_level_8051(pin: dict[str, Any]) -> int:
     if role == "BUTTON":
         return 1
     pol = str(pin.get("active_polarity") or "").strip().upper()
-    if pol == "ACTIVE_HIGH":
-        return 0
-    return 1
+    if pol:
+        return 0 if pol == "ACTIVE_HIGH" else 1
+    hints = pin.get("drive_hints") or []
+    return 0 if "active_high" in hints and "active_low" not in hints else 1
 
 
 def _hal_str_eq_helper() -> list[str]:
