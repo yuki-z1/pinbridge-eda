@@ -472,7 +472,7 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 )
             if mode in {"compact", "review"}:
                 payload = _compact_analyze_payload(payload, keep_review=(mode == "review"))
-            if "sch_view_dir" in args:
+            if args.get("sch_view_dir") is not None:
                 out_dir = _enforce_isolated_out_dir(args["sch_view_dir"], [proj])
                 try:
                     payload["sch_view"] = inspect_and_render_schematic(proj, out_dir, board=board)
