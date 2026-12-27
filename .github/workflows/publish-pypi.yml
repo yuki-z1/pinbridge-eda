@@ -27,13 +27,9 @@ jobs:
           python -m venv "$RUNNER_TEMP/verify-venv"
           "$RUNNER_TEMP/verify-venv/bin/pip" install --no-deps dist/*.whl
           "$RUNNER_TEMP/verify-venv/bin/pinbridge" --help
-          "$RUNNER_TEMP/verify-venv/bin/pinbridge" doctor --json | python - <<'PY'
-          import json
-          import sys
-          payload = json.load(sys.stdin)
-          assert payload.get("ok") is True, f"doctor ok is not True: {payload!r}"
-          print("DOCTOR_JSON_OK")
-          PY
+          doctor_out="$RUNNER_TEMP/doctor.json"
+          "$RUNNER_TEMP/verify-venv/bin/pinbridge" doctor --json > "$doctor_out"
+          "$RUNNER_TEMP/verify-venv/bin/python" -c 'import json, pathlib, sys; p = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")); assert p.get("ok") is True, p; print("DOCTOR_JSON_OK")' "$doctor_out"
           "$RUNNER_TEMP/verify-venv/bin/python" - <<'PY'
           import importlib.metadata
           import pathlib
