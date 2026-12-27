@@ -20,6 +20,7 @@ from pinbridge_eda.pinout_preview import PINOUT_DISCLAIMER_ZH, build_pinout_prev
 from pinbridge_eda.topology_engine import analyze_project
 from pinbridge_eda.web import service
 from pinbridge_eda.web.server import create_server
+from test_web_frontend_structure import node_workbench, read_workbench
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src" / "pinbridge_eda"
@@ -253,7 +254,7 @@ class PinoutTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "Node.js needed for workbench interaction")
     def test_workbench_keyboard_selection_and_canvas(self):
-        script = (SRC / "web/static/app.js").read_text(encoding="utf8")
+        script = read_workbench(SRC / "web/static")
         preview = json.dumps(build_pinout_preview(self.esp))
         checks = r"""
 const assert = require('node:assert/strict');
@@ -261,7 +262,8 @@ const element = () => ({
   classList: {toggle(k,v){this[k]=v;}},
   setAttribute(k,v){this[k]=v;}, querySelectorAll(){return [];}
 });
-const nodes = {}, document = {getElementById(id){return nodes[id] ||= element();}};
+const nodes = {};
+globalThis.document = {getElementById(id){return nodes[id] ||= element();}};
 const preview = PREVIEW_JSON;
 const pins = preview.items.map(element);
 $('pinoutPreviewStage').querySelectorAll = () => pins;
@@ -287,5 +289,5 @@ renderPinoutPreviewPanel();
 assert.equal($('pinoutPreviewPanel').classList.hidden, true);
 """
         self.assertIn("  init();", script)
-        subprocess.run(["node", "-"], input=script.replace("  init();", checks.replace("PREVIEW_JSON", preview)),
+        subprocess.run(["node", "-"], input=node_workbench(script, checks.replace("PREVIEW_JSON", preview)),
                        encoding="utf8", timeout=10, check=True)

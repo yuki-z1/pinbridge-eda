@@ -34,7 +34,10 @@ jobs:
           PY
       - name: Check workbench and bridge syntax
         run: |
-          node --check src/pinbridge_eda/web/static/app.js
+          shopt -s failglob
+          for script in src/pinbridge_eda/web/static/*.js; do
+            node --check "$script"
+          done
           node --check extensions/easyeda-pro/pinbridge_local_bridge.mjs
       - name: Check Pages byte for byte
         run: |

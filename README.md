@@ -5,7 +5,7 @@
 
 | 维度 | 核心指标速览 |
 | :--- | :--- |
-| **零依赖 MIT + 双系统 CI** | 31 个模块、676 项单测，覆盖拓扑、工作台、固件、画板返工单、7 项 PCB 深度体检、主控引脚连接预演与真实大板回归 |
+| **零依赖 MIT + 双系统 CI** | 32 个模块、684 项单测，覆盖拓扑、工作台、固件、画板返工单、7 项 PCB 深度体检、主控引脚连接预演与真实大板回归 |
 | **跨芯片覆盖** | 24 个具名 MCU 家族（覆盖立创梁山派 GD32、地猛星 STM32G0、天猛星 MSPM0、ESP32 全系、CH32V、STC8H/32G 等）、6 套公开样例、5 套独立 HAL 分级真编/实板存证 |
 | **精度与可靠性** | 33 板网表压缩 99.66%、47 页参考板 PCB 疑似重叠误报下降 84.6%、改版 Diff 6 类分级 + 255 组红队对抗 & 10/10 变异全杀 |
 | **多模型双轨实测（严格分账）** | 路径 A（6 厂商 9/9 按量 API 首轮 100% + SDCC 通过）+ 路径 B（8 款编程宿主模型独立目录闭卷留证全员首轮 0 返工 + SDCC 通过，双轨合计覆盖 11 家主流模型厂商） |
@@ -478,7 +478,8 @@ SYNTAX_FALLBACK: {"ok": true, "compiler": null, "compiler_checked": false, "comp
 
 | 回归范围 | 结果 |
 | --- | --- |
-| 当前回归套件（31 个模块） | 676 项单测，验收目标 `676/676` |
+| 当前回归套件（32 个模块） | 684 项单测，验收目标 `684/684` |
+| 本地工作台 | Web 接口与交互 41 项、服务结构 4 项、前端结构 8 项 |
 | 画板返工单与打包 | 三端返工单及链接写入保护 28 项，打包与桥接壳 6 项 |
 | 其中红队回归专项（棒 7 核心层 + 棒 9 接口与服务层） | 核心解析 / PCB / Diff / 拓扑 53 项 + 模型客户端 / MCP / 桥接 / 引脚确认 / 固件与 Web 服务 37 项 |
 | 其中七个专项模块 | 主控引脚连接预演 20 项、Pages 展台 17 项、真实 PCB 几何边界 14 项、拓扑结构 1 项、L4 引脚约束 37 项、固件结构 4 项、跨芯片校验边界 39 项 |
@@ -487,6 +488,7 @@ SYNTAX_FALLBACK: {"ok": true, "compiler": null, "compiler_checked": false, "comp
 
 - **PCB 几何**。隔离 `.epcb2` 图页，改进板框拼接与稀疏封装的凸包判断。47 页参考板的本体疑似重叠误报减少 84.6%，剩余 12 条仍需原厂 DRC 终审。
 - **[GitHub Pages 展台](https://yuki-z1.github.io/pinbridge-eda/)**。零 CDN，免安装查看 6 套公开样例、Diff 6 桶统计与跨芯片 L4 摘要，也可复制 `pinbridge doctor` 的离线诊断命令。
+- 工作台前端在 `web/static/` 平铺 7 个功能脚本和启动入口 `app.js`。`index.html` 先加载 `app_core.js`，各模块通过 `window.PinBridgeUI` 共享状态，最后由入口绑定事件。无需安装前端依赖或运行构建工具。
 - **核心模块**。Wave 1 与 Wave 2 将拓扑分析、工作台服务和固件生成分别拆到 `topology/`、`web/services/` 和 `firmware/`，保留原有导入入口。详见[系统架构](docs/architecture.md)。
 - **L4 引脚约束**覆盖 [24 个 MCU 家族/子系](docs/KNOWN_LIMITATIONS.md#l4-引脚约束)，包括立创生态中的 GD32F470、STM32G0、MSPM0 及 CH32V、AT32、STC 等。启动、调试、下载复用和 5 V 上拉风险均需按具体料号复核。
 - **Diff** 分六桶统计高风险换脚、料号失配、立创 C 码变更、封装变更、阻容值变更和已忽略平移。
@@ -605,7 +607,7 @@ pinbridge-eda/
 │       ├── verifier.py            # 引脚网表一致性门禁与 C 编译器语法检查
 │       └── web/                   # 本地工作台
 │           ├── server.py          # HTTP 路由
-│           ├── static/            # 无构建前端
+│           ├── static/            # 零构建前端，7 个 app_*.js 与启动入口 app.js
 │           ├── service.py         # 工作台服务兼容门面
 │           └── services/
 │               ├── environment.py       # 本机环境与状态
@@ -614,7 +616,7 @@ pinbridge-eda/
 │               ├── firmware_pipeline.py # 固件生成与校验
 │               ├── export_diff_bridge.py # 导出、改版与画布高亮
 │               └── _facade_deps.py      # 门面依赖解析
-├── tests/                         # 31 个测试模块（676 项单测）
+├── tests/                         # 32 个测试模块（684 项单测）
 ├── .gitignore
 ├── LICENSE                        # MIT 开源协议
 ├── pyproject.toml

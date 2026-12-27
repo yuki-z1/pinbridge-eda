@@ -23,6 +23,7 @@ if importlib.util.find_spec("pinbridge_eda") is None:
 import pinbridge_eda
 from pinbridge_eda.web import service
 from pinbridge_eda.web.server import create_server
+from test_web_frontend_structure import app_script_names, node_workbench, read_workbench
 
 
 class AnalysisServiceTest(unittest.TestCase):
@@ -257,10 +258,9 @@ class WebServerTest(unittest.TestCase):
         node = shutil.which("node")
         if not node:
             self.skipTest("Node unavailable")
-        js = self._get("/app.js")[2].decode()
-        # Replace only startup in memory so the test exercises the real closure.
+        js = read_workbench(get=self._get)
         self.assertIn("  init();", js)
-        script = js.replace("  init();", r"""
+        script = node_workbench(js, r"""
 const assert = require("node:assert/strict");
 const nodes = {}, timers = [], notices = [];
 const element = () => ({
@@ -268,8 +268,8 @@ const element = () => ({
   setAttribute(k,v){this[k]=v;}, removeAttribute(k){delete this[k];},
   get outerHTML(){return this.innerHTML;}
 });
-const document = {createElement:element, getElementById:id => nodes[id] ||= element()};
-const setTimeout = fn => timers.push(fn);
+globalThis.document = {createElement:element, getElementById:id => nodes[id] ||= element()};
+globalThis.setTimeout = fn => timers.push(fn);
 renderTop = renderCodePage = () => {};
 toast = msg => notices.push(msg);
 const result = name => ({analysis:{project_name:name,project_health:{has_schematics:true}}});
@@ -549,17 +549,14 @@ checkDemo("examples/" + demo + "_copy", "board", "", false);
         import shutil
         import subprocess
 
-        js = self._get("/app.js")[2].decode()
+        js = read_workbench(get=self._get)
         self.assertIn("var state = getPcbVisionBannerState(layoutCheck)", js)
         node = shutil.which("node")
         if not node:
             self.skipTest("Node unavailable")
-        helpers = js[js.index("function esc("):js.index("function nowStr(")]
-        helpers += js[js.index("function getCurrentVisionInfo("):js.index("function resetPcbView(")]
-        script = helpers + """
+        script = node_workbench(js, """
 const assert = require('node:assert/strict');
-const S = {};
-const document = {createElement: () => ({
+globalThis.document = {createElement: () => ({
   setAttribute(k,v) { this[k] = v; }, removeAttribute(k) { delete this[k]; },
   get outerHTML() { return this.innerHTML; }
 })};
@@ -591,7 +588,7 @@ for (const capability of [true, false, 'unknown']) {
 }
 S.modelsState = {ok:true, active:null};
 assert.equal(getPcbVisionBannerState(board).tone, 'warn');
-"""
+""")
         subprocess.run([node, "-"], input=script, encoding="utf-8", check=True, timeout=10)
 
     def test_inline_icon_and_favicon_fallback(self) -> None:
@@ -603,10 +600,12 @@ assert.equal(getPcbVisionBannerState(board).tone, 'warn');
             self.assertEqual(resp.read(), b"")
 
     def test_static_assets_and_decoupling_hygiene(self) -> None:
+        scripts = app_script_names(self._get("/")[2].decode("utf-8"))
+        self.assertIn("app.js", scripts)
         for route, expected_mime in [
             ("/", "text/html"),
             ("/style.css", "text/css"),
-            ("/app.js", "application/javascript"),
+            *(("/" + name, "application/javascript") for name in scripts),
         ]:
             status, ctype, raw = self._get(route)
             self.assertEqual(status, 200)
@@ -623,7 +622,7 @@ assert.equal(getPcbVisionBannerState(board).tone, 'warn');
 
         static_dir = web_py_dir / "static"
         index_html = (static_dir / "index.html").read_text(encoding="utf-8")
-        app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+        app_js = read_workbench(static_dir)
         self.assertIn("FOOTPRINT_LCSC_MISMATCH", app_js)
         self.assertNotIn("uncfgList", index_html)
         self.assertNotIn('id="modelList"', index_html)
@@ -684,7 +683,7 @@ assert.equal(getPcbVisionBannerState(board).tone, 'warn');
             r"""(?:src|href)\s*=\s*["']https?://|@import\s+url\(["']?https?://|fetch\(\s*["']https?://""",
             re.IGNORECASE,
         )
-        for st_file in [static_dir / "index.html", static_dir / "style.css", static_dir / "app.js"]:
+        for st_file in [static_dir / "index.html", static_dir / "style.css", *static_dir.glob("app*.js")]:
             text = st_file.read_text(encoding="utf-8")
             self.assertIsNone(external_ref_re.search(text), f"{st_file.name} 不应包含外部 HTTP/HTTPS CDN 或远程脚本引用")
             self.assertNotIn("sk-demo", text, f"{st_file.name} 不应包含假密钥 Mock 数据")
@@ -1942,7 +1941,7 @@ assert.equal(getPcbVisionBannerState(board).tone, 'warn');
         self.assertIn(".epro2", cap_ep.get("reason", ""))
 
         # 4) 前端静态断言：必须存在防闪烁同步判断与局部更新逻辑，不在诊断定位点击中无条件调 syncToEda
-        app_js = (SRC / "pinbridge_eda" / "web" / "static" / "app.js").read_text(encoding="utf-8")
+        app_js = read_workbench(SRC / "pinbridge_eda" / "web" / "static")
         self.assertIn("function getEdaSyncAvailability()", app_js)
         self.assertIn("function updateCheckLocateVisuals()", app_js)
         self.assertIn("avail.canAutoSync", app_js)
@@ -2093,13 +2092,13 @@ assert.equal(getPcbVisionBannerState(board).tone, 'warn');
         node = shutil.which("node")
         if not node:
             self.skipTest("Node unavailable")
-        js = self._get("/app.js")[2].decode("utf-8")
+        js = read_workbench(get=self._get)
         self.assertIn("  init();", js)
         checks = r"""
 const assert = require('node:assert/strict');
 const nodes = {};
 const notices = [];
-const document = {
+globalThis.document = {
   addEventListener(){}, querySelectorAll(){return [];},
   getElementById(id) {
     return nodes[id] ||= {
@@ -2112,7 +2111,6 @@ const document = {
     };
   }
 };
-const window = {addEventListener(){}};
 const oldCode = 'return pinbridge_spi_probe(PIN_SPI1_CS_NUM);';
 const newCode = '/* SPI1 skipped */';
 const row = {pin_num:'2', role:'SPI', net:'SPI1_CS', active_polarity:'UNKNOWN'};
@@ -2320,7 +2318,7 @@ toast = (msg) => notices.push(msg);
 })().catch(err => { console.error(err); process.exitCode = 1; });
 """
         result = subprocess.run(
-            [node, "-"], input=js.replace("  init();", checks, 1),
+            [node, "-"], input=node_workbench(js, checks),
             encoding="utf-8", capture_output=True, timeout=15,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
