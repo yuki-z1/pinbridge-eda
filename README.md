@@ -5,7 +5,7 @@
 
 | 维度 | 核心指标速览 |
 | :--- | :--- |
-| **零依赖 MIT + 双系统 CI** | 32 个模块、684 项单测，覆盖拓扑、工作台、固件、画板返工单、7 项 PCB 深度体检、主控引脚连接预演与真实大板回归 |
+| **零依赖 MIT + 双系统 CI** | 33 个模块、708 项单测，覆盖拓扑、工作台、固件、画板返工单、7 项 PCB 深度体检、2 项原理图图面检查、主控引脚连接预演与真实大板回归 |
 | **跨芯片覆盖** | 24 个具名 MCU 家族（覆盖立创梁山派 GD32、地猛星 STM32G0、天猛星 MSPM0、ESP32 全系、CH32V、STC8H/32G 等）、6 套公开样例、5 套独立 HAL 分级真编/实板存证 |
 | **精度与可靠性** | 33 板网表压缩 99.66%、47 页参考板 PCB 疑似重叠误报下降 84.6%、改版 Diff 6 类分级 + 255 组红队对抗 & 10/10 变异全杀 |
 | **多模型双轨实测（严格分账）** | 路径 A（6 厂商 9/9 按量 API 首轮 100% + SDCC 通过）+ 路径 B（8 款编程宿主模型独立目录闭卷留证全员首轮 0 返工 + SDCC 通过，双轨合计覆盖 11 家主流模型厂商） |
@@ -76,6 +76,8 @@ python3 -m pinbridge_eda pcb-view examples/04_pcb_layout_demo --out-dir outputs/
 **把体检结果交回画板工具**。在当前源码版运行 `python -m pinbridge_eda analyze examples/02_faulty_diagnostics_board --repair-brief`，可直接复制中文 Markdown。加 `--json` 会在原响应顶层附加 `repair_brief`，加 `--pcb-view-dir outputs/pcb_demo` 可纳入 PCB 初筛。MCP 的 `pinbridge_analyze` 接受布尔参数 `include_repair_brief`。CLI 和 MCP 默认均关闭。工作台「电路体检」页可点「复制画板返工单」。
 
 `pcb-view` 和 MCP `pinbridge_pcb_view` 在 `deep_check` 中单列 **7 项**离线 PCB 深度体检：同层异网间距（支持 `clearance_mil` 参数化，默认 `4.5 mil`，P0）、同网断路/未布通飞线（`PCB_UNROUTED_NET`，含多环铺铜孤岛/内孔与热焊盘辐条连通及总览洋红虚线飞线，P0）、钻孔与焊环红线（`PCB_DRILL_RING_RISK`：破环 P0、小孔/窄焊环 P1，自动跳过 NPTH 与 `SLOT` 槽孔对齐假破环）、板边距离与电源线宽（P1），以及在 `analyze --pcb-view-dir` 或工作台体检传入原理图后加查的主控去耦电容与晶振距离（P1）。CLI（`--clearance-mil`）、MCP（`clearance_mil`）与 Web（`/api/analyze`、`/api/layout-check`、`/api/pcb/view`）均已透传。样例 04 的 `NRST` 走线与 `C3.1`（`GND`）间距为 `-3.0 mil`，可查看 `crop_deep_1_clearance.svg`，返工单为 `blocked`（含 1 项 P0 和原布局的 2 项 P1，断路与钻孔均为 0）。
+
+`analyze` 和工作台共用 [sch_layout_rules.py](src/pinbridge_eda/sch_layout_rules.py) 做 **2 项原理图图面检查**。同页异网端口中心间距小于 8.5 或不同位号器件中心间距小于 5 时，`SCH_SYMBOL_OVERLAP` 列出双方坐标。对象中心越出显式图框超过 2 个原图单位时，`SCH_OUT_OF_FRAME` 按页汇总器件数和端口数。没有显式图框时跳过越界检查。两项都是 P1，可在工作台查看局部位置，单独出现时不阻断固件草稿生成。
 
 P0 是必须先修复的问题，P1 由设计者或上游画板 Agent 决定是否修改。只分享脱敏的 `repair_brief.prompt_markdown`，完整分析 JSON 仍可能含本机路径。改图后重新体检。`ready_for_firmware` 仅表示图纸满足返工单的草稿前提，通电前仍需人工核对原厂手册并运行原生 ERC/DRC。
 
@@ -478,16 +480,16 @@ SYNTAX_FALLBACK: {"ok": true, "compiler": null, "compiler_checked": false, "comp
 
 | 回归范围 | 结果 |
 | --- | --- |
-| 当前回归套件（32 个模块） | 684 项单测，验收目标 `684/684` |
+| 当前回归套件（33 个模块） | 708 项单测，验收目标 `708/708` |
 | 本地工作台 | Web 接口与交互 41 项、服务结构 4 项、前端结构 8 项 |
 | 画板返工单与打包 | 三端返工单及链接写入保护 28 项，打包与桥接壳 6 项 |
 | 其中红队回归专项（棒 7 核心层 + 棒 9 接口与服务层） | 核心解析 / PCB / Diff / 拓扑 53 项 + 模型客户端 / MCP / 桥接 / 引脚确认 / 固件与 Web 服务 37 项 |
-| 其中七个专项模块 | 主控引脚连接预演 20 项、Pages 展台 17 项、真实 PCB 几何边界 14 项、拓扑结构 1 项、L4 引脚约束 37 项、固件结构 4 项、跨芯片校验边界 39 项 |
+| 其中八个专项模块 | 原理图图面 19 项、主控引脚连接预演 20 项、Pages 展台 22 项、真实 PCB 几何边界 14 项、拓扑结构 1 项、L4 引脚约束 37 项、固件结构 4 项、跨芯片校验边界 39 项 |
 
 表中统计 unittest 发现的测试用例数。Windows 便携包测试需要 PowerShell 允许调用脚本解析器。实测范围和待复验项见[验收表](docs/acceptance_matrix.md)。
 
 - **PCB 几何**。隔离 `.epcb2` 图页，改进板框拼接与稀疏封装的凸包判断。47 页参考板的本体疑似重叠误报减少 84.6%，剩余 12 条仍需原厂 DRC 终审。
-- **[GitHub Pages 展台](https://yuki-z1.github.io/pinbridge-eda/)**。零 CDN，免安装查看 6 套公开样例、Diff 6 桶统计与跨芯片 L4 摘要，也可复制 `pinbridge doctor` 的离线诊断命令。
+- **[零 CDN 在线交互展台](https://yuki-z1.github.io/pinbridge-eda/)** 支持切换并复制样例 02、04 的脱敏返工单。「PCB 定位」展示整板、局部图、7 项 PCB 深度体检和 2 项原理图图面检查。「实证评测」列出 [16 块宽松许可开源大板](docs/open_hardware_validation.md) 的 17 个检查入口。按账本汇总，间距阈值从 4.5 调至 4.0 mil 时风险提示由 318 条降至 61 条。
 - 工作台前端在 `web/static/` 平铺 7 个功能脚本和启动入口 `app.js`。`index.html` 先加载 `app_core.js`，各模块通过 `window.PinBridgeUI` 共享状态，最后由入口绑定事件。无需安装前端依赖或运行构建工具。
 - **核心模块**。Wave 1 与 Wave 2 将拓扑分析、工作台服务和固件生成分别拆到 `topology/`、`web/services/` 和 `firmware/`，保留原有导入入口。详见[系统架构](docs/architecture.md)。
 - **L4 引脚约束**覆盖 [24 个 MCU 家族/子系](docs/KNOWN_LIMITATIONS.md#l4-引脚约束)，包括立创生态中的 GD32F470、STM32G0、MSPM0 及 CH32V、AT32、STC 等。启动、调试、下载复用和 5 V 上拉风险均需按具体料号复核。
@@ -604,6 +606,7 @@ pinbridge-eda/
 │       │   ├── diagnostics_rules.py # 原理图诊断
 │       │   └── project_analysis.py  # 工程分析与通电审查汇总
 │       ├── repair_brief.py        # 汇总原理图、L4 和可选 PCB 初筛，生成脱敏画板返工单
+│       ├── sch_layout_rules.py    # 同页符号重叠与显式图框越界初筛
 │       ├── verifier.py            # 引脚网表一致性门禁与 C 编译器语法检查
 │       └── web/                   # 本地工作台
 │           ├── server.py          # HTTP 路由
@@ -616,7 +619,7 @@ pinbridge-eda/
 │               ├── firmware_pipeline.py # 固件生成与校验
 │               ├── export_diff_bridge.py # 导出、改版与画布高亮
 │               └── _facade_deps.py      # 门面依赖解析
-├── tests/                         # 32 个测试模块（684 项单测）
+├── tests/                         # 33 个测试模块（708 项单测）
 ├── .gitignore
 ├── LICENSE                        # MIT 开源协议
 ├── pyproject.toml

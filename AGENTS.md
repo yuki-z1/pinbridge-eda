@@ -59,7 +59,7 @@
 
 ### 6.1 Python 运行环境与标准测试命令
 - **Python 运行环境**：零第三方依赖（见 [pyproject.toml](pyproject.toml)，`dependencies = []`、`requires-python >= 3.10`）；测试统一使用标准库 `unittest`（未依赖 `pytest`），直接通过 `python`（Linux/macOS 可用 `python3`）配合 `PYTHONPATH` 运行。
-- 在主仓库或 Worktree 根目录执行**全量单测**。当前 32 个测试模块共 684 项，验收要求 **`684/684`**。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
+- 在主仓库或 Worktree 根目录执行**全量单测**。当前 33 个测试模块共 708 项，验收要求 **`708/708`**。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
   ```powershell
   $env:PYTHONPATH = "$PWD\src"
   python -m unittest discover -s tests -p "test_*.py" -v
@@ -70,10 +70,11 @@
   - CLI 参数与输出契约回归：`python -m unittest discover -s tests -p "test_cli.py" -v`
   - 画板返工单三端与链接保护用 `python -m unittest discover -s tests -p "test_repair_brief.py" -v`（28 项），打包契约与桥接壳用 `test_packaging_and_bridge_shell.py`（6 项）。
   - PCB 深度体检与返工单分级用 `python -m unittest discover -s tests -p "test_pcb_deep_rules.py" -v`（74 项）。
+  - 原理图图面用 `python -m unittest discover -s tests -p "test_sch_layout_rules.py" -v`（19 项），覆盖图框解析、距离阈值、6 套公开样例、返工单与工作台定位。
   - PCB 布局检查与 SVG 渲染回归：`python -m unittest discover -s tests -p "test_pcb_layout.py" -v`
   - 工作台前端结构回归用 `python -m unittest discover -s tests -p "test_web_frontend_structure.py" -v`（8 项），覆盖脚本加载、DOM 钩子、命名空间、语法和打包。
   - 网页工作台接口回归：`python -m unittest discover -s tests -p "test_web_server.py" -v`
-  - 主控引脚连接预演用 `python -m unittest discover -s tests -p "test_pinout_preview.py" -v`，展台用 `python -m unittest discover -s tests -p "test_pages_demo.py" -v`，真实开源大板离线合成回归用 `python -m unittest discover -s tests -p "test_real_board_regressions.py" -v`（对应脱敏实测账本见 `docs/open_hardware_validation.md`）。
+  - 主控引脚连接预演用 `python -m unittest discover -s tests -p "test_pinout_preview.py" -v`，展台用 `python -m unittest discover -s tests -p "test_pages_demo.py" -v`（22 项），真实开源大板离线合成回归用 `python -m unittest discover -s tests -p "test_real_board_regressions.py" -v`（对应脱敏实测账本见 `docs/open_hardware_validation.md`）。
 
 ### 6.2 核心模块职责地图
 - **工程解析器**：
@@ -81,6 +82,7 @@
   - `src/pinbridge_eda/epro2_loader.py`：`.epro2` / `.epru` 压缩包安全解包与格式校验
 - **拓扑、固件、校验与桥接**：
   - `src/pinbridge_eda/repair_brief.py` 汇总工程健康、解析告警、原理图诊断、L4 及可选 PCB 检查，输出脱敏 P0/P1 清单。使用压缩前的原始引脚数据，不修改输入。
+  - `src/pinbridge_eda/sch_layout_rules.py` 供诊断与工作台共用。2 项原理图图面检查分别为同页符号重叠 `SCH_SYMBOL_OVERLAP` 和越出显式图框 `SCH_OUT_OF_FRAME`。无图框时只跳过越界检查。两项均为 warning，返工单归 P1，不改变固件门禁。
   - `src/pinbridge_eda/topology_engine.py`（兼容门面）与 `src/pinbridge_eda/topology/`（Wave 1 模块化子包：`netlist_builder.py` / `signal_rules.py` / `mcu_classifier.py` / `polarity_analyzer.py` / `diagnostics_rules.py` / `project_analysis.py`）：原理图网表拓扑恢复、MCU 引脚角色识别、假连接与通电前体检（`analyze_project`）
   - `src/pinbridge_eda/firmware_gen.py`（兼容门面）与 `src/pinbridge_eda/firmware/`（Wave 2 模块化子包：`storage_and_gate.py` / `topology_plan.py` / `renderers.py` / `pipeline.py` / `_facade_deps.py`）：`board_pins.h` / `bringup_test.c` / `report.md` 生成、7 行分项验证矩阵与人话 DRC 转译
   - `src/pinbridge_eda/hal_adapters.py`：独立 HAL 适配层（5 套后端：`generic` / `stm32` / `stc51` / `esp32` / `ch32`，含端口时钟使能、ESP-IDF v5 `i2c_master.h` 条件编译、`Makefile.ch32.example`、`Makefile.stm32.example`、`CMakeLists.txt.esp32.example`、I2C 探测绑定与 `.new` 防覆盖保护）
@@ -101,6 +103,7 @@
   - `src/pinbridge_eda/web/`：`server.py`、`service.py`（兼容门面）、`services/`（Wave 1 模块化工作台服务子包：`environment.py` / `models_store.py` / `analysis_pcb.py` / `firmware_pipeline.py` / `export_diff_bridge.py` / `_facade_deps.py`）、`storage.py` 及 `static/` 零依赖本地网页工作台
   - 工作台前端零构建，`web/static/` 下的经典脚本平铺存放，每个文件少于 1,000 行。`index.html` 依次加载 `app_core.js`、`app_svg.js`、`app_check.js`、`app_code.js`、`app_diff_layout.js`、`app_models.js`、`app_actions.js` 和启动入口 `app.js`。各脚本用独立 IIFE 封装，通过 `window.PinBridgeUI`（`PB`）共享状态和函数。
 - **轻量化交付外壳**：
+  - `python scripts/build_pages_demo.py` 从公开样例与脱敏账本重建零 CDN 展台 `site/index.html`（UTF-8、LF）。5 个标签页内可切换复制 02/04 返工单，查看 7 项 PCB 深度体检、2 项原理图图面检查和 16 块宽松许可开源大板的 17 行实测表。
   - `packaging/`：Windows 免安装便携包构建脚本（基于官方 Python Embeddable Package，含 `PinBridge_Workbench.bat`、`pinbridge-mcp.bat`、`smoke_test_portable.ps1` 与 `SHA256SUMS.txt`）
   - `extensions/easyeda-pro/`：仅限回环地址的中立轻量 ES Module 本地桥接骨架与 MCP 配置模板
 - **报告 Schema 与契约定义位置**：

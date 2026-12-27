@@ -7,6 +7,7 @@ from collections import defaultdict
 from typing import Any
 
 from pinbridge_eda.eprj3_parser import _parse_device_name_json
+from pinbridge_eda.sch_layout_rules import check_schematic_layout
 
 from .polarity_analyzer import (
     _classify_component_kind,
@@ -768,6 +769,7 @@ def run_schematic_diagnostics(
             }
         )
 
+    issues.extend(check_schematic_layout(parsed_project))
     return {
         "issue_count": len(issues),
         "issues": issues,

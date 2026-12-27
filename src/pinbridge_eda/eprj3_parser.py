@@ -255,6 +255,7 @@ class ParsedLogDocument:
     bus_entries: list[dict[str, Any]] = field(default_factory=list)
     short_bridges: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[ParseWarning] = field(default_factory=list)
+    drawing_frames: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         """转换为可 JSON 序列化的字典。"""
@@ -565,13 +566,22 @@ def _parse_embedded_symbol(rows: list[tuple[dict[str, Any], Any]]) -> tuple[str,
             }
         )
 
-    return sym_uuid, {
+    sym_info = {
         "uuid": sym_uuid,
         "meta_doc_type": meta_doc_type,
+        "title": str(meta_list[0][1].get("title") or "") if meta_list else "",
         "multipart": len(part_ids) > 1,
         "y_axis_direction": sym_y_dir,
         "pins": pins,
     }
+    for _, part in records_by_type.get("PART", []):
+        bbox = part.get("BBOX")
+        if isinstance(bbox, list) and len(bbox) == 4 and all(
+            type(v) in (int, float) and math.isfinite(_to_float(v, math.nan)) for v in bbox
+        ):
+            sym_info["part_bbox"] = bbox
+            break
+    return sym_uuid, sym_info
 
 
 def _parse_embedded_device(rows: list[tuple[dict[str, Any], Any]]) -> tuple[str, dict[str, Any]] | None:
@@ -825,6 +835,17 @@ def _parse_main_document(doc: ParsedLogDocument, rows: list[tuple[dict[str, Any]
         sym_info = doc.embedded_symbols.get(sym_uuid)
 
         if _is_drawing_frame(merged_attrs, device_name, designator, sym_info=sym_info):
+            width, height = (merged_attrs.get(k) for k in ("Width", "Height"))
+            width = _to_float(width) if not isinstance(width, bool) else 0.0
+            height = _to_float(height) if not isinstance(height, bool) else 0.0
+            doc.drawing_frames.append({
+                "id": comp_id, "device_name": device_name, "symbol_title": (sym_info or {}).get("title", ""),
+                "symbol_uuid": sym_uuid, "x": cx, "y": cy, "rotation": rot,
+                "is_mirror": is_mirror, "y_axis_direction": comp_y_dir,
+                "size": merged_attrs.get("Size"), "page_size": merged_attrs.get("Page Size"),
+                "width": width if width > 0 else None, "height": height if height > 0 else None,
+                "blade_width": merged_attrs.get("Blade Width"), "part_bbox": (sym_info or {}).get("part_bbox"),
+            })
             continue
 
         if _is_annotation_only_component(sym_info, merged_attrs, device_name, designator):
