@@ -193,9 +193,10 @@ class PagesDemoTests(unittest.TestCase):
         footer = self.page.split("<footer>")[1].split("</footer>")[0]
         for token in ("pinbridge doctor", "零弹窗", "不拉起 lceda-pro", "MCP stdio",
                       "topology/", "web/services/", "firmware/", "web/static/app*.js", "8 模块",
-                      "33 个模块", "6 套公开样例", "L4"):
+                      "36 个模块", "6 套公开样例", "离线原理图 SVG 渲染", "L4"):
             self.assertIn(token, footer)
-        self.assertRegex(footer, r"\d+\s*项单测")
+        self.assertIn("769 项单测", footer)
+        self.assertNotRegex(footer, r"\b(?:708|732|757)\b")
 
     def test_diff_summary_buckets(self):
         panel = self.page.split('id="revision"')[1].split("</section>")[0]
@@ -249,6 +250,10 @@ class PagesDemoTests(unittest.TestCase):
     def test_open_hardware_entries_and_totals(self):
         panel = self.page.split('id="evidence"')[1].split('id="open-hardware"')[1].split("</article>")[0]
         self.assertIn('<div class="scroll"><table class="hardware">', panel)
+        self.assertIn(".hardware{min-width:1120px;table-layout:fixed", self.page)
+        self.assertIn(".hardware th:nth-child(1){width:7%}", self.page)
+        self.assertIn(".hardware th:nth-child(1),.hardware td:nth-child(1),.hardware td:nth-child(3),"
+                      ".hardware td:nth-child(n+4):nth-child(-n+7){white-space:nowrap}", self.page)
         body = panel.split("<tbody>")[1].split("</tbody>")[0]
         self.assertNotIn("<a ", body)
         rows = [re.findall(r"<td>(.*?)</td>", row) for row in re.findall(r"<tr>(.*?)</tr>", body)]

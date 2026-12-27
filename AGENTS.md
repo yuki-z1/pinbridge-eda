@@ -59,7 +59,7 @@
 
 ### 6.1 Python 运行环境与标准测试命令
 - **Python 运行环境**：零第三方依赖（见 [pyproject.toml](pyproject.toml)，`dependencies = []`、`requires-python >= 3.10`）；测试统一使用标准库 `unittest`（未依赖 `pytest`），直接通过 `python`（Linux/macOS 可用 `python3`）配合 `PYTHONPATH` 运行。
-- 在主仓库或 Worktree 根目录执行**全量单测**。当前 35 个测试模块共 757 项，验收要求 **`757/757`**。Pages 展台页脚仍锁定核心 33 个模块、708 项单测的快照。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
+- 在主仓库或 Worktree 根目录执行**全量单测**。当前 36 个模块共 769 项单测，验收要求 **`769/769`**。Pages 展台构建时从 README 速览表读取全量回归计数。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
   ```powershell
   $env:PYTHONPATH = "$PWD\src"
   python -m unittest discover -s tests -p "test_*.py" -v
@@ -69,7 +69,8 @@
   - 公开样例与 Benchmark 回归：`python -m unittest discover -s tests -p "test_examples_and_benchmark.py" -v`
   - CLI 参数与输出契约回归：`python -m unittest discover -s tests -p "test_cli.py" -v`
   - 画板返工单三端与链接保护用 `python -m unittest discover -s tests -p "test_repair_brief.py" -v`（28 项），打包契约与桥接壳用 `test_packaging_and_bridge_shell.py`（6 项）。
-  - 第 34 个模块 `tests/test_extension_package.py` 用 `python -m unittest discover -s tests -p "test_extension_package.py" -v`（24 项），覆盖扩展清单、图标、菜单导出、回环限制、宿主降级和离线打包。
+  - 扩展广场用 `python -m unittest discover -s tests -p "test_extension_package.py" -v`（24 项），覆盖扩展清单、图标、菜单导出、回环限制、宿主降级和离线打包。
+  - 晶体管低侧与高侧驱动用 `python -m unittest discover -s tests -p "test_polarity_lowside_drive.py" -v`（12 项），覆盖控制脚识别、端接冲突、LED 回归与 STC51 HAL 关断电平。
   - PCB 深度体检与返工单分级用 `python -m unittest discover -s tests -p "test_pcb_deep_rules.py" -v`（74 项）。
   - 原理图图面用 `python -m unittest discover -s tests -p "test_sch_layout_rules.py" -v`（19 项），覆盖图框解析、距离阈值、6 套公开样例、返工单与工作台定位。
   - 原理图 SVG 用 `python -m unittest discover -s tests -p "test_sch_render.py" -v`（25 项），覆盖图元与变换、多页与归档、疑点裁剪、安全守卫和三端契约。

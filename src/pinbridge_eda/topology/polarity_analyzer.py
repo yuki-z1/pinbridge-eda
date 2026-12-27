@@ -41,6 +41,60 @@ def _classify_component_kind(comp: dict[str, Any]) -> str:
     return "OTHER"
 
 
+def _switch_pattern(marker: str, models: str) -> re.Pattern[str]:
+    # 型号允许短字母后缀，型号前后不能截断更长的字母数字串。
+    return re.compile(rf"(?<![A-Z0-9])(?:{marker}|(?:{models})[A-Z]{{0,4}})(?![A-Z0-9])", re.I)
+
+
+_SWITCH_PATTERNS = {
+    "NPN": _switch_pattern("NPN",
+        r"S{0,2}8050|2N2222|PN2222|MMBT2222|2N3904|MMBT3904|BC547|BC847|S901[348]|"
+        r"2SC1815|C1815|BC337|TIP12[02]|2N5551|MMBT5551|D882"),
+    "PNP": _switch_pattern("PNP",
+        r"S{0,2}8550|2N2907|MMBT2907|2N3906|MMBT3906|BC557|BC857|S901[25]|"
+        r"2SA1015|A1015|BC327|TIP127|2N5401|MMBT5401|B772"),
+    "NMOS": _switch_pattern(r"N[-_ ]?(?:CH(?:ANNEL)?|MOS(?:FET)?)",
+        r"IRL540|IRLZ44|IRF540|IRF3205|AO340[0246]|AO3416|2N700[02]|BSS138|SI230[024]|SI2312|"
+        r"CJ2302|CJ3400|AP2302|DMG2302|FDN337|FDS6680|STP55NF06|AOD4184|WST2302|RU30L30|IRLR2905|IRLR7843"),
+    "PMOS": _switch_pattern(r"P[-_ ]?(?:CH(?:ANNEL)?|MOS(?:FET)?)",
+        r"AO340[17]|AO3415|AO3423|SI230[157]|SI2323|CJ2301|CJ3401|BSS84|IRF9540|IRF4905|"
+        r"IRF9Z34|DMG2301|FQP27P06|AP2301|WST2301|PJA3401|LP2301"),
+}
+_TRANSISTOR_PIN = re.compile(r"(B(?:ASE)?|C(?:OLLECTOR)?|E(?:MITTER)?|G(?:ATE)?|D(?:RAIN)?|S(?:OURCE)?)\d*", re.I)
+
+
+def _is_transistor_candidate(comp: dict[str, Any], kind: str) -> bool:
+    # 带有 “switch” 描述的 Q 管也不能按机械按键处理。
+    return kind in {"OTHER", "DIODE"} or (
+        kind == "SWITCH" and str(comp.get("designator") or "").upper().startswith(("Q", "VT", "MOS"))
+    )
+
+
+def _classify_transistor_switch(comp: dict[str, Any]) -> tuple[str, str, dict[str, Any]] | None:
+    """只认角色完整且极性唯一的单管，避免按位号或封装脚序猜测。"""
+    pins = comp.get("pins") or []
+    if len(pins) != 3:
+        return None
+    roles = {}
+    for pin in pins:
+        match = _TRANSISTOR_PIN.fullmatch(str(pin.get("pin_name") or "").strip())
+        if not match:
+            return None
+        roles[match[1][0].upper()] = pin
+    if roles.keys() not in (set("BCE"), set("GDS")):
+        return None
+    attrs = comp.get("attributes") or {}
+    fields = ("Manufacturer Part", "Value", "LCSC Part Name", "DeviceName", "Comment", "Description")
+    text = "\n".join(str(v or "") for v in [*(attrs.get(k) for k in fields), comp.get("name")])
+    matches = [(kind, m[0]) for kind, pattern in _SWITCH_PATTERNS.items() if (m := pattern.search(text))]
+    if len(matches) != 1:
+        return None
+    kind, model = matches[0]
+    if ("B" in roles) != (kind in {"NPN", "PNP"}):
+        return None
+    return kind, model, roles
+
+
 def _component_label(comp: dict[str, Any]) -> str:
     des = str(comp.get("designator") or "").strip()
     name = str(comp.get("name") or "").strip()
@@ -185,6 +239,7 @@ def _analyze_pin_polarity(
     filter_caps: list[tuple[str, str]] = []
     led_notes: list[str] = []
     switch_notes: list[str] = []
+    transistor_notes: list[str] = []
     ic_notes: list[str] = []
     seen_ic_keys: set[tuple[str, str]] = set()
     drive_hints: list[str] = []
@@ -207,6 +262,47 @@ def _analyze_pin_polarity(
             elif _is_ground_net(onet) and onet:
                 pd.append((_component_label(c), onet))
         return pu, pd
+
+    def _inspect_transistor(comp: dict[str, Any], attach_net: str, series_res: str | None = None) -> None:
+        switch = _classify_transistor_switch(comp)
+        if not switch:
+            return
+        kind, model, roles = switch
+        control, output, reference = "BCE" if "B" in roles else "GDS"
+        if roles[control].get("net") != attach_net:
+            return
+        ref_net = roles[reference].get("net")
+        load = roles[output].get("net")
+        if not ref_net or ref_net == attach_net:
+            return
+        term, rail, via = _resolve_two_hop_termination(ref_net, {comp["id"]}, topology)
+        if term not in {"POWER", "GND"}:
+            return
+        low_side = kind in {"NPN", "NMOS"}
+        label = _component_label(comp)
+        if model.upper() not in label.upper():
+            label += f"({model})"
+        prefix = f"经串联电阻 {series_res} 连至 " if series_res else ""
+        ref = "发射极" if reference == "E" else "源极"
+        path = f"经 {via} " if via else "直接"
+        end = "接地" if term == "GND" else f"接 {rail}"
+        note = f"{prefix}{label} {kind}，{ref}{path}{end}"
+        if low_side != (term == "GND"):
+            transistor_notes.append(f"{note}，接线冲突，请核对极性")
+            return
+        if not load or load in {attach_net, ref_net, net_name}:
+            return
+        if (low_side and _is_ground_net(load)) or (not low_side and _is_power_rail_net(load)):
+            return
+        _add_hint("active_high" if low_side else "active_low")
+        side, level = ("低侧", "高") if low_side else ("高侧", "低")
+        transistor_notes.append(f"{note}，{side}驱动负载网络 {load}（{level}电平有效）")
+        if series_res:
+            pu, pd = _scan_pull_resistors(attach_net)
+            for lbl, target in pu:
+                transistor_notes.append(f"{attach_net} 经 {lbl} 上拉至 {target}")
+            for lbl, target in pd:
+                transistor_notes.append(f"{attach_net} 经 {lbl} 下拉至 {target}")
 
     def _inspect_led(comp: dict[str, Any], attach_net: str, attach_pin_num: str, attach_pin_name: str, series_res: str | None = None) -> None:
         label = _component_label(comp)
@@ -348,12 +444,14 @@ def _analyze_pin_polarity(
                 filter_caps.append((label, other_net))
         elif kind == "LED":
             direct_leds.append((comp, m_pin_num, m_pin_name))
+        elif _is_transistor_candidate(comp, kind):
+            _inspect_transistor(comp, net_name)
         elif kind == "SWITCH":
             direct_switches.append((comp, m_pin_num))
         elif kind in {"IC", "CONNECTOR"}:
             direct_ics.append((comp, m_pin_name))
 
-    # 二度追踪串联电阻之后的 LED / 按键 / IC
+    # 二度追踪串联电阻之后的 LED / 晶体管 / 按键 / IC
     for res_comp, res_label, mid_net in series_resistors:
         for hop2_m in (nets.get(mid_net) or {}).get("pins") or []:
             h_cid = hop2_m.get("comp_id")
@@ -367,6 +465,8 @@ def _analyze_pin_polarity(
             h_pin_name = str(hop2_m.get("pin_name") or "")
             if h_kind == "LED":
                 _inspect_led(h_comp, mid_net, h_pin_num, h_pin_name, series_res=res_label)
+            elif _is_transistor_candidate(h_comp, h_kind):
+                _inspect_transistor(h_comp, mid_net, res_label)
             elif h_kind == "SWITCH":
                 _inspect_switch(h_comp, mid_net, h_pin_num, series_res=res_label)
             elif h_kind in {"IC", "CONNECTOR"}:
@@ -398,6 +498,7 @@ def _analyze_pin_polarity(
     segments: list[str] = []
     segments.extend(led_notes)
     segments.extend(switch_notes)
+    segments.extend(transistor_notes)
     segments.extend(ic_notes[:3])
 
     if role == "I2C":
@@ -415,11 +516,13 @@ def _analyze_pin_polarity(
             segments.append("未检测到外部上拉电阻（I2C 须配开漏并启用内部上拉或外补上拉）")
     elif not switch_notes:
         if pullups:
-            for _, rail in pullups[:2]:
-                _add_hint(f"external_pullup:{rail}")
+            if not transistor_notes or led_notes:
+                for _, rail in pullups[:2]:
+                    _add_hint(f"external_pullup:{rail}")
             segments.append(f"经 {pullups[0][0]} 上拉至 {pullups[0][1]}")
         if pulldowns:
-            _add_hint("external_pulldown")
+            if not transistor_notes or led_notes:
+                _add_hint("external_pulldown")
             segments.append(f"经 {pulldowns[0][0]} 下拉至 {pulldowns[0][1]}")
 
     if filter_caps:
