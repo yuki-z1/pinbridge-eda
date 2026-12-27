@@ -224,7 +224,7 @@ class SchematicIntegrationTests(unittest.TestCase):
             self.assertEqual(item["crop_region"]["marker"], dict(label=ref, x=x, y=y))
             self.assertIn("接口", item["crop_layer"])
             self.assertTrue(item["crop_coord"])
-            self.assertIsNone(item["crop_image_url"])
+            self.assertRegex(item["crop_image_url"], r"^/api/sch-svg/[A-Za-z0-9_-]{24}/crop_sch_\d+_[a-z]+\.svg$")
             self.assertIsNone(item["crop_svg"])
 
 

@@ -234,6 +234,19 @@
   }
 
   function getPcbVisionBannerState(layoutCheck) {
+    if (layoutCheck && layoutCheck.has_schematics === true && Array.isArray(layoutCheck.sheets) &&
+        layoutCheck.sheets.length > 0 && layoutCheck.has_pcb !== true) {
+      if (layoutCheck.visual_review_executed === true) return { visible: false };
+      var schInfo = PB.getCurrentVisionInfo(layoutCheck);
+      var schVision = schInfo.supports_vision === true;
+      var schLabel = schVision ? "当前模型支持看图" :
+        (schInfo.supports_vision === false ? "当前模型不支持看图" : "未配置 / 视觉能力未知");
+      return {
+        visible: true, tone: schVision ? "info" : "warn", title: schLabel + " · " + schInfo.model,
+        body: "本次仅完成离线原理图 SVG 渲染与坐标初筛。当前未执行 AI 实图视觉复核，可导出给多模态 AI 审图。",
+        showSwitch: !schVision
+      };
+    }
     if (!layoutCheck || layoutCheck.has_pcb !== true || layoutCheck.pcb_skipped ||
         layoutCheck.visual_review_executed === true) return { visible: false };
     var info = PB.getCurrentVisionInfo(layoutCheck);
@@ -274,6 +287,9 @@
     S.pcbViewMode = "overview";
     S.pcbSelectedIssueIdx = null;
     S.pcbZoom = 1;
+    S.schSheetIdx = 0;
+    S.schZoom = 1;
+    S.schViewToken = null;
     PB.renderPcbLayoutPanel();
   }
 
@@ -417,6 +433,53 @@
     $("pcbPanelContent").querySelector(selector).focus({ preventScroll: true });
   }
 
+  function schSheetTitle(sheet, idx) {
+    return "P" + esc(sheet.page_number || idx + 1) + " · " + esc(sheet.title || "原理图");
+  }
+
+  function schPreviewHtml(sheets) {
+    var sheet = sheets[S.schSheetIdx], stats = sheet.stats || {};
+    var title = schSheetTitle(sheet, S.schSheetIdx);
+    var parts = "器件 " + esc(stats.components || 0);
+    var lines = "导线 " + esc(stats.wires || 0) + " · 端口 " + esc(stats.ports || 0);
+    var bar, position = "";
+    if (sheets.length === 1) {
+      bar = '<div class="sch-sheet-single"><b>' + title + '</b><span>' + parts + ' · ' + lines + '</span></div>';
+    } else {
+      bar = '<div class="seg sch-sheet-seg" role="group" aria-label="切换原理图页">' + sheets.map(function (page, i) {
+        var active = i === S.schSheetIdx;
+        return '<button type="button" class="sch-sheet-btn' + (active ? " active" : "") +
+          '" data-sch-sheet="' + i + '" aria-pressed="' + active + '"><span>' + schSheetTitle(page, i) + '</span>' +
+          (page.issue_count > 0 ? '<span class="sch-sheet-pill" aria-label="' + esc(page.issue_count) +
+            ' 条告警">' + esc(page.issue_count) + '</span>' : "") + '</button>';
+      }).join("") + '</div>';
+      position = '<span>第 ' + (S.schSheetIdx + 1) + '/' + sheets.length + ' 页</span>';
+    }
+    var issues = sheet.issue_count > 0 ? '<span class="chip warn">' + esc(sheet.issue_count) + ' 条告警</span>' :
+      '<span class="chip ok">本页无图面告警</span>';
+    return '<section class="card sch-preview-panel" id="schPreviewPanel" data-role="sch-preview-panel" aria-label="原理图预览">' +
+      '<div class="pcb-toolbar sch-toolbar"><div id="schSheetBar" class="sch-sheet-bar">' + bar + '</div>' +
+      '<div class="pcb-zoom"><button class="btn ghost sm" type="button" id="btnSchZoomOut" data-sch-zoom="out" aria-label="缩小">−</button>' +
+      '<span id="schZoomLabel" class="sch-zoom-label" aria-live="polite"></span>' +
+      '<button class="btn ghost sm" type="button" id="btnSchZoomIn" data-sch-zoom="in" aria-label="放大">+</button>' +
+      '<button class="btn ghost sm" type="button" id="btnSchZoomReset" data-sch-zoom="reset">复位</button></div></div>' +
+      '<div class="pcb-stage sch-stage"><div class="pcb-stage-scroll sch-stage-scroll" tabindex="0">' +
+      (sheet.overview_url ? '<div class="pcb-image-wrap sch-image-wrap"><img id="schSvgImg" class="pcb-svg-img sch-svg-img" src="' +
+        esc(sheet.overview_url) + '" alt="' + title + ' 原理图总览"></div>' : "本页暂无总览图") +
+      '</div><div class="pcb-caption sch-caption"><b>' + title + '</b><span>' + parts + ' · 引脚 ' +
+      esc(stats.pins || 0) + ' · ' + lines + '</span>' + issues + position + '</div></div></section>';
+  }
+
+  function updateSchZoom() {
+    var img = $("schSvgImg"), label = $("schZoomLabel"), width = (S.schZoom * 100) + "%";
+    var out = $("btnSchZoomOut"), zoomIn = $("btnSchZoomIn"), reset = $("btnSchZoomReset");
+    if (img && img.parentNode && img.parentNode.style) img.parentNode.style.width = width;
+    if (label) label.textContent = width;
+    if (out) out.disabled = !img || S.schZoom <= 0.5;
+    if (zoomIn) zoomIn.disabled = !img || S.schZoom >= 3;
+    if (reset) reset.disabled = !img;
+  }
+
   function cropSlotHtml(it) {
     var hasImg = !!it.crop_image_url;
     var hasSvg = !!it.crop_svg;
@@ -424,8 +487,10 @@
     var stageBody = "";
     var badgeText = "局部坐标视口";
     if (hasImg) {
-      stageBody = '<img src="' + esc(it.crop_image_url) + '" alt="' + esc(it.name) + ' 局部实景裁切">';
-      badgeText = "实景截图";
+      var schCrop = it.crop_image_url.startsWith("/api/sch-svg/");
+      badgeText = schCrop ? "原理图局部裁剪" : "实景截图";
+      stageBody = '<img src="' + esc(it.crop_image_url) + '" alt="' + esc(it.name) + ' ' +
+        (schCrop ? badgeText : "局部实景裁切") + '">';
     } else if (hasSvg) {
       stageBody = it.crop_svg;
     } else if (hasRegion) {
@@ -471,12 +536,22 @@
           '</div><div class="pcb-caption">整板总览</div></div>';
       }
     }
-    var items = S.layData.items || [];
-    if (!items.length) {
-      box.innerHTML = preview + '<div class="empty"><b>暂无扫描项</b>' + esc(S.layData.message || "") + "</div>";
-      return;
+    var schView = S.layKind === "sch" && S.layData.sch_view;
+    var sheets = schView && schView.ok !== false && Array.isArray(schView.sheets) ? schView.sheets : [];
+    if (schView && schView.session_token !== S.schViewToken) {
+      S.schViewToken = schView.session_token;
+      S.schSheetIdx = 0;
+      S.schZoom = 1;
     }
-    box.innerHTML = preview + '<div class="lay-grid">' + items.map(function (it, i) {
+    if (sheets.length) {
+      S.schSheetIdx = Math.max(0, Math.min(sheets.length - 1, S.schSheetIdx));
+      preview += PB.renderVisionNoticeBanner(schView) + schPreviewHtml(sheets);
+    } else if (schView && schView.ok === false) {
+      preview += '<div class="bound sch-render-warning" role="status">' +
+        ((schView.warnings || []).map(esc).join("<br>") || "原理图渲染失败，仍可查看坐标初筛结果。") + '</div>';
+    }
+    var items = S.layData.items || [];
+    var cards = items.map(function (it, i) {
       var chip = it.severity === "bad" ? '<span class="chip bad">阻断</span>'
         : (it.severity === "warn" ? '<span class="chip warn">建议</span>' : '<span class="chip ok">通过</span>');
       var open = !!S.layOpen[it.id];
@@ -487,7 +562,10 @@
         "<p><b>现象：</b>" + esc(it.what) + "</p>" +
         "<p><b>建议：</b>" + esc(it.fix) + "</p>" +
         (open ? cropSlotHtml(it) : "") + "</div>";
-    }).join("") + "</div>";
+    }).join("");
+    box.innerHTML = preview + (cards ? '<div class="lay-grid">' + cards + '</div>' :
+      '<div class="empty"><b>暂无扫描项</b>' + esc(S.layData.message || "") + "</div>");
+    if (sheets.length) updateSchZoom();
   }
 
   function bindDiffLayoutEvents() {
@@ -575,7 +653,28 @@
       if (S.layOn) PB.refreshLayoutCheck();
       else PB.renderLayoutPage();
     });
-    $("layBox").addEventListener("click", function (e) {
+    var layBox = $("layBox");
+    layBox.addEventListener("click", function (e) {
+      var sheet = e.target.closest("[data-sch-sheet]");
+      if (sheet) {
+        S.schSheetIdx = Number(sheet.getAttribute("data-sch-sheet"));
+        S.schZoom = 1;
+        PB.renderLayoutPage();
+        var current = layBox.querySelector && layBox.querySelector('[data-sch-sheet="' + S.schSheetIdx + '"]');
+        if (current && current.focus) current.focus({ preventScroll: true });
+        return;
+      }
+      var zoom = e.target.closest("[data-sch-zoom]");
+      if (zoom) {
+        var action = zoom.getAttribute("data-sch-zoom");
+        S.schZoom = action === "reset" ? 1 : Math.max(0.5, Math.min(3, S.schZoom + (action === "in" ? 0.25 : -0.25)));
+        updateSchZoom();
+        if (action === "reset") {
+          var stage = layBox.querySelector && layBox.querySelector(".sch-stage-scroll");
+          if (stage && stage.scrollTo) stage.scrollTo(0, 0);
+        }
+        return;
+      }
       var shot = e.target.closest("[data-shot]");
       if (shot) {
         var id = shot.getAttribute("data-shot");
