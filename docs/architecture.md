@@ -116,6 +116,23 @@ CLI、MCP 与工作台沿用原有 Python 导入路径。工作台由 `web/serve
 
 > 基于当前图纸网表的逻辑连接预演 · 非物理/SPICE 仿真，不替代人工上电核验
 
+#### 零构建工作台前端 · `web/static/`
+
+[`index.html`](../src/pinbridge_eda/web/static/index.html) 在页面底部按表中顺序加载经典脚本。8 个文件平铺在同一目录，均少于 1,000 行，随 `static/*` 打包。
+
+| 脚本 | 职责 |
+| --- | --- |
+| `app_core.js` | 初始化 `window.PinBridgeUI`，提供 API、共享状态、画布缓存、通用工具、主题和顶部栏 |
+| `app_svg.js` | 计算画布几何、连线和视口，渲染 SVG |
+| `app_check.js` | 渲染电路体检、返工单和引脚预演，处理引脚确认与画布定位 |
+| `app_code.js` | 管理产物来源、缓存和校验轨迹，渲染代码与报告 |
+| `app_diff_layout.js` | 处理改版对比、PCB 图面、缩放与视觉能力提示 |
+| `app_models.js` | 管理模型配置表单、发现、搜索与选择 |
+| `app_actions.js` | 处理 HAL 切换、生成、取消、计时、复制和导出 |
+| `app.js` | 加载工程，协调体检、导航、状态刷新与画布同步，绑定事件并启动工作台 |
+
+各文件用独立 IIFE 接收共享对象 `PB`。模块加载时仅引用核心工具和共享状态，跨模块函数在使用时通过 `PB` 查找。`bindEvents()` 依次调用电路体检、代码、改版与图面、模型设置的事件绑定函数。页面钩子与 JSON 字段见 [UI 契约](../src/pinbridge_eda/web/static/UI_CONTRACT.md)。
+
 ### 4.3 固件生成 · `firmware/`
 
 | 模块 | 职责 |
@@ -139,4 +156,4 @@ CLI、MCP 与工作台沿用原有 Python 导入路径。工作台由 `web/serve
 3. [`site/index.html`](../site/index.html) 内联 CSS、JavaScript 和 SVG。标签切换、局部图查看与复制均在浏览器内完成，无外部 CDN 或运行时 API 请求。页面只展示构建快照，不能分析访客工程。
 4. [CI](../.github/workflows/ci.yml) 使用 `--output`（等价于 `--output-dir`）指定临时目录，将新生成的 `index.html` 与仓库文件逐字节比较。样例或构建逻辑改变时需同步重建。CI 不负责发布。
 
-全量回归含 31 个测试模块共 676 项，验收目标为 `676/676`。其中 `test_pcb_deep_rules.py` 有 74 项，`test_repair_brief.py` 有 28 项，`test_packaging_and_bridge_shell.py` 有 6 项，`test_pinout_preview.py` 有 20 项，`test_pages_demo.py` 有 17 项。实测结果见[验收表](acceptance_matrix.md)。编译、链接与实板验证的适用范围见[已知限制](KNOWN_LIMITATIONS.md)。
+全量回归含 32 个测试模块共 684 项，验收目标为 `684/684`。其中 `test_web_frontend_structure.py` 有 8 项，`test_pcb_deep_rules.py` 有 74 项，`test_repair_brief.py` 有 28 项，`test_packaging_and_bridge_shell.py` 有 6 项，`test_pinout_preview.py` 有 20 项，`test_pages_demo.py` 有 17 项。实测结果见[验收表](acceptance_matrix.md)。编译、链接与实板验证的适用范围见[已知限制](KNOWN_LIMITATIONS.md)。

@@ -49,7 +49,10 @@ jobs:
 
           wheels = list(pathlib.Path("dist").glob("*.whl"))
           assert len(wheels) == 1, f"Expected 1 wheel, got: {wheels!r}"
-          required_static = {"index.html", "app.js", "style.css"}
+          static_src = pathlib.Path("src/pinbridge_eda/web/static")
+          scripts = {path.name for path in static_src.glob("*.js") if path.is_file()}
+          assert "app.js" in scripts and len(scripts) >= 6, f"Incomplete workbench: {scripts!r}"
+          required_static = {"index.html", "style.css"} | scripts
           with zipfile.ZipFile(wheels[0]) as zf:
               names = zf.namelist()
               meta_names = [n for n in names if n.endswith(".dist-info/METADATA")]

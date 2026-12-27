@@ -22,6 +22,7 @@ from pinbridge_eda.repair_brief import _safe_basename, _sanitize_text, build_rep
 from pinbridge_eda.topology.polarity_analyzer import _analyze_pin_polarity
 from pinbridge_eda.topology_engine import analyze_project
 from pinbridge_eda.web.services.analysis_pcb import run_analyze
+from test_web_frontend_structure import node_workbench, read_workbench
 
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
@@ -280,16 +281,19 @@ class RepairBriefInterfaceTests(unittest.TestCase):
         static = EXAMPLES.parent / "src" / "pinbridge_eda" / "web" / "static"
         html = (static / "index.html").read_text(encoding="utf-8")
         self.assertIn('id="btnCopyRepairBrief" data-role="copy-repair-brief"', html)
-        js = (static / "app.js").read_text(encoding="utf-8")
+        js = read_workbench(static)
         self.assertIn("  init();", js)
         checks = r"""
 const assert = require("node:assert/strict");
 const nodes = {}, timers = [], copied = [], notices = [];
-const document = {getElementById(id) {
+globalThis.document = {getElementById(id) {
   return nodes[id] ||= {classList:{toggle(k,v){this[k]=v;}},setAttribute(k,v){this[k]=v;}};
 }};
-const setTimeout = fn => timers.push(fn);
-const navigator = {clipboard:{writeText(text){copied.push(text);return {then(ok){ok();}};}}};
+globalThis.setTimeout = fn => timers.push(fn);
+Object.defineProperty(globalThis, "navigator", {
+  configurable: true,
+  value: {clipboard:{writeText(text){copied.push(text);return {then(ok){ok();}};}}}
+});
 toast = msg => notices.push(msg);
 const btn = $("btnCopyRepairBrief");
 for (const status of ["blocked", "warning_only", "pass"]) {
@@ -311,7 +315,7 @@ renderRepairBrief(undefined);
 assert.equal(btn.classList.hidden, true);
 assert.equal(btn.onclick, null);
 """
-        subprocess.run([node, "-"], input=js.replace("  init();", checks, 1), encoding="utf-8", check=True, timeout=10)
+        subprocess.run([node, "-"], input=node_workbench(js, checks), encoding="utf-8", check=True, timeout=10)
 
 
 class LinkedOutputTests(unittest.TestCase):
