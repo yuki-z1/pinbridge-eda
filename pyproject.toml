@@ -40,4 +40,4 @@ pinbridge-probe = "pinbridge_eda.cli_probe:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-pinbridge_eda = ["web/static/*"]
+"pinbridge_eda.web" = ["static/*"]
