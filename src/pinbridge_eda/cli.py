@@ -329,6 +329,33 @@ def _cmd_sch_view(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_review_pack(args: argparse.Namespace) -> int:
+    from pinbridge_eda.review_pack import export_review_pack
+
+    result = export_review_pack(
+        _resolve_project_arg(args), args.out, board=args.board, mcu_designator=args.mcu,
+        clearance_mil=args.clearance_mil,
+    )
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+
+    summary = result["summary"]
+    paths = [item["path"] for item in result["files"]] + ["manifest.json"]
+    sch = sum(path.startswith("sch/") for path in paths)
+    pcb = sum(path.startswith("pcb/") for path in paths)
+    print(f"审板包 {result['project_name']} · P0 {summary['p0_count']} 项 · P1 {summary['p1_count']} 项")
+    print(f"原理图 {result['sheet_count']} 页，共 {sch} 张图 · "
+          f"主控引脚预览 {int(result['pinout_preview_available'])} 张 · "
+          + (f"PCB {pcb} 张" if result["has_pcb"] else "无 PCB，已跳过"))
+    print(f"文件清单（共 {len(paths)} 个）")
+    for path in sorted(paths):
+        print(f"  {path}")
+    print("未执行实图视觉复核，未联网核验原厂数据手册。"
+          "不替代原生 ERC/DRC 与人工签核，不作为打样/通电放行依据。")
+    return 0
+
+
 def _cmd_analyze(args: argparse.Namespace) -> int:
     clearance = validate_clearance_mil(args.clearance_mil)
     proj_path = _resolve_project_arg(args)
@@ -877,6 +904,15 @@ def build_parser() -> argparse.ArgumentParser:
     sch.add_argument("--json", action="store_true")
     sch.set_defaults(func=_cmd_sch_view)
 
+    pack = sub.add_parser("review-pack", help="离线导出脱敏原理图与 PCB 多模态审板包")
+    pack.add_argument("project_dir", nargs="?")
+    pack.add_argument("--project", dest="project_opt")
+    pack.add_argument("--out", "--out-dir", required=True)
+    pack.add_argument("--board")
+    pack.add_argument("--mcu")
+    pack.add_argument("--json", action="store_true")
+    pack.set_defaults(func=_cmd_review_pack)
+
     p_analyze = sub.add_parser(
         "analyze",
         help="解析 .eprj3 / .epro2 工程网表、识别主控引脚并执行假连接体检",
@@ -908,7 +944,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_analyze.add_argument("--json", action="store_true", help="输出结构化 JSON")
     p_analyze.add_argument("--pcb-view-dir", help="离线生成 PCB 总览和局部 SVG 的目录")
     p_analyze.add_argument("--sch-view-dir", help="离线生成原理图总览和局部 SVG 的目录")
-    for command in (view, p_analyze):
+    for command in (view, p_analyze, pack):
         command.add_argument("--clearance-mil", type=float, default=DEFAULT_CLEARANCE_MIL,
                              help="PCB 同层异网最小铜间距，范围 0.5 至 50 mil（默认 4.5）")
     p_analyze.add_argument("--repair-brief", action="store_true", help="输出脱敏画板返工单，JSON 模式附加 repair_brief")

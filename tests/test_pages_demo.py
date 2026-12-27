@@ -193,9 +193,9 @@ class PagesDemoTests(unittest.TestCase):
         footer = self.page.split("<footer>")[1].split("</footer>")[0]
         for token in ("pinbridge doctor", "零弹窗", "不拉起 lceda-pro", "MCP stdio",
                       "topology/", "web/services/", "firmware/", "web/static/app*.js", "8 模块",
-                      "36 个模块", "6 套公开样例", "离线原理图 SVG 渲染", "L4"):
+                      "37 个模块", "6 套公开样例", "离线原理图 SVG 渲染", "L4"):
             self.assertIn(token, footer)
-        self.assertIn("776 项单测", footer)
+        self.assertIn("792 项单测", footer)
         self.assertNotRegex(footer, r"\b(?:708|732|757)\b")
 
     def test_diff_summary_buckets(self):

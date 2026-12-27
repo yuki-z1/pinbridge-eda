@@ -896,7 +896,7 @@ def main():
                           r"sk-[\w-]{16,}|(?:api[_-]?key|authorization)\W+[\w-]{12,}", html),
             "Unexpected private data in public output")
     output = args.output_dir / "index.html"
-    output.parent.mkdir(exist_ok=True)
+    output.parent.mkdir(parents=True, exist_ok=True)
     output.write_bytes(html.encode("utf-8"))
     print(f"index.html: {output.stat().st_size} bytes in {time.perf_counter()-start:.3f}s")
 
