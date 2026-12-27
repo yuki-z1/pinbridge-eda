@@ -327,6 +327,67 @@ def _has_area(points):
     return b is not None and any(_cross(a, b, p) != 0 for p in points)
 
 
+def _scale_pour_path(data, factor):
+    if not isinstance(data, list) or not data:
+        return data
+    if isinstance(data[0], list):
+        return [_scale_pour_path(ring, factor) for ring in data]
+    if isinstance(data[0], dict):
+        return [
+            {**p, "x": p["x"] * factor if type(p.get("x")) in (int, float) else p.get("x"),
+             "y": p["y"] * factor if type(p.get("y")) in (int, float) else p.get("y")}
+            if isinstance(p, dict) else p for p in data
+        ]
+    out, i = [], 0
+    while i < len(data):
+        v = data[i]
+        if v in ("L", "M", "Z"):
+            out.append(v); i += 1
+        elif v in ("ARC", "CARC") and i + 3 < len(data):
+            x, y = data[i+2], data[i+3]
+            out.extend([v, data[i+1], x * factor if type(x) in (int, float) else x,
+                        y * factor if type(y) in (int, float) else y])
+            i += 4
+        elif v == "CIRCLE" and i + 3 < len(data):
+            out.append(v)
+            out.extend(v2 * factor if type(v2) in (int, float) else v2 for v2 in data[i+1:i+4])
+            i += 4
+        elif v == "R" and i + 4 < len(data):
+            out.append(v)
+            out.extend(v2 * factor if type(v2) in (int, float) else v2 for v2 in data[i+1:i+5])
+            if i + 5 < len(data):
+                out.append(data[i+5])
+            if i + 6 < len(data):
+                r = data[i+6]
+                out.append(r * factor if type(r) in (int, float) else r)
+            break
+        elif type(v) in (int, float):
+            out.append(v * factor); i += 1
+        else:
+            out.append(v); i += 1
+    return out
+
+
+def _pour_fill_scale(source, shapes):
+    """Detect EasyEDA Pro 10-mil POURED.pourFill coordinates against parent POUR bounds."""
+    spts = [pt for ring in _paths(source.get("path")) for pt in ring]
+    if not spts:
+        return 1.0
+    ppts = [pt for sh in shapes if isinstance(sh, dict)
+            for ring in _paths(sh.get("path") or sh.get("points")) for pt in ring]
+    if not ppts:
+        return 1.0
+    sb, pb = _box(spts), _box(ppts)
+    sw, sh = sb["x2"] - sb["x1"], sb["y2"] - sb["y1"]
+    pw, ph = pb["x2"] - pb["x1"], pb["y2"] - pb["y1"]
+    if (pw > 0 and sw < pw * 5) or (ph > 0 and sh < ph * 5) or (pw <= 0 and ph <= 0):
+        return 1.0
+    if (pb["x1"]*10 >= sb["x1"]-20 and pb["x2"]*10 <= sb["x2"]+20
+            and pb["y1"]*10 >= sb["y1"]-20 and pb["y2"]*10 <= sb["y2"]+20):
+        return 10.0
+    return 1.0
+
+
 def _pours(records):
     """Resolved copper takes precedence over the uncut POUR boundary."""
     pours = dict(records.get("POUR", []))
@@ -345,15 +406,28 @@ def _pours(records):
         # A stale result without its source has no reliable layer.
         if layer is None:
             continue
-        shapes = data.get("pourFill", [data])
+        has_pour_fill = isinstance(data.get("pourFill"), list)
+        shapes = data["pourFill"] if has_pour_fill else [data]
         if not isinstance(shapes, list):
             continue
+        factor = _pour_fill_scale(source, shapes) if has_pour_fill else 1.0
         for shape in shapes:
             if not isinstance(shape, dict) or not (shape.get("path") or shape.get("points")):
                 continue
             resolved.add(parent)
-            yield key, dict(shape, layerId=layer, width=shape.get("strokeWidth", shape.get("width")),
-                            netName=data.get("netName", source.get("netName")))
+            sw = shape.get("strokeWidth", shape.get("width"))
+            if factor != 1.0 and type(sw) in (int, float):
+                sw = sw * factor
+            emitted = dict(shape, layerId=layer, width=sw,
+                           netName=data.get("netName", source.get("netName")))
+            if factor != 1.0:
+                if shape.get("path") is not None:
+                    emitted["path"] = _scale_pour_path(shape["path"], factor)
+                if shape.get("points") is not None:
+                    emitted["points"] = _scale_pour_path(shape["points"], factor)
+            if has_pour_fill and shape.get("fill") is False:
+                emitted["is_pour_spoke"] = True
+            yield key, emitted
     for key, data in pours.items():
         if key not in resolved:
             yield key, data
@@ -768,7 +842,9 @@ def _geometry(layout, records, comp=None):
             for points in (contours[:1] if fill else contours):
                 shape = dict(g, points=points, bbox=_box(points), width=width if fill else width or 1, fill=fill,
                              net=str(d.get("netName") or d.get("net") or "").strip(),
-                             is_pour=(kind == "POUR"))
+                             is_pour=(kind == "POUR" or (kind == "FILL" and not fill)))
+                if d.get("is_pour_spoke"):
+                    shape["is_pour_spoke"] = True
                 if fill and len(contours) > 1:
                     shape.update(contours=contours, bbox=_box(chain.from_iterable(contours)))
                 if comp and layer in (48, 9, 10, 3, 4):
@@ -1054,7 +1130,7 @@ def _viewport(b, crop):
     return _expand(b, max(margin,110-w/2), max(margin,110-h/2))
 
 
-def _draw(path, layout, view, markers, title, *, is_crop: bool = False):
+def _draw(path, layout, view, markers, title, *, is_crop: bool = False, ratsnest=None):
     x, y = view["x1"], -view["y2"]
     w, h = _size(view)
     unit = w/100
@@ -1071,11 +1147,17 @@ def _draw(path, layout, view, markers, title, *, is_crop: bool = False):
     def label(parent, x, y, value, size, color, **attrs):
         elem = put(parent, "text", x=x, y=y, font_size=size, fill=color,
                    font_family="sans-serif", dominant_baseline="central", **attrs)
-        elem.text = re.sub(r"[\x00-\x08\x0b-\x1f\ufffe\uffff]", "", value)
+        elem.text = re.sub(r"[\x00-\x08\x0b-\x1f\ud800-\udfff\ufffe\uffff]", "", value)
 
     put(root, "rect", x=x,y=y-6*unit,width=w,height=h+12*unit,fill="#0f172a")
-    label(root,x+unit,y-3*unit,title,2.3*unit,"#f8fafc")
-    for offset,color,name in ((52,"#ef4444","TOP"),(62,"#60a5fa","BOT"),(72,"#ef4444","OVERLAP"),(89,"#fb923c","SILK")):
+    legend = [("#ef4444", "TOP"), ("#60a5fa", "BOT"), ("#ef4444", "OVERLAP"), ("#fb923c", "SILK")]
+    offsets, title_size = (52, 62, 72, 89), 2.3
+    if ratsnest:
+        legend.append(("#e879f9", "RATSNEST"))
+        offsets = (42, 51, 59, 72, 84)
+        title_size = min(title_size, 39 / max(1, sum(.68 if c.isascii() else 1 for c in title)))
+    label(root,x+unit,y-3*unit,title,title_size*unit,"#f8fafc")
+    for offset, (color, name) in zip(offsets, legend):
         label(root,x+offset*unit,y-3*unit,name,1.9*unit,color)
     panel = put(root, "svg", x=x,y=y,width=w,height=h,viewBox=f"{x} {y} {w} {h}",overflow="hidden")
     if _Grid._box_finite(layout["board_bbox"]):
@@ -1154,11 +1236,27 @@ def _draw(path, layout, view, markers, title, *, is_crop: bool = False):
                 transform += " scale(1 -1)"
             label(panel, 0, 0, g["text"], .82*g["height"], color, opacity=opacity,
                   transform=transform, text_anchor="middle")
+    labels = 0
+    for wire in ratsnest or ():
+        a, b = wire["p1"], wire["p2"]
+        if not _intersection(_box([a, b]), view):
+            continue
+        put(panel, "line", x1=a[0], y1=-a[1], x2=b[0], y2=-b[1], stroke="#e879f9",
+            stroke_width=.36*unit, stroke_dasharray=f"{1.2*unit} {.6*unit}", opacity="0.95")
+        for u, v in (a, b):
+            put(panel, "circle", cx=u, cy=-v, r=.72*unit, fill="none",
+                stroke="#f0abfc", stroke_width=.24*unit)
+        if labels < 24 and (is_crop or math.dist(a, b) > 12*unit):
+            label(panel, (a[0]+b[0])/2, -(a[1]+b[1])/2-unit, wire["net"][:24],
+                  1.35*unit, "#f0abfc", text_anchor="middle", font_weight="bold")
+            labels += 1
     for i, issue in markers:
         if not _Grid._box_finite(issue["bbox"]):
             continue
         b = _expand(issue["bbox"], .45*unit)
         color = "#fb923c" if "pad_nums" in issue else "#ff3344"
+        if issue.get("code") == "PCB_UNROUTED_NET":
+            color = "#e879f9"
         rect(panel,b,fill="none",stroke=color,stroke_width=.35*unit,stroke_dasharray=f"{unit} {unit/2}")
         label(panel,b["x1"],-b["y2"]-1.3*unit,f"#{i}",2.3*unit,color,font_weight="bold")
     scale_arg = w*.25/MIL_PER_MM
@@ -1183,7 +1281,7 @@ def _set_offline_review(result, review):
 
 
 def render_pcb_views(layout: dict[str, Any], check_result: dict[str, Any],
-                     out_dir: str | Path, *, max_crops: int = 8) -> dict[str, Any]:
+                     out_dir: str | Path, *, max_crops: int = 8, ratsnest=None) -> dict[str, Any]:
     result = dict(check_result, ok=True, overview_svg=None, crops=[], cropped_count=0,
                   total_issue_count=len(check_result["issues"]))
     _set_offline_review(result, resolve_model_vision_capability())
@@ -1203,7 +1301,7 @@ def render_pcb_views(layout: dict[str, Any], check_result: dict[str, Any],
     directory.mkdir(parents=True, exist_ok=True)
     boxes = [g["bbox"] for group in GROUPS for g in layout[group] if _Grid._box_finite(g["bbox"])]
     bounds = _union(boxes) if boxes else layout["board_bbox"]
-    _draw(overview, layout, _viewport(bounds, False), markers, "PCB  /  OVERVIEW", is_crop=False)
+    _draw(overview, layout, _viewport(bounds, False), markers, "PCB  /  OVERVIEW", ratsnest=ratsnest)
     result["overview_svg"] = str(overview)
     for i, issue, tag, path in crops:
         view = _viewport(issue["bbox"], True)
@@ -1214,31 +1312,41 @@ def render_pcb_views(layout: dict[str, Any], check_result: dict[str, Any],
     return result
 
 
+def _ratsnest_wires(issue):
+    return [dict(net=issue["nets"][0], p1=a, p2=b) for a, b in issue["ratsnest_lines"]]
+
+
 def inspect_and_render_pcb_layout(
     project_path: str | Path, out_dir: str | Path | None = None, *, board: str | None = None,
     max_crops: int = 8, provider_id: str | None = None, model: str | None = None,
     explicit_supports_vision: bool | None = None,
-    analysis: dict[str, Any] | None = None, include_deep_checks: bool = True,
+    analysis: dict[str, Any] | None = None, include_deep_checks: bool = True, clearance_mil: float = 4.5,
 ) -> dict[str, Any]:
     from .pcb_deep_rules import empty_deep_check, run_pcb_deep_checks
 
     layout = extract_pcb_layout(project_path, board)
     checked = check_pcb_layout(layout)
-    deep = run_pcb_deep_checks(layout, analysis=analysis) if include_deep_checks else empty_deep_check()
+    deep = (run_pcb_deep_checks(layout, analysis=analysis, clearance_mil=clearance_mil)
+            if include_deep_checks else empty_deep_check(clearance_mil))
     if out_dir is not None:
         pending = []
+        risks = [item for item in deep["issues"] if item["code"] == "PCB_CLEARANCE_RISK"]
+        opens = [item for item in deep["issues"] if item["code"] == "PCB_UNROUTED_NET"]
+        ratsnest = [wire for issue in opens for wire in _ratsnest_wires(issue)]
         if layout["has_pcb"]:
-            risks = [item for item in deep["issues"] if item["code"] == "PCB_CLEARANCE_RISK"]
-            for idx, issue in enumerate(risks[:4], 1):
-                path = Path(out_dir) / f"crop_deep_{idx}_clearance.svg"
-                _guard_output_path(path)
-                pending.append((idx, issue, path))
-        result = render_pcb_views(layout, checked, out_dir, max_crops=max_crops)
-        for idx, issue, path in pending:
+            for tag, issues in (("clearance", risks), ("unrouted", opens)):
+                for idx, issue in enumerate(issues[:4], 1):
+                    path = Path(out_dir) / f"crop_deep_{idx}_{tag}.svg"
+                    _guard_output_path(path)
+                    pending.append((idx, tag, issue, path))
+        result = render_pcb_views(layout, checked, out_dir, max_crops=max_crops, ratsnest=ratsnest)
+        for idx, tag, issue, path in pending:
             view = _viewport(issue["bbox"], True)
-            _draw(path, layout, view, [(idx, issue)],
-                  f"DEEP #{idx}  /  CLEARANCE  /  {issue['side'].upper()}", is_crop=True)
-            deep["crops"].append(dict(index=idx, tag="clearance", code=issue["code"], side=issue["side"],
+            wires = _ratsnest_wires(issue) if tag == "unrouted" else None
+            detail = issue["nets"][0][:24] if wires else issue["side"].upper()
+            _draw(path, layout, view, [(idx, issue)], f"DEEP #{idx}  /  {tag.upper()}  /  {detail}",
+                  is_crop=True, ratsnest=wires)
+            deep["crops"].append(dict(index=idx, tag=tag, code=issue["code"], side=issue["side"],
                                       path=str(path), bbox=issue["bbox"], view_bbox=view, summary=issue["message"]))
     else:
         result = dict(checked, ok=True, overview_svg=None, crops=[], cropped_count=0,

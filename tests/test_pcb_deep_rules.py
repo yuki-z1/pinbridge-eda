@@ -1,5 +1,6 @@
 """Synthetic PCB fixtures only. No client, network or project checkout needed."""
 import copy
+import io
 import json
 import math
 import os
@@ -7,14 +8,17 @@ import shutil
 import time
 import unittest
 from collections import defaultdict
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
+from xml.etree import ElementTree as ET
 
-from pinbridge_eda import mcp_server, pcb_layout
-from pinbridge_eda.pcb_deep_rules import MIL_PER_MM, run_pcb_deep_checks
+from pinbridge_eda import cli, mcp_server, pcb_layout
+from pinbridge_eda.pcb_connectivity import find_unrouted_nets
+from pinbridge_eda.pcb_deep_rules import MIL_PER_MM, empty_deep_check, run_pcb_deep_checks, validate_clearance_mil
 from pinbridge_eda.repair_brief import build_repair_brief
+from pinbridge_eda.web import server
 from pinbridge_eda.web.services import analysis_pcb
 
 
@@ -37,6 +41,251 @@ def pad(x=0, y=0, shape="RECT", w=10, h=10, layer=1, net="B", ref="R1", **kwargs
 
 def issues(**groups):
     return run_pcb_deep_checks(board(**groups))["issues"]
+
+
+def rectangle(x1, y1, x2, y2):
+    return [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
+
+
+def pour(*rings, layer=1, width=0, fill=True):
+    return dict(line("B", width=width, layer=layer, points=rings[0], fill=fill),
+                is_pour=True, contours=list(rings))
+
+
+def brief_for(deep):
+    return build_repair_brief(dict(component_count=1), layout_check=dict(has_pcb=True, deep_check=deep))
+
+
+class ConnectivityTests(unittest.TestCase):
+    def test_two_groups_p0_and_focused_bbox(self):
+        pads = [dict(pad(0, ref="U1", net=" B "), num="7"), pad(30, 40, ref="U2", layer=2)]
+        deep = run_pcb_deep_checks(board(pads=pads))
+        self.assertEqual(deep["counts"]["unrouted_net"], 1)
+        hit, = deep["issues"]
+        self.assertEqual((hit["code"], hit["severity"]), ("PCB_UNROUTED_NET", "error"))
+        self.assertEqual((hit["layer"], hit["side"], hit["nets"]), (12, "both", ["B"]))
+        self.assertEqual(hit["components"], ["U1", "U2"])
+        self.assertEqual(hit["targets"], ["U1", "U2", "U1.7", "U2.1", "B"])
+        self.assertEqual(hit["disconnected_groups"], 2)
+        self.assertEqual(hit["group_representatives"], ["U1.7", "U2.1"])
+        self.assertEqual(hit["ratsnest_lines"], [((0, 0), (30, 40))])
+        self.assertEqual(hit["bbox"], dict(x1=-18, y1=-18, x2=48, y2=58))
+        self.assertEqual((hit["metric_mil"], hit["metric_mm"]), (50, 1.27))
+        self.assertIn("最短飞线间距 1.27 mm", hit["message"])
+        blocker, = brief_for(deep)["p0_blockers"]
+        self.assertIn("飞线端点", blocker["fix_hint_zh"])
+
+    def test_three_groups_mst_uses_nearest_pad_not_representative(self):
+        pads = [pad(x, ref=ref) for x, ref in [(200, "C"), (90, "Z"), (0, "A"), (120, "B")]]
+        traces = [line("B", points=[(0, 0), (90, 0)])]
+        hit, = find_unrouted_nets(board(pads=pads, traces=traces))
+        self.assertEqual((hit["disconnected_groups"], hit["side"]), (3, "top"))
+        self.assertEqual(hit["group_representatives"], ["A.1", "B.1", "C.1"])
+        self.assertEqual(hit["ratsnest_lines"], [((90, 0), (120, 0)), ((120, 0), (200, 0))])
+        self.assertEqual(hit["metric_mil"], 30)
+        self.assertEqual(find_unrouted_nets(board(pads=pads[::-1], traces=traces)), [hit])
+
+    def test_large_net_deterministic_sampling_and_rounding(self):
+        pads = [pad(i*9, ref=f"R{i:03}") for i in range(201)] + [pad(1840.123456, ref="Z")]
+        hit, = find_unrouted_nets(board(pads=pads))
+        self.assertEqual(hit["ratsnest_lines"], [((1800, 0), (1840.1235, 0))])
+        self.assertEqual(find_unrouted_nets(board(pads=pads[::-1])), [hit])
+
+    def test_filters_invalid_objects_and_singletons(self):
+        pads = [pad(), pad(40, layer=3), pad(60, layer=47), pad(80, net="A")]
+        pads.extend(pad(x) for x in (math.inf, math.nan, -10000001))
+        pads.extend(pad(x, net=net) for x in (0, 50) for net in (" ", " ?", "unknown ", None))
+        self.assertFalse(find_unrouted_nets(board(pads=pads, vias=[pad(30)])))
+        traces = [line("B", layer=4), line("A"), line("B", points=[(0, 0), (math.nan, 0)])]
+        hits = find_unrouted_nets(board(pads=pads+[pad(30), pad(50, net="A", layer=2)], traces=traces))
+        self.assertEqual([hit["nets"] for hit in hits], [["A"], ["B"]])
+
+    def test_malformed_vertices_do_not_bridge_or_break_screening(self):
+        for vertex in (None, (50,), (50, 0, 0), (math.inf, 0), (0, 10000001)):
+            with self.subTest(vertex=vertex):
+                bad = [(0, 0), vertex, (100, 0)]
+                traces = [dict(line("B"), points=bad), pour(rectangle(-10, -10, 120, 20), bad)]
+                hit, = issues(pads=[pad(), pad(100), pad(points=bad, hole_width=8)], traces=traces)
+                self.assertEqual(hit["disconnected_groups"], 2)
+
+    def test_same_layer_polyline_and_crossing(self):
+        pads = [pad(), pad(100, 100)]
+        traces = [line("B", points=[(0, 0), (0, 40), (130, 40)]),
+                  line("B", points=[(100, 0), (100, 100)])]
+        self.assertFalse(find_unrouted_nets(board(pads=pads, traces=traces)))
+        traces[1]["layer"] = 2
+        self.assertTrue(find_unrouted_nets(board(pads=pads, traces=traces)))
+
+    def test_trace_endpoint_tolerance(self):
+        for gap, count in ((0, 0), (.5, 0), (.501, 1)):
+            with self.subTest(gap=gap):
+                traces = [line("B", width=2, points=[(0, 0), (94-gap, 0)])]
+                self.assertEqual(len(find_unrouted_nets(board(pads=[pad(), pad(100)], traces=traces))), count)
+
+    def test_through_via_joins_top_bottom_and_inner(self):
+        pads, traces = [], []
+        for i, layer in enumerate((1, 2, 15, 46)):
+            pads.append(pad(100, i*60, layer=layer))
+            traces.append(line("B", layer=layer, points=[(0, 0), (100, i*60)]))
+        self.assertFalse(find_unrouted_nets(board(pads=pads, traces=traces, vias=[pad(layer=12)])))
+        hit, = find_unrouted_nets(board(pads=pads, traces=traces, vias=[pad(layer=1)]))
+        self.assertEqual(len(hit["ratsnest_lines"]), 3)
+
+    def test_only_through_layer(self):
+        pads = [pad(0, layer=12), pad(20, layer=12)]
+        self.assertFalse(find_unrouted_nets(board(pads=pads, vias=[pad(10, layer=12)])))
+
+    def test_fill_pour_and_poured_from_geometry(self):
+        for kind in ("FILL", "POUR", "POURED"):
+            with self.subTest(kind=kind):
+                layout = board(pads=[pad(), pad(100)])
+                data = dict(netName="B", layerId=1, points=[-30, -30, 130, -30, 130, 30, -30, 30])
+                pcb_layout._geometry(layout, {kind: [("a", data)]})
+                self.assertTrue(layout["traces"][0]["fill"])
+                self.assertFalse(find_unrouted_nets(layout))
+                data["fill"] = False
+                layout = board(pads=[pad(-30, -30), pad(130, -30)])
+                pcb_layout._geometry(layout, {kind: [("a", data)]})
+                self.assertTrue(find_unrouted_nets(layout))
+
+    def test_cutout_even_odd_and_thermal_contact(self):
+        copper = pour(rectangle(-200, -300, 200, 300), rectangle(-20, -40, 20, 40))
+        for x, count in ((0, 1), (14.49, 1), (14.5, 0), (18, 0), (65, 0)):
+            with self.subTest(x=x):
+                layout = board(pads=[pad(x), pad(100)], traces=[copper])
+                self.assertEqual(len(find_unrouted_nets(layout)), count)
+        copper["width"] = 1000
+        self.assertTrue(find_unrouted_nets(board(pads=[pad(), pad(100)], traces=[copper])))
+
+    def test_islands_inside_and_outside_cutout(self):
+        copper = pour(rectangle(-10, -10, 10, 10), rectangle(300, 0, 350, 100),
+                      rectangle(-50, -50, 50, 50), rectangle(-200, -200, 200, 200))
+        pads = [pad(), pad(100), pad(325, 50)]
+        hit, = find_unrouted_nets(board(pads=pads, traces=[copper]))
+        self.assertEqual(hit["disconnected_groups"], 3)
+
+    def test_trace_crosses_pour_with_both_endpoints_outside(self):
+        copper = pour(rectangle(-20, -90, 20, 90))
+        self.assertFalse(find_unrouted_nets(board(pads=[pad(-100), pad(0, 60)], traces=[line("B"), copper])))
+
+    def test_two_pours_crossing_containment_and_edge_width(self):
+        horizontal = pour(rectangle(-100, -15, 100, 15))
+        vertical = pour(rectangle(-15, -100, 15, 100))
+        self.assertFalse(find_unrouted_nets(board(pads=[pad(-70), pad(0, 70)], traces=[horizontal, vertical])))
+        for gap, width, count in ((-20, 0, 0), (0, 0, 0), (.5, 0, 0), (2.5, 2, 0), (2.51, 2, 1)):
+            with self.subTest(gap=gap):
+                copper = [pour(rectangle(-30, -30, 40, 30), width=width),
+                          pour(rectangle(40+gap, -30, 130, 30), width=width)]
+                self.assertEqual(len(find_unrouted_nets(board(pads=[pad(), pad(100)], traces=copper))), count)
+
+    def test_through_pad_and_via_touch_pours_on_multiple_layers(self):
+        copper = [pour(rectangle(-120, -30, 20, 30)), pour(rectangle(-20, -30, 120, 30), layer=16)]
+        pads = [pad(-100), pad(100, layer=16)]
+        self.assertTrue(find_unrouted_nets(board(pads=pads, traces=copper)))
+        via = pad(layer=12, shape="CIRCLE", ref="")
+        self.assertFalse(find_unrouted_nets(board(pads=pads, vias=[via], traces=copper)))
+        self.assertFalse(find_unrouted_nets(board(pads=pads+[dict(via, ref="J1")], traces=copper)))
+
+
+class DrillRingTests(unittest.TestCase):
+    def test_unassigned_mechanical_and_non_copper_holes(self):
+        pads = [pad(net="", ref=ref, hole_width=6) for ref in ("MH1", "H1", "FID1", "MK2")]
+        pads.extend([pad(net="", hole_width=10), pad(net=None, hole_width=12),
+                     pad(net="?", hole_width=6, layer=3),
+                     pad(net="", hole_width=8, points=rectangle(-4, -10, 4, 10))])
+        self.assertFalse(issues(pads=pads))
+
+    def test_explicit_npth_even_with_net(self):
+        for flags in (dict(hole={"plated": False}), dict(hole={"isPlated": False}),
+                      dict(padType="npth"), dict(hole={"type": "NPTH"})):
+            with self.subTest(flags=flags):
+                self.assertFalse(issues(pads=[dict(pad(hole_width=11), **flags)]))
+
+    def test_broken_pad_and_via_both_p0(self):
+        deep = run_pcb_deep_checks(board(pads=[pad(hole_width=10, ref="H1")],
+                                         vias=[pad(100, ref="", layer=12, net="", hole_width=12)]))
+        self.assertEqual(deep["counts"]["drill_ring_risk"], 2)
+        self.assertEqual([i["annular_ring_mil"] for i in deep["issues"]], [0, -1])
+        for hit in deep["issues"]:
+            self.assertEqual((hit["code"], hit["severity"], hit["risk_kind"]),
+                             ("PCB_DRILL_RING_RISK", "error", "broken_ring"))
+            self.assertEqual(hit["metric_mm"], hit["annular_ring_mm"])
+            self.assertIn("破环", hit["message"])
+        brief = brief_for(deep)
+        self.assertEqual((brief["p0_count"], brief["p1_count"]), (2, 0))
+        self.assertIn("最小钻孔", brief["p0_blockers"][0]["fix_hint_zh"])
+
+    def test_polygon_ring_for_slot_and_outside_center(self):
+        inside = pad(points=rectangle(-8, -8, 8, 8), hole_width=8, hole_height=18)
+        outside = pad(points=rectangle(30, 10, 60, 30), hole_width=8)
+        first, = issues(pads=[inside])
+        self.assertEqual((first["hole_mil"], first["annular_ring_mil"]), (8, -1))
+        second, = issues(pads=[outside])
+        self.assertLess(second["annular_ring_mil"], 0)
+        self.assertEqual((first["severity"], second["severity"]), ("error", "error"))
+
+    def test_warning_kinds_and_finished_drill_diameter(self):
+        for width, height, hole, slot, ring, kind in (
+                (20, 20, 6, 0, 7, "small_drill"), (18, 16, 8, 12, 2, "narrow_ring"),
+                (12, 10, 8, 6, 2, "small_drill_and_narrow_ring")):
+            with self.subTest(kind=kind):
+                deep = run_pcb_deep_checks(board(pads=[pad(w=width, h=height, hole_width=hole, hole_height=slot)]))
+                hit, = deep["issues"]
+                self.assertEqual((hit["risk_kind"], hit["severity"], hit["metric_mil"]), (kind, "warning", ring))
+                self.assertEqual(hit["hole_mm"], round(min(hole, slot or hole)/MIL_PER_MM, 6))
+                self.assertEqual(hit["targets"], ["R1", "R1.1", "B"])
+                self.assertEqual(brief_for(deep)["p1_count"], 1)
+
+    def test_exact_limits_and_invalid_drill_dimensions(self):
+        good = pad(w=13.5, h=13.5, hole_width=7.5)
+        self.assertFalse(issues(pads=[good]))
+        for bad in (dict(cx=math.inf), dict(hole_width=0), dict(hole_width=math.nan),
+                    dict(hole_height=-1), dict(height=math.inf), dict(cy=1e8)):
+            self.assertFalse(issues(vias=[dict(pad(hole_width=11), **bad)]))
+
+    def test_via_aggregation_worst_first_and_five_nets(self):
+        vias = [pad(i*100, ref="", layer=12, net=f"N{i}", w=diameter, h=diameter, hole_width=hole)
+                for i, (diameter, hole) in enumerate([(12, 8), (12, 10), (10, 8)] + [(14, 10)]*5)]
+        hit, = issues(vias=vias)
+        self.assertEqual((hit["affected_count"], hit["metric_mil"], hit["hole_mil"]), (8, 1, 8))
+        self.assertEqual(hit["nets"], [f"N{i}" for i in range(5)])
+        self.assertEqual(hit["bbox"]["x1"], 195)
+        self.assertEqual(hit["side"], "both")
+
+    def test_pad_grouping_by_reference_and_risk(self):
+        pads = [dict(pad(i*100, net=f"N{i}", hole_width=d, ref=ref), num=str(i+1))
+                for i, (ref, d) in enumerate([("U1", 8), ("U1", 9), ("U1", 10), ("U2", 9)])]
+        hits = issues(pads=pads)
+        self.assertEqual([h["affected_count"] for h in hits], [2, 1, 1])
+        self.assertEqual(hits[0]["targets"], ["U1", "U1.2", "N0", "N1"])
+        self.assertEqual(hits[1]["severity"], "error")
+
+
+class ClearanceTests(unittest.TestCase):
+    def test_clearance_override_and_default_message(self):
+        layout = board(traces=[line(), line("B", 10.25)])
+        deep = run_pcb_deep_checks(layout)
+        self.assertEqual(deep["clearance_mil"], 4.5)
+        self.assertEqual(deep["issues"][0]["message"], "同层异网铜间距小于 4.5 mil。")
+        self.assertFalse(run_pcb_deep_checks(layout, clearance_mil=4)["issues"])
+        self.assertIn("小于 5 mil", run_pcb_deep_checks(layout, clearance_mil=5)["issues"][0]["message"])
+
+    def test_disabled_counts_and_limits(self):
+        self.assertEqual(validate_clearance_mil(None), 4.5)
+        self.assertEqual(validate_clearance_mil(.5), .5)
+        self.assertEqual(validate_clearance_mil(50), 50.0)
+        empty = empty_deep_check(4)
+        self.assertEqual((empty["enabled"], empty["clearance_mil"], empty["issues"], empty["crops"]),
+                         (False, 4, [], []))
+        self.assertEqual(set(empty["counts"]), {"total", "clearance_risk", "edge_clearance", "power_trace_thin",
+                                                "decoupling_too_far", "crystal_too_far", "unrouted_net",
+                                                "drill_ring_risk"})
+        self.assertFalse(any(empty["counts"].values()))
+
+    def test_invalid_values_rejected_even_without_board(self):
+        for bad in (0, -1, .49, 50.01, 99, math.nan, math.inf, -math.inf, True, False, "4", []):
+            with self.subTest(value=bad), self.assertRaisesRegex(ValueError, "clearance_mil 必须为 0.5 至 50.0"):
+                run_pcb_deep_checks(board(has_pcb=False), clearance_mil=bad)
 
 
 class GeometryTests(unittest.TestCase):
@@ -125,12 +374,14 @@ class BoardRulesTests(unittest.TestCase):
 
     def test_outside_and_near_edge(self):
         hits = issues(outlines=[self.outline], pads=[pad(-40, 100), pad(14, 60, ref="R2"), pad(15, 160, ref="R3")])
+        self.assertEqual(hits.pop()["code"], "PCB_UNROUTED_NET")
         self.assertIn("板框外", hits[0]["message"])
         self.assertEqual([h["metric_mil"] for h in hits], [35, 9])
 
     def test_inner_cut_and_open_outline(self):
         cut = line(points=[(50, 50), (150, 50), (150, 150), (50, 150), (50, 50)])
-        hit, = issues(outlines=[cut, self.outline], pads=[pad(160, 80), pad(180, 180, ref="R2")])
+        hit, unrouted = issues(outlines=[cut, self.outline], pads=[pad(160, 80), pad(180, 180, ref="R2")])
+        self.assertEqual(unrouted["code"], "PCB_UNROUTED_NET")
         self.assertEqual(hit["metric_mil"], 5)
         self.assertFalse(issues(outlines=[line()], pads=[pad()]))
 
@@ -143,6 +394,7 @@ class BoardRulesTests(unittest.TestCase):
     def test_via_group_and_component_group(self):
         hits = issues(outlines=[self.outline], vias=[pad(x, 40, ref="", layer=12) for x in (6, 11)],
                       pads=[pad(7, 90), pad(9, 120)])
+        self.assertEqual(hits.pop()["code"], "PCB_UNROUTED_NET")
         self.assertEqual(sorted(h["metric_mil"] for h in hits), [1, 2])
 
     def test_power_pairs_and_width(self):
@@ -237,10 +489,10 @@ class IntegrationTests(unittest.TestCase):
         self.assertFalse(result["deep_check"]["enabled"])
         self.assertFalse(list(self.out.glob("crop_deep*")))
 
-    def check_guard(self, symbolic):
+    def check_guard(self, symbolic, name="crop_deep_4_clearance.svg"):
         original = self.project / "original"
         original.write_bytes(b"keep")
-        link = self.out / "crop_deep_4_clearance.svg"
+        link = self.out / name
         if symbolic:
             try:
                 link.symlink_to(original)
@@ -263,6 +515,173 @@ class IntegrationTests(unittest.TestCase):
 
     def test_symlink_preflight(self):
         self.check_guard(True)
+
+    def add_open_nets(self, *nets):
+        pads = [(f"p{i}_{x}", dict(layerId=1, netName=net, x=x, y=100+i*40, width=10, height=10))
+                for i, net in enumerate(nets) for x in (10, 210)]
+        pcb_layout._geometry(self.layout, {"PAD": pads})
+
+    def test_unrouted_hardlink_preflight_before_any_svg(self):
+        self.add_open_nets("X")
+        self.check_guard(False, "crop_deep_1_unrouted.svg")
+
+    def test_last_unrouted_symlink_preflight_before_any_svg(self):
+        self.add_open_nets("X1", "X2", "X3", "X4", "X5")
+        self.check_guard(True, "crop_deep_4_unrouted.svg")
+
+    def test_ratsnest_legend_and_safe_markers(self):
+        self.layout["traces"] = []
+        self.add_open_nets("X<&>", "Y")
+        result = pcb_layout.inspect_and_render_pcb_layout(self.project, self.out)
+        first, second = result["deep_check"]["crops"]
+        self.assertEqual(first["tag"], "unrouted")
+        self.assertEqual(Path(first["path"]).name, "crop_deep_1_unrouted.svg")
+        for path, count in ((result["overview_svg"], 2), (first["path"], 1), (second["path"], 1)):
+            root = ET.fromstring(Path(path).read_bytes())
+            self.assertIn("RATSNEST", list(root.itertext()))
+            lines = root.findall(".//{*}line[@stroke='#e879f9']")
+            self.assertEqual(len(lines), count)
+            self.assertTrue(all(e.get("stroke-dasharray") and e.get("opacity") == "0.95" for e in lines))
+            self.assertEqual(len(root.findall(".//{*}circle[@stroke='#f0abfc'][@fill='none']")), 2*count)
+            for node in root.iter():
+                self.assertNotEqual(node.tag.split("}")[-1].lower(), "script")
+                for attr in node.attrib:
+                    name = attr.split("}")[-1].lower()
+                    self.assertFalse(name.startswith("on") or name in {"id", "href", "src"})
+        crop = ET.fromstring(Path(first["path"]).read_bytes())
+        self.assertIn("DEEP #1  /  UNROUTED  /  X<&>", list(crop.itertext()))
+        self.assertIsNotNone(crop.find(".//{*}rect[@stroke='#e879f9']"))
+
+    def test_both_crop_limits_and_unchanged_clearance_legend(self):
+        self.add_open_nets("X1", "X2", "X3", "X4", "X5")
+        result = pcb_layout.inspect_and_render_pcb_layout(self.project, self.out)
+        crops = result["deep_check"]["crops"]
+        self.assertEqual([c["tag"] for c in crops], ["clearance"]*4+["unrouted"]*4)
+        self.assertNotIn("RATSNEST", Path(crops[0]["path"]).read_text(encoding="utf-8"))
+        root = ET.fromstring(Path(result["overview_svg"]).read_bytes())
+        self.assertEqual(len(root.findall(".//{*}line[@stroke='#e879f9']")), 5)
+
+    def run_cli(self, *args, status=0):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(cli.main([*args, "--json"]), status)
+        return json.loads(output.getvalue())
+
+    def test_cli_view_threshold_and_readable_counts(self):
+        self.layout["traces"] = [line(), line("B", 10.25)]
+        self.add_open_nets("X")
+        result = self.run_cli("pcb-view", str(self.project), "--out-dir", str(self.out), "--clearance-mil", "4")
+        deep = result["deep_check"]
+        self.assertEqual((deep["clearance_mil"], deep["counts"]["clearance_risk"]), (4, 0))
+        output = io.StringIO()
+        with redirect_stdout(output):
+            cli._print_layout(result)
+        self.assertIn("断路飞线 1、钻孔焊环 0", output.getvalue())
+
+    def test_cli_analyze_threshold_only_with_pcb_view_dir(self):
+        args = ["analyze", str(self.project), "--clearance-mil", "6.5", "--compact"]
+        with patch.object(cli, "analyze_project", return_value=dict(component_count=1)):
+            self.assertNotIn("layout_check", self.run_cli(*args))
+            result = self.run_cli(*args, "--pcb-view-dir", str(self.out), "--repair-brief")
+        self.assertEqual(result["layout_check"]["deep_check"]["clearance_mil"], 6.5)
+        self.assertIn("6.5 mil", result["repair_brief"]["prompt_markdown"])
+
+    def test_cli_rejects_invalid_before_project_access(self):
+        for command, extra in (("analyze", []), ("pcb-view", ["--out-dir", str(self.out)])):
+            for value in ("0", "-1", "nan", "inf", "99"):
+                result = self.run_cli(command, str(self.project), *extra, "--clearance-mil", value, status=2)
+                self.assertIn("clearance_mil", result["error"])
+        self.assertFalse(list(self.out.iterdir()))
+
+    def test_mcp_tool_schemas_and_invalid_params(self):
+        definitions = {tool["name"]: tool["inputSchema"] for tool in mcp_server._tool_definitions()}
+        self.assertEqual((len(definitions), len(mcp_server._prompt_definitions())), (6, 3))
+        for name in ("pinbridge_analyze", "pinbridge_pcb_view"):
+            schema = definitions[name]
+            value = schema["properties"]["clearance_mil"]
+            self.assertEqual((value["type"], value["minimum"], value["maximum"]), ("number", .5, 50))
+            self.assertNotIn("clearance_mil", schema["required"])
+            for bad in (True, "4.5", 0, None, -1, 99, math.inf, math.nan):
+                args = dict(project_path=str(self.project), clearance_mil=bad)
+                if name == "pinbridge_pcb_view":
+                    args["out_dir"] = str(self.out)
+                res = mcp_server.handle_rpc_request(dict(jsonrpc="2.0", id=1, method="tools/call",
+                                                        params=dict(name=name, arguments=args)))
+                self.assertEqual(res["error"]["code"], -32602)
+                self.assertIn("clearance_mil", res["error"]["message"])
+
+    def test_mcp_view_default_and_override(self):
+        args = dict(project_path=str(self.project), out_dir=str(self.out))
+        for extra, expected in (({}, 4.5), (dict(clearance_mil=4), 4)):
+            result = mcp_server._execute_tool("pinbridge_pcb_view", {**args, **extra})
+            self.assertEqual(result["deep_check"]["clearance_mil"], expected)
+
+    def test_mcp_analyze_read_only_opt_in_and_brief(self):
+        self.layout["traces"] = []
+        self.add_open_nets("X")
+        args = dict(project_path=str(self.project), board="A", include_repair_brief=True)
+        analysis = dict(component_count=1)
+        with patch.object(mcp_server, "analyze_project", return_value=analysis), \
+                patch.object(mcp_server, "inspect_and_render_pcb_layout",
+                             wraps=pcb_layout.inspect_and_render_pcb_layout) as inspect:
+            plain = mcp_server._execute_tool("pinbridge_analyze", args)
+            self.assertNotIn("layout_check", plain)
+            inspect.assert_not_called()
+            for mode in ("compact", "review", "full"):
+                result = mcp_server._execute_tool("pinbridge_analyze", dict(args, mode=mode, clearance_mil=5))
+                check = result["layout_check"]
+                self.assertIsNone(check["overview_svg"])
+                self.assertEqual(check["deep_check"]["clearance_mil"], 5)
+                self.assertEqual(result["repair_brief"]["p0_blockers"][0]["code"], "PCB_UNROUTED_NET")
+                self.assertIs(inspect.call_args.kwargs["analysis"], analysis)
+                self.assertEqual(inspect.call_args.kwargs["board"], "A")
+        self.assertFalse(list(self.root.rglob("*.svg")))
+
+    def post(self, route, **body):
+        # Exercise HTTP parsing, dispatch and status codes entirely in memory.
+        data = json.dumps(dict(project_path=str(self.project), **body)).encode()
+        handler = object.__new__(server.WorkbenchHandler)
+        handler.path, handler.request_version, handler.requestline = route, "HTTP/1.1", f"POST {route} HTTP/1.1"
+        handler.headers = {"Content-Length": str(len(data))}
+        handler.rfile, handler.wfile = io.BytesIO(data), io.BytesIO()
+        handler.do_POST()
+        headers, payload = handler.wfile.getvalue().split(b"\r\n\r\n", 1)
+        return int(headers.split()[1]), json.loads(payload)
+
+    def test_web_invalid_before_parsing_not_render_failure(self):
+        with patch.object(server.service, "validate_project_path") as validate:
+            for route in ("/api/pcb/view", "/api/layout-check", "/api/analyze"):
+                for bad in (0, True, "5", -1, math.nan, math.inf, 99):
+                    status, res = self.post(route, clearance_mil=bad)
+                    self.assertEqual(status, 400)
+                    self.assertIn("clearance_mil", res["error"])
+            validate.assert_not_called()
+
+    def test_web_three_routes_to_svg_session(self):
+        self.add_open_nets("X")
+        self.addCleanup(analysis_pcb.cleanup_pcb_view_sessions)
+        analysis = dict(project_root=str(self.project), project_name="Demo", component_count=1,
+                        project_health=dict(has_schematics=True), has_pcb=True)
+        self.stack.enter_context(patch.dict(os.environ, PINBRIDGE_HOME=str(self.root)))
+        for key, value in (("validate_project_path", self.project), ("analyze_project", analysis),
+                           ("parse_eprj3_project", analysis)):
+            self.stack.enter_context(patch.object(server.service, key, return_value=value))
+        for index, route in enumerate(("/api/pcb/view", "/api/layout-check", "/api/analyze")):
+            session = self.root / str(index)
+            session.mkdir()
+            with patch.object(analysis_pcb.tempfile, "mkdtemp", return_value=str(session)):
+                status, res = self.post(route, kind="pcb" if index == 1 else "sch", clearance_mil=5+index)
+            self.assertEqual(status, 200, res)
+            if index < 2:
+                self.assertEqual(res["kind"], "pcb")
+            check = res["layout_check"]
+            deep = check["deep_check"]
+            self.assertEqual(deep["clearance_mil"], 5+index)
+            crop = next(c for c in deep["crops"] if c["tag"] == "unrouted")
+            self.assertNotIn("path", crop)
+            path, name = analysis_pcb.resolve_pcb_svg_file(check["session_token"], crop["filename"])
+            self.assertEqual(name, "crop_deep_1_unrouted.svg")
+            self.assertTrue(path.is_file())
 
     def test_web_crop_session(self):
         self.addCleanup(analysis_pcb.cleanup_pcb_view_sessions)
@@ -309,3 +728,46 @@ class IntegrationTests(unittest.TestCase):
         layout = board(outlines=[dict(points=pts)], pads=[pad(600, 300, net="VCC", ref="U1")])
         result = run_pcb_deep_checks(layout)
         self.assertEqual(result["counts"]["edge_clearance"], 0)
+
+    def test_poured_ten_mil_scale_and_thermal_spokes_connect(self):
+        layout = board(pads=[pad(100, 100, net="GND", ref="C1"), pad(800, 100, net="GND", ref="C2")])
+        records = defaultdict(list, POUR=[
+            ("p1", dict(layerId=1, netName="GND", path=[["R", 0, 1000, 1000, 1000]])),
+        ], POURED=[
+            ('["POURED","p1"]', dict(pourFill=[
+                # 10-mil pourFill units -> scaled x10 to [20..980, 20..980] with cutout around (800,100)
+                dict(fill=True, strokeWidth=0, path=[
+                    [2, 2, "L", 98, 2, "L", 98, 98, "L", 2, 98, "Z"],
+                    [78, 8, "L", 82, 8, "L", 82, 12, "L", 78, 12, "Z"],
+                ]),
+                # Thermal relief spoke (fill=False, strokeWidth=1 -> 10 mil wide) bridging (770,100)-(800,100)
+                dict(fill=False, strokeWidth=1, path=[[77, 10, "L", 80, 10]]),
+            ])),
+        ])
+        pcb_layout._geometry(layout, records)
+        deep = run_pcb_deep_checks(layout)
+        self.assertEqual(deep["counts"]["unrouted_net"], 0)
+        self.assertEqual(deep["counts"]["power_trace_thin"], 0)
+
+    def test_poured_one_to_one_synthetic_not_overscaled(self):
+        records = defaultdict(list, POUR=[
+            ("p1", dict(layerId=1, netName="GND", path=[["R", 0, 100, 100, 100]])),
+        ], POURED=[
+            ('["POURED","p1"]', dict(pourFill=[
+                dict(fill=True, strokeWidth=0, path=[["R", 0, 50, 50, 50]]),
+            ])),
+        ])
+        emitted = list(pcb_layout._pours(records))
+        self.assertEqual(emitted[0][1]["path"], [["R", 0, 50, 50, 50]])
+
+    def test_slot_hole_aligned_with_vertical_oval_pad_no_false_broken_ring(self):
+        ok_slot = pad(0, 0, shape="OVAL", w=43.307, h=78.74, layer=12, net="GND", ref="USB1",
+                      hole_width=59.055, hole_height=23.622,
+                      hole={"holeType": "SLOT", "width": 59.055, "height": 23.622})
+        self.assertEqual(run_pcb_deep_checks(board(pads=[ok_slot]))["counts"]["drill_ring_risk"], 0)
+        bad_slot = pad(0, 0, shape="OVAL", w=43.307, h=78.74, layer=12, net="GND", ref="USB1",
+                       hole_width=80.0, hole_height=23.622,
+                       hole={"holeType": "SLOT", "width": 80.0, "height": 23.622})
+        hit, = run_pcb_deep_checks(board(pads=[bad_slot]))["issues"]
+        self.assertEqual((hit["code"], hit["severity"], hit["risk_kind"]),
+                         ("PCB_DRILL_RING_RISK", "error", "broken_ring"))

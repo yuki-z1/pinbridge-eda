@@ -1133,6 +1133,12 @@ void pinbridge_delay_ms(unsigned int ms) {
               "type": "string",
               "description": "多板工程中可选板名"
             },
+            "clearance_mil": {
+              "type": "number",
+              "minimum": 0.5,
+              "maximum": 50.0,
+              "description": "指定最小铜间距并附加只读 PCB 初筛结果"
+            },
             "include_repair_brief": {
               "type": "boolean",
               "default": false,
@@ -1241,6 +1247,11 @@ void pinbridge_delay_ms(unsigned int ms) {
               "minimum": 1,
               "maximum": 32,
               "default": 8
+            },
+            "clearance_mil": {
+              "type": "number",
+              "minimum": 0.5,
+              "maximum": 50.0
             }
           },
           "required": [

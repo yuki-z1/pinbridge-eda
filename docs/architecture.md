@@ -59,9 +59,12 @@
 
 ### PCB 深度体检
 
-`pcb_layout.py` 把 `PAD_NET` 与封装焊盘关联，优先匹配器件、脚号、焊盘 ID，再按脚号回退。`pcb_deep_rules.py` 复用 200 mil 网格，在实际铜层计算异网间距，每层每对网络保留最小值。`deep_check` 独立计数，最多生成四张间距局部图，不改变原有 `issues`、`issue_counts` 或 `crops`。
+`pcb_layout.py` 把 `PAD_NET` 与封装焊盘关联，优先匹配器件、脚号、焊盘 ID，再按脚号回退，并自动识别 `POURED.pourFill` 的 10-mil 坐标比例与已解算热焊盘辐条（保留 `ARC`/`CARC` 扫角与 `R` 旋转角不变）。`pcb_deep_rules.py` 复用 200 mil 网格执行 **7 项**离线几何与工艺红线检查（`pcb_connectivity.py` 负责同网连通、多环铺铜孤岛/内孔判定与 MST 最短飞线）：
 
-`pcb-view` 和 MCP `pinbridge_pcb_view` 检查间距、板边退让和电源线宽。CLI `analyze --pcb-view-dir` 与工作台体检还传入原理图 MCU 电源网和时钟对端，用 PCB 位号、焊盘及器件外框计算去耦与晶振距离。距离按平面几何估算，不表示实际布线长度。
+- **P0 必改项**：同层异网间距风险 `PCB_CLEARANCE_RISK`（默认 `clearance_mil=4.5`，支持 `0.5–50.0` 参数化）、同网断路/未布通飞线 `PCB_UNROUTED_NET`、金属化钻孔/过孔破环 `PCB_DRILL_RING_RISK`（`annular_ring <= 0`，自动跳过 NPTH 与 `SLOT` 槽孔对齐假破环）。
+- **P1 风险提醒**：板边退让 `PCB_EDGE_CLEARANCE`、电源线宽 `PCB_POWER_TRACE_THIN`、小孔或窄焊环 `PCB_DRILL_RING_RISK`（`< 7.5 mil` 或 `0 < ring < 3.0 mil`），以及传入原理图主控后检查的去耦 `PCB_DECOUPLING_TOO_FAR` 与晶振距离 `PCB_CRYSTAL_TOO_FAR`。
+
+`deep_check` 独立计数（保留原 5 键与 `total` 并新增 `unrouted_net`、`drill_ring_risk` 与 `clearance_mil`），最多生成 4 张间距局部图与 4 张断路飞线局部图，并在总览图叠加高对比洋红 `RATSNEST` 虚线飞线，不改变原有 `issues`、`issue_counts` 或 `crops`。CLI（`--clearance-mil`）、MCP（`clearance_mil`）与 Web（`/api/analyze`、`/api/layout-check`、`/api/pcb/view`）均已无损透传。距离按平面几何估算，不表示实际布线长度。
 
 ### 画板返工单
 
@@ -136,4 +139,4 @@ CLI、MCP 与工作台沿用原有 Python 导入路径。工作台由 `web/serve
 3. [`site/index.html`](../site/index.html) 内联 CSS、JavaScript 和 SVG。标签切换、局部图查看与复制均在浏览器内完成，无外部 CDN 或运行时 API 请求。页面只展示构建快照，不能分析访客工程。
 4. [CI](../.github/workflows/ci.yml) 使用 `--output`（等价于 `--output-dir`）指定临时目录，将新生成的 `index.html` 与仓库文件逐字节比较。样例或构建逻辑改变时需同步重建。CI 不负责发布。
 
-全量回归含 31 个测试模块共 635 项，验收目标为 `635/635`。其中 `test_pcb_deep_rules.py` 有 33 项，`test_repair_brief.py` 有 28 项，`test_packaging_and_bridge_shell.py` 有 6 项，`test_pinout_preview.py` 有 20 项，`test_pages_demo.py` 有 17 项。实测结果见[验收表](acceptance_matrix.md)。编译、链接与实板验证的适用范围见[已知限制](KNOWN_LIMITATIONS.md)。
+全量回归含 31 个测试模块共 676 项，验收目标为 `676/676`。其中 `test_pcb_deep_rules.py` 有 74 项，`test_repair_brief.py` 有 28 项，`test_packaging_and_bridge_shell.py` 有 6 项，`test_pinout_preview.py` 有 20 项，`test_pages_demo.py` 有 17 项。实测结果见[验收表](acceptance_matrix.md)。编译、链接与实板验证的适用范围见[已知限制](KNOWN_LIMITATIONS.md)。

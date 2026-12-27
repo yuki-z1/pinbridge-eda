@@ -5,7 +5,7 @@
 
 | 维度 | 核心指标速览 |
 | :--- | :--- |
-| **零依赖 MIT + 双系统 CI** | 31 个模块、635 项单测，覆盖拓扑、工作台、固件、画板返工单、主控引脚连接预演与真实大板回归 |
+| **零依赖 MIT + 双系统 CI** | 31 个模块、676 项单测，覆盖拓扑、工作台、固件、画板返工单、7 项 PCB 深度体检、主控引脚连接预演与真实大板回归 |
 | **跨芯片覆盖** | 24 个具名 MCU 家族（覆盖立创梁山派 GD32、地猛星 STM32G0、天猛星 MSPM0、ESP32 全系、CH32V、STC8H/32G 等）、6 套公开样例、5 套独立 HAL 分级真编/实板存证 |
 | **精度与可靠性** | 33 板网表压缩 99.66%、47 页参考板 PCB 疑似重叠误报下降 84.6%、改版 Diff 6 类分级 + 255 组红队对抗 & 10/10 变异全杀 |
 | **多模型双轨实测（严格分账）** | 路径 A（6 厂商 9/9 按量 API 首轮 100% + SDCC 通过）+ 路径 B（8 款编程宿主模型独立目录闭卷留证全员首轮 0 返工 + SDCC 通过，双轨合计覆盖 11 家主流模型厂商） |
@@ -75,7 +75,7 @@ python3 -m pinbridge_eda pcb-view examples/04_pcb_layout_demo --out-dir outputs/
 
 **把体检结果交回画板工具**。在当前源码版运行 `python -m pinbridge_eda analyze examples/02_faulty_diagnostics_board --repair-brief`，可直接复制中文 Markdown。加 `--json` 会在原响应顶层附加 `repair_brief`，加 `--pcb-view-dir outputs/pcb_demo` 可纳入 PCB 初筛。MCP 的 `pinbridge_analyze` 接受布尔参数 `include_repair_brief`。CLI 和 MCP 默认均关闭。工作台「电路体检」页可点「复制画板返工单」。
 
-`pcb-view` 和 MCP `pinbridge_pcb_view` 在 `deep_check` 中单列同层异网间距、板边距离和电源线宽。运行 `python -m pinbridge_eda analyze examples/04_pcb_layout_demo --pcb-view-dir outputs/pcb_demo --repair-brief` 或在工作台体检，还会结合原理图检查主控去耦电容与晶振距离。样例 04 的 `NRST` 走线与 `C3.1`（`GND`）间距为 `-3.0 mil`，可查看 `crop_deep_1_clearance.svg`。返工单为 `blocked`，含 1 项 P0 和原布局的 2 项 P1。
+`pcb-view` 和 MCP `pinbridge_pcb_view` 在 `deep_check` 中单列 **7 项**离线 PCB 深度体检：同层异网间距（支持 `clearance_mil` 参数化，默认 `4.5 mil`，P0）、同网断路/未布通飞线（`PCB_UNROUTED_NET`，含多环铺铜孤岛/内孔与热焊盘辐条连通及总览洋红虚线飞线，P0）、钻孔与焊环红线（`PCB_DRILL_RING_RISK`：破环 P0、小孔/窄焊环 P1，自动跳过 NPTH 与 `SLOT` 槽孔对齐假破环）、板边距离与电源线宽（P1），以及在 `analyze --pcb-view-dir` 或工作台体检传入原理图后加查的主控去耦电容与晶振距离（P1）。CLI（`--clearance-mil`）、MCP（`clearance_mil`）与 Web（`/api/analyze`、`/api/layout-check`、`/api/pcb/view`）均已透传。样例 04 的 `NRST` 走线与 `C3.1`（`GND`）间距为 `-3.0 mil`，可查看 `crop_deep_1_clearance.svg`，返工单为 `blocked`（含 1 项 P0 和原布局的 2 项 P1，断路与钻孔均为 0）。
 
 P0 是必须先修复的问题，P1 由设计者或上游画板 Agent 决定是否修改。只分享脱敏的 `repair_brief.prompt_markdown`，完整分析 JSON 仍可能含本机路径。改图后重新体检。`ready_for_firmware` 仅表示图纸满足返工单的草稿前提，通电前仍需人工核对原厂手册并运行原生 ERC/DRC。
 
@@ -478,7 +478,7 @@ SYNTAX_FALLBACK: {"ok": true, "compiler": null, "compiler_checked": false, "comp
 
 | 回归范围 | 结果 |
 | --- | --- |
-| 当前回归套件（31 个模块） | 635 项单测，验收目标 `635/635` |
+| 当前回归套件（31 个模块） | 676 项单测，验收目标 `676/676` |
 | 画板返工单与打包 | 三端返工单及链接写入保护 28 项，打包与桥接壳 6 项 |
 | 其中红队回归专项（棒 7 核心层 + 棒 9 接口与服务层） | 核心解析 / PCB / Diff / 拓扑 53 项 + 模型客户端 / MCP / 桥接 / 引脚确认 / 固件与 Web 服务 37 项 |
 | 其中七个专项模块 | 主控引脚连接预演 20 项、Pages 展台 17 项、真实 PCB 几何边界 14 项、拓扑结构 1 项、L4 引脚约束 37 项、固件结构 4 项、跨芯片校验边界 39 项 |
@@ -614,7 +614,7 @@ pinbridge-eda/
 │               ├── firmware_pipeline.py # 固件生成与校验
 │               ├── export_diff_bridge.py # 导出、改版与画布高亮
 │               └── _facade_deps.py      # 门面依赖解析
-├── tests/                         # 31 个测试模块（635 项单测）
+├── tests/                         # 31 个测试模块（676 项单测）
 ├── .gitignore
 ├── LICENSE                        # MIT 开源协议
 ├── pyproject.toml
