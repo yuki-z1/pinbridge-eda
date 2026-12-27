@@ -12,14 +12,27 @@ from .pcb_layout import (
 )
 from .topology.signal_rules import _is_crystal_peer
 
+DEFAULT_CLEARANCE_MIL = 4.5
+MIN_DRILL_MIL = 7.5
+MIN_ANNULAR_RING_MIL = 3.0
+
 _GROUND = {"GND", "AGND", "DGND", "PGND", "SGND", "VSS"}
 _POWER = _GROUND | set("VCC VDD AVCC AVDD DVCC DVDD PVDD VDDIO IOVDD VBUS VBAT VIN".split())
 _BULK = re.compile(r"(?<![\d.])(?:4\.7\s*U|4U7|(?:[5-9]|\d{2,})\s*U)|电解|铝壳|ELECTROLY|ALUMIN|CAP-SMD_E", re.I)
 
 
-def empty_deep_check():
-    return dict(enabled=False, counts=dict(total=0, clearance_risk=0, edge_clearance=0,
-                power_trace_thin=0, decoupling_too_far=0, crystal_too_far=0), issues=[], crops=[])
+def validate_clearance_mil(value: Any) -> float:
+    if value is None:
+        return DEFAULT_CLEARANCE_MIL
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0.5 <= value <= 50.0:
+        raise ValueError("clearance_mil 必须为 0.5 至 50.0 之间的有限数值")
+    return float(value)
+
+
+def empty_deep_check(clearance_mil: float = DEFAULT_CLEARANCE_MIL):
+    counts = dict(total=0, clearance_risk=0, edge_clearance=0, power_trace_thin=0,
+                  decoupling_too_far=0, crystal_too_far=0, unrouted_net=0, drill_ring_risk=0)
+    return dict(enabled=False, clearance_mil=validate_clearance_mil(clearance_mil), counts=counts, issues=[], crops=[])
 
 
 def _power(net):
@@ -35,7 +48,16 @@ def _net(g):
 
 
 def _valid(points):
-    return all(isinstance(v, (float, int)) and -1e7 <= v <= 1e7 for p in points for v in p)
+    return all(type(v) in (float, int) and -1e7 <= v <= 1e7 for p in points for v in p)
+
+
+def _valid_path(points):
+    return (isinstance(points, (list, tuple)) and
+            all(isinstance(p, (list, tuple)) and len(p) == 2 for p in points) and _valid(points))
+
+
+def _copper_layer(layer):
+    return type(layer) in (int, float) and (layer in (1, 2, 12) or layer in range(15, 47))
 
 
 def _side(layer):
@@ -89,6 +111,20 @@ def _pad_core(p):
     return _rect(x, y, w, h, angle), 0
 
 
+def _pad_item(p):
+    points = p.get("points") or []
+    w, h = p.get("width", 0), p.get("height", 0)
+    if not _valid([(p.get("cx"), p.get("cy"), w, h, p.get("angle", 0))]) or min(w, h) < 0:
+        return None
+    if points:
+        if not _valid_path(points) or len(points) < 3:
+            return None
+    elif min(w, h) == 0:
+        return None
+    core, radius = _pad_core(p)
+    return p, core, radius, _expand(_box(core), radius)
+
+
 def _gap(a, b):
     _, left, r, _ = a
     h, right, s, _ = b
@@ -103,10 +139,10 @@ def _gap(a, b):
     return dist-r-s, p, q
 
 
-def _issue(rule, layer, nets, objects, box, mil, message, **extra):
+def _issue(rule, layer, nets, objects, box, mil, message, *, severity="warning", **extra):
     refs = [g.get("designator") for g in objects if g.get("designator")]
     targets = [f"{g['designator']}.{g['num']}" for g in objects if g.get("designator") and g.get("num")]
-    return dict(code="PCB_"+rule, severity="error" if rule == "CLEARANCE_RISK" else "warning",
+    return dict(code="PCB_"+rule, severity=severity,
                 side=_side(layer), layer=layer, nets=sorted(nets), components=list(dict.fromkeys(refs)),
                 targets=list(dict.fromkeys(refs + targets + sorted(nets))), bbox=box,
                 metric_mm=round(mil/MIL_PER_MM, 6), metric_mil=round(mil, 6), message=message, **extra)
@@ -116,30 +152,28 @@ def _copper(layout):
     pads, copper, thin = [], [], {}
     layers = set()
     for g in chain(layout.get("pads", []), layout.get("vias", []), layout.get("traces", [])):
-        layer, net = g["layer"], _net(g)
-        if layer not in (1, 2, 12) and not 15 <= layer <= 46:
+        layer, net = g.get("layer"), _net(g)
+        if not _copper_layer(layer):
             continue
         if layer != 12:
             layers.add(layer)
         if "cx" not in g and (g.get("fill") or g.get("is_pour") or not net or layer == 12):
             continue
-        width = g.get("width", 0)
-        if not _valid([(width, g.get("height", 0), g.get("angle", 0))]) or width < 0:
-            continue
         if "cx" in g:
-            if not _valid([(g["cx"], g["cy"])]) or not _valid(g.get("points") or []):
+            item = _pad_item(g)
+            if item is None:
                 continue
-            if not g.get("points") and min(width, g["height"]) <= 0:
-                continue
-            core, radius = _pad_core(g)
-            item = g, core, radius, _expand(_box(core), radius)
             pads.append(item)
             if net:
                 copper.append(item)
         else:
+            width = g.get("width", 0)
+            points = g.get("points") or []
+            if not _valid([(width,)]) or width < 0 or not isinstance(points, (list, tuple)):
+                continue
             check_width = width < 8 and _power(net)
-            for segment in pairwise(g["points"]):
-                if not _valid(segment):
+            for segment in pairwise(points):
+                if not _valid_path(segment):
                     continue
                 box = _expand(_box(segment), width/2)
                 copper.append((g, segment, width/2, box))
@@ -153,11 +187,12 @@ def _copper(layout):
     return pads, copper, sorted(layers), thin.values()
 
 
-def _clearances(copper, layers):
+def _clearances(copper, layers, clearance_mil=DEFAULT_CLEARANCE_MIL):
     grid, worst = _Grid(), {}
+    message = f"同层异网铜间距小于 {clearance_mil:g} mil。"
     for i, item in enumerate(copper):
         g, _, _, box = item
-        net, search = _net(g), _expand(box, 4.5)
+        net, search = _net(g), _expand(box, clearance_mil)
         for layer in layers if g["layer"] == 12 else [g["layer"]]:
             for j in grid.query(layer, search):
                 other = copper[j]
@@ -169,9 +204,9 @@ def _clearances(copper, layers):
                 nets = tuple(sorted((net, peer)))
                 key = nets, layer
                 gap, p, q = _gap(item, other)
-                if gap < 4.5 - 1e-9 and (key not in worst or gap < worst[key][0]):
+                if gap < clearance_mil - 1e-9 and (key not in worst or gap < worst[key][0]):
                     worst[key] = gap, _issue("CLEARANCE_RISK", layer, nets, [g, other[0]],
-                                             _expand(_box([p, q]), 18), gap, "同层异网铜间距小于 4.5 mil。")
+                                             _expand(_box([p, q]), 18), gap, message, severity="error")
             grid.add(layer, box, i)
     return [issue for _, issue in sorted(worst.values(), key=lambda pair: pair[0])]
 
@@ -294,18 +329,101 @@ def _linked(layout, mcu):
             yield _issue(rule, layer, nets, [cpu, comp], box, distance, msg)
 
 
-def run_pcb_deep_checks(layout: dict[str, Any], *, analysis: dict[str, Any] | None = None) -> dict[str, Any]:
-    result = empty_deep_check()
+def _drill_geometry(p, via):
+    hw, hh = p.get("hole_width", 0), p.get("hole_height", 0)
+    center = p.get("cx"), p.get("cy")
+    w, h = p.get("width", 0), p.get("height", p.get("width", 0))
+    angle = p.get("angle", 0)
+    if not _valid([center, (hw, hh, w, h, angle)]) or hw <= 0 or min(hh, w, h) < 0:
+        return None
+    hh = hh or hw
+    hole_max = max(hw, hh)
+    hole = p["hole"] if isinstance(p.get("hole"), dict) else {}
+    unassigned = not via and not _net(p)
+    if not via and (hole.get("plated") is False or hole.get("isPlated") is False
+                    or str(p.get("padType")).upper() == "NPTH" or str(hole.get("type")).upper() == "NPTH"):
+        return None
+    if unassigned and (not _copper_layer(p.get("layer"))
+                       or (p.get("designator") or "").upper().startswith(("MH", "H", "FID", "MK"))):
+        return None
+    if points := p.get("points"):
+        if not _valid_path(points) or len(points) < 3:
+            return None
+        closed = [*points, points[0]]
+        distance = min(_project(center, a, b)[0] for a, b in pairwise(closed))
+        if unassigned and distance <= hole_max/2 + 1e-9:
+            return None
+        ring = (distance if _inside(center, pairwise(closed)) else -distance) - hole_max/2
+        box = _box(points)
+    else:
+        if min(w, h) <= 0 or (unassigned and min(w, h) <= hole_max + 1e-9):
+            return None
+        if str(hole.get("holeType", "")).upper() == "SLOT":
+            ring = min(max(w, h) - max(hw, hh), min(w, h) - min(hw, hh)) / 2
+        else:
+            ring = min(w-hw, h-hh)/2
+        box = _box(_rect(*center, w, h, angle))
+    return ring, min(hw, hh), box
+
+
+def _drill_rings(layout):
+    reasons = dict(broken_ring="破环或无铜环", small_drill="孔径过小", narrow_ring="焊环过窄",
+                   small_drill_and_narrow_ring="孔径过小且焊环过窄")
+    groups = {}
+    for via, key in ((False, "pads"), (True, "vias")):
+        for p in layout.get(key, []):
+            geometry = _drill_geometry(p, via)
+            if geometry is None:
+                continue
+            ring, drill, box = geometry
+            small, narrow = drill < MIN_DRILL_MIL - 1e-9, ring < MIN_ANNULAR_RING_MIL - 1e-9
+            if not (small or narrow):
+                continue
+            if ring <= 1e-9:
+                kind = "broken_ring"
+            elif small and narrow:
+                kind = "small_drill_and_narrow_ring"
+            else:
+                kind = "small_drill" if small else "narrow_ring"
+            severity = "error" if kind == "broken_ring" else "warning"
+            owner = "VIA" if via else p.get("designator") or _side(p.get("layer", 12))
+            group = groups.setdefault((severity, owner, kind), dict(count=0, nets=[], rank=(math.inf, math.inf)))
+            group["count"] += 1
+            net = _net(p)
+            if net and net not in group["nets"] and len(group["nets"]) < 5:
+                group["nets"].append(net)
+            if (ring, drill) < group["rank"]:
+                group.update(rank=(ring, drill), pad=p, box=box)
+    for (severity, owner, kind), group in groups.items():
+        ring, drill = group["rank"]
+        pad, count = group["pad"], group["count"]
+        name = "过孔" if owner == "VIA" else f"{owner} 焊盘"
+        msg = (f"{name}共 {count} 处{reasons[kind]}，最差处孔径 {drill/MIL_PER_MM:.4f} mm，"
+               f"焊环 {ring/MIL_PER_MM:.4f} mm。")
+        yield _issue("DRILL_RING_RISK", pad.get("layer", 12), group["nets"], [pad], group["box"], ring,
+                     msg, severity=severity, risk_kind=kind, affected_count=count,
+                     hole_mil=round(drill, 6), hole_mm=round(drill/MIL_PER_MM, 6),
+                     annular_ring_mil=round(ring, 6), annular_ring_mm=round(ring/MIL_PER_MM, 6))
+
+
+def run_pcb_deep_checks(layout: dict[str, Any], *, analysis: dict[str, Any] | None = None,
+                        clearance_mil: float = DEFAULT_CLEARANCE_MIL) -> dict[str, Any]:
+    clearance_mil = validate_clearance_mil(clearance_mil)
+    from .pcb_connectivity import find_unrouted_nets
+
+    result = empty_deep_check(clearance_mil)
     result["enabled"] = True
     if not layout.get("has_pcb") or layout.get("pcb_skipped"):
         return result
     pads, copper, layers, thin = _copper(layout)
     issues = result["issues"]
-    issues.extend(_clearances(copper, layers))
+    issues.extend(_clearances(copper, layers, clearance_mil))
     issues.extend(_edges(layout, pads))
     issues.extend(thin)
     if isinstance((analysis or {}).get("mcu"), dict):
         issues.extend(_linked(layout, analysis["mcu"]))
+    issues.extend(find_unrouted_nets(layout))
+    issues.extend(_drill_rings(layout))
     for issue in issues:
         result["counts"][issue["code"][4:].lower()] += 1
     result["counts"]["total"] = len(issues)

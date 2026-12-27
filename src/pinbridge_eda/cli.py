@@ -37,6 +37,7 @@ from pinbridge_eda.llm_client import (
     make_openai_client,
 )
 from pinbridge_eda.hal_adapters import SUPPORTED_HAL_TARGETS
+from pinbridge_eda.pcb_deep_rules import DEFAULT_CLEARANCE_MIL, validate_clearance_mil
 from pinbridge_eda.pin_overrides import normalize_project_key
 from pinbridge_eda.repair_brief import build_repair_brief
 from pinbridge_eda.topology_engine import analyze_project
@@ -279,7 +280,8 @@ def _print_layout(result: dict[str, Any]) -> None:
     deep = result.get("deep_check") or {}
     if deep.get("enabled") and deep["counts"]["total"]:
         print(("深度体检 {total} 项，异网间距 {clearance_risk}、板边 {edge_clearance}、"
-               "电源线宽 {power_trace_thin}、去耦距离 {decoupling_too_far}、晶振距离 {crystal_too_far}")
+               "电源线宽 {power_trace_thin}、去耦距离 {decoupling_too_far}、晶振距离 {crystal_too_far}、"
+               "断路飞线 {unrouted_net}、钻孔焊环 {drill_ring_risk}")
               .format(**deep["counts"]))
     print(f"总览 {result['overview_svg']}")
     for crop in result["crops"]:
@@ -292,9 +294,10 @@ def _print_layout(result: dict[str, Any]) -> None:
 def _cmd_pcb_view(args: argparse.Namespace) -> int:
     from .pcb_layout import inspect_and_render_pcb_layout
 
+    clearance = validate_clearance_mil(args.clearance_mil)
     result = inspect_and_render_pcb_layout(
         _resolve_project_arg(args), args.out_dir, board=args.board, max_crops=args.max_crops,
-        provider_id=args.provider, model=args.model,
+        provider_id=args.provider, model=args.model, clearance_mil=clearance,
     )
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -304,6 +307,7 @@ def _cmd_pcb_view(args: argparse.Namespace) -> int:
 
 
 def _cmd_analyze(args: argparse.Namespace) -> int:
+    clearance = validate_clearance_mil(args.clearance_mil)
     proj_path = _resolve_project_arg(args)
     compact = bool(getattr(args, "compact", False))
     review_mode = bool(getattr(args, "review", False))
@@ -361,7 +365,8 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
     if args.pcb_view_dir:
         from .pcb_layout import inspect_and_render_pcb_layout
 
-        check = inspect_and_render_pcb_layout(proj_path, args.pcb_view_dir, board=args.board, analysis=analysis)
+        check = inspect_and_render_pcb_layout(proj_path, args.pcb_view_dir, board=args.board, analysis=analysis,
+                                              clearance_mil=clearance)
         payload["layout_check"] = check
         drc_zh.extend(translate_drc_violations(diagnostics=check))
         if not args.json and not want_brief:
@@ -861,6 +866,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_analyze.add_argument("--json", action="store_true", help="输出结构化 JSON")
     p_analyze.add_argument("--pcb-view-dir", help="离线生成 PCB 总览和局部 SVG 的目录")
+    for command in (view, p_analyze):
+        command.add_argument("--clearance-mil", type=float, default=DEFAULT_CLEARANCE_MIL,
+                             help="PCB 同层异网最小铜间距，范围 0.5 至 50 mil（默认 4.5）")
     p_analyze.add_argument("--repair-brief", action="store_true", help="输出脱敏画板返工单，JSON 模式附加 repair_brief")
     p_analyze.set_defaults(func=_cmd_analyze)
 

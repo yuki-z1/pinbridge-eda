@@ -175,6 +175,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     mcu_designator=body.get("mcu_designator") or None,
                     live=bool(body.get("live", False)),
                     session_id=body.get("session_id") or None,
+                    clearance_mil=body.get("clearance_mil"),
                 )
                 self._send_json(HTTPStatus.OK, res)
             elif route == "/api/generate":
@@ -226,10 +227,11 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     mcu_designator=body.get("mcu_designator") or None,
                 )
                 self._send_json(HTTPStatus.OK, res)
-            elif route == "/api/layout-check":
+            elif route in ("/api/layout-check", "/api/pcb/view"):
                 res = service.run_layout_check(
                     str(body.get("project_path") or ""),
-                    kind=str(body.get("kind") or "sch"),
+                    kind="pcb" if route == "/api/pcb/view" else str(body.get("kind") or "sch"),
+                    clearance_mil=body.get("clearance_mil"),
                 )
                 self._send_json(HTTPStatus.OK, res)
             elif route == "/api/models":

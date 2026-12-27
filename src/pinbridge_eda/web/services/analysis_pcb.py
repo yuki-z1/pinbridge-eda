@@ -24,7 +24,7 @@ from pinbridge_eda.eprj3_parser import parse_eprj3_project
 from pinbridge_eda.epro2_loader import is_epro2_path
 from pinbridge_eda.firmware.storage_and_gate import _path_is_link_or_junction
 from pinbridge_eda.firmware_gen import translate_drc_violations
-from pinbridge_eda.pcb_deep_rules import empty_deep_check
+from pinbridge_eda.pcb_deep_rules import empty_deep_check, validate_clearance_mil
 from pinbridge_eda.pcb_layout import inspect_and_render_pcb_layout
 from pinbridge_eda.llm_client import NON_MULTIMODAL_NOTICE_ZH, resolve_model_vision_capability
 from pinbridge_eda.topology_engine import analyze_project
@@ -252,28 +252,30 @@ def _load_active_vision() -> dict[str, Any]:
     return service_function(_active_vision)(store)
 
 
-def _empty_layout(vision=None, warnings=None) -> dict[str, Any]:
+def _empty_layout(vision=None, warnings=None, *, clearance_mil=None) -> dict[str, Any]:
     return dict(has_pcb=False, pcb_skipped=True, session_token=None, overview_url=None,
                 board_bbox=None, stats={}, issue_counts=dict(total=0, overlap=0, silkscreen_on_pad=0),
-                issues=[], crops=[], cropped_count=0, total_issue_count=0, deep_check=empty_deep_check(),
+                issues=[], crops=[], cropped_count=0, total_issue_count=0, deep_check=empty_deep_check(clearance_mil),
                 warnings=list(warnings or []), visual_review_executed=False, visual_review_status="skipped",
                 visual_review=dict(vision or service_function(resolve_model_vision_capability)(),
                                    visual_review_executed=False, visual_review_status="skipped"))
 
 
-def _web_layout_result(validated: Path, has_pcb: bool, analysis: dict[str, Any] | None = None) -> dict[str, Any]:
+def _web_layout_result(validated: Path, has_pcb: bool, analysis: dict[str, Any] | None = None,
+                       *, clearance_mil: float | None = None) -> dict[str, Any]:
+    options = {} if clearance_mil is None else {"clearance_mil": clearance_mil}
     try:
         run = resolve_service_attr("_run_pcb_layout_for_web", _run_pcb_layout_for_web)
-        layout = run(validated, analysis=analysis) if analysis is not None else run(validated)
+        layout = run(validated, analysis=analysis, **options) if analysis is not None else run(validated, **options)
     except Exception:
-        layout = resolve_service_attr("_empty_layout", _empty_layout)(_load_active_vision())
+        layout = resolve_service_attr("_empty_layout", _empty_layout)(_load_active_vision(), **options)
     else:
         if layout.get("overview_url") or (not has_pcb and not layout.get("has_pcb")):
             return layout
 
     message = "PCB 图面生成失败，已降级跳过渲染（原工程含 PCB，请人工复核）。"
     failed = resolve_service_attr("_empty_layout", _empty_layout)(
-        layout.get("visual_review"), layout.get("warnings") or [message]
+        layout.get("visual_review"), layout.get("warnings") or [message], **options
     )
     failed.update(has_pcb=True, pcb_skipped=False, render_failed=True, error_message=message,
                   visual_review_status="not_executed")
@@ -281,19 +283,21 @@ def _web_layout_result(validated: Path, has_pcb: bool, analysis: dict[str, Any] 
     return failed
 
 
-def _run_pcb_layout_for_web(validated: Path, analysis: dict[str, Any] | None = None) -> dict[str, Any]:
+def _run_pcb_layout_for_web(validated: Path, analysis: dict[str, Any] | None = None,
+                            *, clearance_mil: float | None = None) -> dict[str, Any]:
+    options = {} if clearance_mil is None else {"clearance_mil": clearance_mil}
     vision = _load_active_vision()
     session_dir = Path(tempfile.mkdtemp(prefix="pinbridge_pcb_"))
     registered = False
     try:
         res = service_function(inspect_and_render_pcb_layout)(
             validated, session_dir, max_crops=8, provider_id=vision["provider_id"], model=vision["model"],
-            **({"analysis": analysis} if analysis is not None else {}),
+            **({"analysis": analysis} if analysis is not None else {}), **options,
         )
         review = dict(res.get("visual_review") or vision, notice_zh=NON_MULTIMODAL_NOTICE_ZH,
                       visual_review_executed=False, visual_review_status="not_executed")
         if not res.get("has_pcb") or res.get("pcb_skipped"):
-            return resolve_service_attr("_empty_layout", _empty_layout)(review, res.get("warnings"))
+            return resolve_service_attr("_empty_layout", _empty_layout)(review, res.get("warnings"), **options)
 
         token = secrets.token_urlsafe(18)
         prefix = f"/api/pcb-svg/{token}/"
@@ -312,7 +316,7 @@ def _run_pcb_layout_for_web(validated: Path, analysis: dict[str, Any] | None = N
             crop = {k: raw[k] for k in ("index", "tag", "code", "side", "bbox", "view_bbox", "summary")}
             return dict(crop, filename=name, url=prefix + name)
 
-        deep = dict(res.get("deep_check") or empty_deep_check())
+        deep = dict(res.get("deep_check") or empty_deep_check(clearance_mil))
         deep["crops"] = [register_crop(raw) for raw in deep["crops"]]
         crops = [register_crop(raw) for raw in res["crops"]]
         by_index = {crop["index"]: crop for crop in crops}
@@ -342,8 +346,11 @@ def run_analyze(
     mcu_designator: str | None = None,
     live: bool = False,
     session_id: str | None = None,
+    *, clearance_mil: float | None = None,
 ) -> dict[str, Any]:
     """执行工程解析、拓扑恢复、电气体检与 SMT 成本摘要，并更新最近工程缓存。"""
+    clearance = validate_clearance_mil(clearance_mil)
+    options = {} if clearance_mil is None else {"clearance_mil": clearance}
     validated = service_function(validate_project_path)(project_path)
     analysis = service_function(analyze_project)(validated, mcu_designator=mcu_designator or None)
 
@@ -395,12 +402,12 @@ def run_analyze(
     project_key = service_function(normalize_project_key)(analysis.get("project_root") or validated)
     saved_overrides = service_function(load_pin_overrides)(project_key)
     preview_analysis = analysis
-    layout_check = resolve_service_attr("_empty_layout", _empty_layout)()
+    layout_check = resolve_service_attr("_empty_layout", _empty_layout)(**options)
     recent_warning = {}
     if not health.get("is_orphan_index") and health.get("has_schematics"):
         preview_analysis = apply_pin_overrides_to_analysis(analysis, saved_overrides)[0]
         layout_check = service_function(_web_layout_result)(validated, bool(analysis.get("has_pcb")),
-                                                            analysis=analysis)
+                                                            analysis=analysis, **options)
         recent = {
             "name": display_name,
             "path": analysis["project_root"],
@@ -498,8 +505,10 @@ def _build_crop_region(
     }
 
 
-def run_layout_check(project_path: str, kind: str = "sch") -> dict[str, Any]:
+def run_layout_check(project_path: str, kind: str = "sch", *, clearance_mil: float | None = None) -> dict[str, Any]:
     """基于真实工程数据扫描可选图面排版关注项，返回纯 JSON 局部坐标视口及裁切槽位。"""
+    clearance = validate_clearance_mil(clearance_mil)
+    options = {} if clearance_mil is None else {"clearance_mil": clearance}
     validated = service_function(validate_project_path)(project_path)
     parsed = service_function(parse_eprj3_project)(validated)
     health = parsed.get("project_health") or {}
@@ -509,7 +518,7 @@ def run_layout_check(project_path: str, kind: str = "sch") -> dict[str, Any]:
             "kind": kind,
             "incomplete": True,
             "has_pcb": False,
-            "layout_check": resolve_service_attr("_empty_layout", _empty_layout)(),
+            "layout_check": resolve_service_attr("_empty_layout", _empty_layout)(**options),
             "pcb_skipped": True,
             "items": [],
             "message": "缺少原理图文件，无法执行图面坐标扫描。",
@@ -520,7 +529,8 @@ def run_layout_check(project_path: str, kind: str = "sch") -> dict[str, Any]:
     crop_region = service_function(_build_crop_region)
 
     if kind == "pcb":
-        lc = service_function(_web_layout_result)(validated, bool(parsed.get("has_pcb") or health.get("has_pcb")))
+        has_pcb = bool(parsed.get("has_pcb") or health.get("has_pcb"))
+        lc = service_function(_web_layout_result)(validated, has_pcb, **options)
         items = []
         response = dict(ok=True, kind=kind, has_pcb=lc["has_pcb"], pcb_skipped=lc["pcb_skipped"],
                         layout_check=lc, items=items)
