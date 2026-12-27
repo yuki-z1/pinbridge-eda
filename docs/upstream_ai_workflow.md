@@ -1,0 +1,131 @@
+# PinBridge-EDA 与 AI 画板工具的互补工作流
+
+同一份原理图，为什么上游电气规则检查通过，PinBridge 仍会打回？在这次故障对照中，主控与调试排针共用 `Nrst`，复位按键和阻容共用 `NRST`。两边各有连接点，也都符合上游输入。PinBridge 比对网名后发现大小写冲突，阻止生成改版补丁。设计者核对端点、统一标签后，复位电路才重新接到主控。
+
+**这个断网是人为注入的。** 上游初稿真实命中的是封装缺失。下文分开记录两条路径，避免把故障对照计入自然发现。
+
+> **分工与来源**
+>
+> PinBridge-EDA 不自研画板。上游工具负责出图和改图，PinBridge 只读工程，恢复网表、检查 L4 引脚约束、出具返工单、复核改版并生成固件草稿。
+>
+> 本次上游出题人 [easyeda/easyeda-eprj3-skill](https://github.com/easyeda/easyeda-eprj3-skill) 为**第三方独立开源项目，非本项目自研、非嘉立创 / EasyEDA 官方出品**。版本 v2.2.11，提交 `acb1ed3`，MIT License，`Copyright (c) 2026 easyeda-eprj3-skill contributors`。仅仓外联用，详见[第三方声明](../THIRD_PARTY_NOTICES.md)。
+
+## 如何选择接入路线
+
+三条路线共用同一个交接点。上游保存含 `sch/` 的完整工程，PinBridge 读取工程并返回 `repair_brief`。只把脱敏后的 `prompt_markdown` 交回上游，完整分析 JSON 可能含本机路径。先解决 P0，再由设计者判断 P1。上游每次另存新版，PinBridge 比较差异并重新体检。
+
+### 路线 A · 官方 Agent 开放 MCP 或 Skill 时直接接入
+
+如果宿主允许注册本地工具，使用下方 [stdio MCP 配置](../extensions/easyeda-pro/mcp_config.template.json)，或加载 [PinBridge Skill](../skills/pinbridge-eda/SKILL.md)。这条路线取决于宿主开放能力，本次未验证官方客户端接入。
+
+```json
+{
+  "mcpServers": {
+    "pinbridge-eda": {
+      "command": "<PYTHON_EXECUTABLE>",
+      "args": ["-B", "-m", "pinbridge_eda", "mcp"],
+      "env": { "PYTHONPATH": "<PINBRIDGE_REPO_ROOT>/src" }
+    }
+  }
+}
+```
+
+将占位符分别替换为本机 Python 解释器和仓库根目录。调用 `pinbridge_analyze` 时设置 `include_repair_brief: true`。宿主按返工单修改自己的设计输入，再交给 PinBridge 复查。
+
+### 路线 B · 封闭客户端通过本地工作台交接
+
+如果客户端只开放扩展入口，可在扩展广场允许的扩展环境中接入[轻量桥接模块](../extensions/easyeda-pro/pinbridge_local_bridge.mjs)。本仓提供回环地址客户端骨架，未验证商店上架或客户端私有接口。工作台使用同一台机器的回环地址，扩展侧可按下例提交已保存的工程。
+
+```js
+import { PinBridgeLocalClient } from "./pinbridge_local_bridge.mjs"
+const client = new PinBridgeLocalClient({ baseUrl: "http://127.0.0.1:8765" })
+await client.analyze("<PROJECT_DIR>", { live: false })
+```
+
+没有扩展时也可直接在工作台「电路体检」页选择工程，点击「复制画板返工单」，粘贴给画板 Agent。桥接与手动交接均由上游负责保存修改。
+
+### 路线 C · 通用编程宿主并排挂载两个工具
+
+在支持 MCP 或 `SKILL.md` 的通用宿主中，将第三方 Skill 独立放在仓外。宿主加载它的 `SKILL.md` 或调用其离线脚本。PinBridge 侧可复用路线 A 的 MCP 配置，也可加载本仓 Skill 走 CLI。本次采用 Codex 交互宿主与本地 CLI，未调用模型评测接口。
+
+```powershell
+$py = "<PYTHON_EXECUTABLE>"
+$env:PYTHONPATH = "<PINBRIDGE_REPO_ROOT>/src"
+$upstream = "<UPSTREAM_SKILL_ROOT>"
+$work = "<WORK_DIR>"
+node "$upstream/scripts/build.js" --design "$work/v1_design.json" --dir "$work/v1_board" --geometry
+# 由上游按实际引脚坐标补齐原理图，再预检和构建。
+node "$upstream/scripts/build.js" --design "$work/v1_design.json" --dir "$work/v1_board" --plan
+node "$upstream/scripts/build.js" --design "$work/v1_design.json" --dir "$work/v1_board" --schematic-only --report "$work/v1_build.json"
+& $py -m pinbridge_eda analyze "$work/v1_board" --compact --json --repair-brief
+```
+
+`$work` 用于独立保存各版输入、工程与输出。示例假定上游已在其中准备好自己的 `v1_design.json`，顶层关闭 PCB，仅用内联或预设符号，显式标明引脚来源。每一步成功后再进行下一步。可向宿主下达这样的返工指令。
+
+> 先核对返工单中每个 P0 的位号、脚号和网名。确认属于同一网络后才统一标签。逐项说明 P1 的处理决定，保留无关连接。另存 V2，提交新工程供差异复核，不要覆盖 V1。
+
+## 路线 C 实测账本
+
+2026-12-27，宿主从温湿度与状态指示板的自然语言需求开始，未预先指定立创料号清单。以下是一次交互式工程验证，独立于模型横向评测，不计入厂商数、Pass@1 或成本。
+
+### 1. 上游出图，PinBridge 确认工程范围
+
+上游设计使用 `pcb: false`、内联及预设符号，主控以 `pinoutSource` 标明离线定义。先用 `build.js --geometry` 取得 `sheetAt`，再补齐符号位置、导线和电源标记。通过 `--plan` 后用 `--schematic-only --report` 输出单页原理图。没有调用客户端器件库。
+
+PinBridge 读到 **20 个器件、12 个网络**。U1 为 `STM32F103C8T6`，符号共 48 脚，17 脚已连接，其中 8 脚为非电源信号。图中有 3.3 V 稳压与去耦、SWD、按键阻容复位、电源灯、状态灯、用户按键和四针 I²C 温湿度模块接口。传感器本体在板外。
+
+### 2. 初稿和故障副本分别体检
+
+| 输入 | 网络数 | `status` | `ready_for_firmware` | `p0_count` | `p1_count` |
+| --- | ---: | --- | --- | ---: | ---: |
+| 上游初稿真实命中 · V1 | 12 | `warning_only` | `true` | 0 | 1 |
+| 人为注入故障回归对照 · V1 副本 | 13 | `blocked` | `false` | 1 | 1 |
+| 照单返工 · V2 | 12 | `pass` | `true` | 0 | 0 |
+
+- **初稿真实命中**。原理图模式没有提供封装，`MISSING_FOOTPRINT` 汇总为一条 P1，列出全部 20 个位号。它不阻断固件草稿，本次选择补齐封装属性。
+- **人为注入故障回归对照**。仅在副本中把 U1.7 和 J2.5 的网络及对应导线标签改为 `Nrst`，SW1、R1、C1 保持 `NRST`。上游离线 ERC 仍为 0 错误，PinBridge 报 `NET_CASE_MISMATCH`，要求先核实两组端点。返工时把前两处恢复为 `NRST`，并执行同一项封装补录。
+- **L4 分账**。三次 `stm32_generic` 均检查 8 脚，0 错误、0 警告。此次硬阻断来自原理图网名诊断。L4 没有命中，仍需人工核对复用、电平和封装。
+
+### 3. 核对实际改动与补丁
+
+```powershell
+& $py -m pinbridge_eda diff "$work/v1_board" "$work/v2_board" --out "$work/step3_diff" --json
+& $py -m pinbridge_eda diff "$work/v1_fault_demo" "$work/v2_board" --out "$work/step3b_fault_to_v2_diff" --json
+```
+
+按 `summary_counts` 的六项统计对照，高危换脚从换脚中单列，不把各列相加。
+
+| 对比 | 器件变更 | 主控引脚变更 | 信号换脚 | 网络变更 | 告警 | 高危换脚 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| V1 → V2 | 20 | 0 | 0 | 0 | 0 | 0 |
+| 故障副本 → V2 | 20 | 1 | 0 | 2 | 2 | 0 |
+
+两组均为 20 项封装变化，料号失配、料号变化、阻容值变化和忽略的纯位移均为 0。两组 `mcu_change.replaced` 都为 `true`，对照明细可见 U1 型号未变，变化的是空封装补为 `LQFP-48_L10.7-W10.7-P0.50`。该名称来自上游预设，尺寸和焊盘仍须核对。
+
+**正常路径**生成 `diff_report.md` 和 `board_pins.patch`，只替换头文件中的一行主控封装注释（+1 / −1）。在 V1 头文件副本上执行 `git apply --check` 和实际应用后，与独立生成的 V2 头文件逐字节相同。按 V2 网表复验覆盖 8/8，级别为 `compiled`。
+
+**故障路径**中 U1.7 的网名改变，`Nrst` 被删除，`NRST` 补回 J2.5 和 U1.7。两条告警为 `NET_CASE_MISMATCH` 和 `PATCH_BLOCKED`。旧版含 P0，工具只出差异报告和摘要，不出补丁。应直接基于复检后的 V2 生成草稿。
+
+### 4. 复检、生成与编译
+
+```powershell
+& $py -m pinbridge_eda analyze "$work/v2_board" --compact --json --repair-brief
+& $py -m pinbridge_eda generate "$work/v2_board" --out "$work/step4_firmware" --json
+& $py -m pinbridge_eda verify "$work/v2_board" --header "$work/step4_firmware/board_pins.h" --source "$work/step4_firmware/bringup_test.c" --json
+```
+
+`generate` 以通用 HAL 生成 `board_pins.h`、`bringup_test.c`、`report.md`。独立 `verify` 返回 `ok=true`，`verification.signal_coverage=1.0`（8/8，100%），`verification.errors` 和 `syntax_check.errors` 均为空数组。宿主 `sdcc` 实际参与编译，`verification_level=compiled`。编译器仍报告优化、不可达代码和空翻译单元警告。未绑定的 HAL 桩返回 `PINBRIDGE_ERR_NOT_IMPLEMENTED`。
+
+### 5. 对照连接预演和返工单
+
+`pinout_preview` 的 8 个节点分为 2 个普通外设、2 个总线脚和 4 个保护脚。PA0 经 R3 驱动 LED2，高有效。PA1 的 SW2 接地，低有效，需内部上拉。PB6、PB7 经 R4、R5 上拉，按开漏使用。NRST、SWDIO、SWCLK、BOOT0 保留专用角色。
+
+SVG 视区为 1040 × 364，卡片为 316 × 42。逐节点核对坐标、锁图标和文字，最长卡片行 19 个字符，按每字符一个字号宽度估算未越界，卡片无相交。中央封装长名有省略号，完整名称见分析结果。检查范围是 SVG 结构和尺寸，未逐浏览器核对字体渲染。
+
+演练推动了两处小修复。返工单原先给复位网冲突举了无关电源网改名示例，现提示先确认端点和设计意图。直连地的 BOOT0 原先继承共地 LED 和按键的相反极性，现只提示直连 GND 和核对启动电平，保留同网连接。两项均以合成测试覆盖，复跑后上述分级和计数不变。
+
+## 验证边界
+
+**草稿可生成 ≠ 硬件可安全通电。** `power_on_review.status` 仍为 `manual_review_required`。上游三版离线版面检查各有 35 条 `L010` 线端提醒，需逐一复核同名短线。返工单清零仅覆盖 PinBridge 当前检查项。
+
+本次为纯离线原理图模式，未唤醒 `lceda-pro.exe`、未生成完整 PCB 走线，未做客户端原生 ERC/DRC。未联网核验原厂数据手册，待人工确认。未进行目标芯片烧录/打样/实物上电验证。须另核主控与稳压器脚位、封装焊盘、去耦和回流、接口电平、上拉及掉电反灌风险。

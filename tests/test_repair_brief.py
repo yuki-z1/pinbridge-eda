@@ -19,6 +19,7 @@ from pinbridge_eda.diff_engine import write_diff_bundle
 from pinbridge_eda.firmware.storage_and_gate import translate_drc_violations
 from pinbridge_eda.hal_adapters import write_hal_file_protected
 from pinbridge_eda.repair_brief import _safe_basename, _sanitize_text, build_repair_brief
+from pinbridge_eda.topology.polarity_analyzer import _analyze_pin_polarity
 from pinbridge_eda.topology_engine import analyze_project
 from pinbridge_eda.web.services.analysis_pcb import run_analyze
 
@@ -60,6 +61,32 @@ class RepairBriefTests(unittest.TestCase):
         self.assertEqual(issue["targets"], expected["highlight_targets"])
         self.assertEqual(issue["fix_hint_zh"], expected["fix_hint_zh"])
         self.assertIn("NET_TYPO_SUSPECT", {i["code"] for i in rb["p1_warnings"]})
+
+    def test_reset_net_case_brief_avoids_unrelated_power_example(self):
+        issue = {"severity": "error", "code": "NET_CASE_MISMATCH",
+                 "targets": ["NRST", "Nrst"], "message": "复位网大小写冲突"}
+        brief = build_repair_brief({"component_count": 2, "diagnostics": {"issues": [issue]}})
+        self.assertFalse(brief["ready_for_firmware"])
+        self.assertEqual(brief["p0_blockers"][0]["targets"], ["NRST", "Nrst"])
+        self.assertIn("统一", brief["p0_blockers"][0]["fix_hint_zh"])
+        self.assertNotIn("VCC_3V3", brief["prompt_markdown"])
+
+    def test_boot_strap_does_not_inherit_shared_rail_switch_polarity(self):
+        pin = {"pin_num": "44", "pin_name": "BOOT0"}
+        for rail, other in (("GND", "VCC_3V3"), ("VCC_3V3", "GND"), ("BOOT0_3V3", "GND")):
+            with self.subTest(rail=rail):
+                switch = {"id": "sw", "designator": "SW1", "pins": [
+                    {"pin_num": "1", "net": rail}, {"pin_num": "2", "net": other}]}
+                topology = {"components": {"sw": switch},
+                            "nets": {rail: {"pins": [{"comp_id": "sw", "pin_num": "1"}]}}}
+                summary, hints = _analyze_pin_polarity(pin, rail, "RESET_BOOT", {"u"}, topology, {})
+                if rail == "BOOT0_3V3":
+                    self.assertIn("SW1", summary)
+                    self.assertIn("active_low", hints)
+                    continue
+                self.assertIn(rail, summary)
+                self.assertNotIn("SW1", summary)
+                self.assertEqual(hints, [])
 
     def test_orphan_and_missing_schematic_not_double_counted(self):
         for health in ({"is_orphan_index": True}, {"status": "incomplete", "has_schematics": True},
