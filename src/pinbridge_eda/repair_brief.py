@@ -7,6 +7,7 @@ from typing import Any
 
 from .firmware.storage_and_gate import translate_drc_violations
 from .l4_pin_constraints import evaluate_l4_pin_constraints
+from .sch_layout_rules import SCH_OUT_OF_FRAME_CODE, SCH_SYMBOL_OVERLAP_CODE
 
 
 _DISCLAIMER = (
@@ -15,6 +16,10 @@ _DISCLAIMER = (
     "本工具不担保任何物理或电气安全，不替代原厂数据手册核验与原生 ERC/DRC。"
 )
 _HEALTH_CODES = {"ORPHAN_INDEX_FILE", "MISSING_SCHEMATIC_FILES", "EMPTY_SCHEMATIC"}
+_SCH_LAYOUT_HINTS = {
+    SCH_SYMBOL_OVERLAP_CODE: "拉开相邻符号，检查网名、位号和导线端点是否清晰可辨。",
+    SCH_OUT_OF_FRAME_CODE: "将越界对象移回图框或更换合适的图框，核对整页导出结果。",
+}
 _PCB_DEEP_HINTS = {
     "PCB_CLEARANCE_RISK": "核对异网焊盘与走线，移开冲突铜箔或改层，按板厂间距规则重跑原生 DRC。",
     "PCB_EDGE_CLEARANCE": "复核板框、开槽与机械公差，按板厂要求为焊盘和过孔留出退让距离。",
@@ -112,6 +117,10 @@ def _diagnostic_items(issues: list[dict[str, Any]], source: str) -> list[dict[st
         # 通用诊断中的电源网示例不能当成其他信号网的改名指令。
         if item["code"] == "NET_CASE_MISMATCH" and "VCC_3V3" not in item["targets"]:
             item["fix_hint_zh"] = "先核对所列网络的端点与设计意图。同一网络统一标签拼写和大小写，独立网络改用可区分的名称。"
+        if source == "diagnostics" and item["code"] in _SCH_LAYOUT_HINTS:
+            item["fix_hint_zh"] = _text(issue.get("fix_hint_zh") or _SCH_LAYOUT_HINTS[item["code"]])
+            if issue.get("sheet"):
+                item["sheet"] = _text(issue["sheet"])
         if source == "pcb_layout":
             item.update(side=_text(issue.get("side")), components=_strings(issue.get("components")),
                         pad_nums=_strings(issue.get("pad_nums")))
@@ -129,6 +138,8 @@ def _pin_item(hit: dict[str, Any], ref: str) -> dict[str, Any]:
 
 def _format_item(item: dict[str, Any]) -> str:
     locations = list(item.get("targets") or [])
+    if item.get("sheet"):
+        locations.insert(0, "图页 " + item["sheet"])
     if item.get("file"):
         locations.append(item["file"] + (f":{item['line']}" if item["line"] else ""))
     if item.get("pin_name"):

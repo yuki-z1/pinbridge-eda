@@ -23,7 +23,7 @@ class PagesDemoTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "site"
             cls.outputs = []
-            for seed in ("1", "97"):
+            for seed in ("1", "42"):
                 result = subprocess.run(
                     [sys.executable, str(BUILD), "--output-dir", str(target)],
                     cwd=directory, capture_output=True, encoding="utf-8", timeout=90,
@@ -41,6 +41,7 @@ class PagesDemoTests(unittest.TestCase):
 
     def test_repeat_build_matches_committed_site(self):
         self.assertEqual(self.outputs[0], self.outputs[1])
+        self.assertNotIn(b"\r", self.outputs[0])
         self.assertEqual([p.name for p in SITE.iterdir()], ["index.html"])
         self.assertEqual(self.page, (SITE / "index.html").read_text(encoding="utf-8"))
 
@@ -57,7 +58,8 @@ class PagesDemoTests(unittest.TestCase):
         self.assertIsNone(re.search(r"(?:零|0)\s*幻觉|AI\s*增强|绝对安全|一键上电|全球首创", self.page, re.I))
 
     def test_no_cdn_or_runtime_requests(self):
-        self.assertIn("default-src 'none'", self.page)
+        self.assertIn('content="default-src \'none\'; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'; '
+                      'base-uri \'none\'; form-action \'none\'"', self.page)
         self.assertIsNone(re.search(r"(?i)\bsrc\s*=|@import|url\s*\((?!#)|\bfetch\s*\(|"
                                     r"XMLHttpRequest|WebSocket|<link\b|(?:href|src)=['\x22]//", self.page))
         for url in re.findall(r"https?://[^\s\x22<>]+", self.page):
@@ -81,7 +83,12 @@ class PagesDemoTests(unittest.TestCase):
         for label in ("个人独立开源参赛作品（MIT）· 非嘉立创/EasyEDA 官方出品",
                       "在线只读交互展台 · 零安装体验", "11.3 MB", "/releases/latest"):
             self.assertIn(label, self.page)
-        self.assertEqual(len(self.pre("commands").splitlines()), 3)
+        commands = self.pre("commands").splitlines()
+        self.assertEqual(len(commands), 4)
+        self.assertEqual(commands[0], "pip install pinbridge-eda")
+        self.assertEqual(self.page.count(commands[0]), 1)
+        self.assertIn('href="#quickstart"', self.page)
+        self.assertIn('id="quickstart"', self.page)
 
     def test_normal_board_and_five_adapters(self):
         self.assertIn("14/14", self.page)
@@ -142,6 +149,28 @@ class PagesDemoTests(unittest.TestCase):
             self.assertIn(token, self.pre("report"))
         self.assertIn("仅输出 report.md", self.page)
 
+    def test_repair_switcher_and_prompts(self):
+        panel = self.page.split('id="fault"')[1].split("</section>")[0]
+        self.assertIn('class="switcher repair"', panel)
+        self.assertIn("repair_brief", panel)
+        for key, p0, p1, codes in (
+            ("02", 3, 7, ["PARSE_WARNING", "NET_CASE_MISMATCH", "DUPLICATE_DESIGNATOR", "SINGLE_PIN_NET"]),
+            ("04", 1, 2, ["PCB_CLEARANCE_RISK", "PCB_COMPONENT_OVERLAP_SUSPECT", "PCB_SILKSCREEN_ON_PAD"]),
+        ):
+            self.assertIn(f'data-view="brief-{key}"', panel)
+            self.assertIn(f'data-copy="prompt-{key}"', panel)
+            view = panel.split(f'id="brief-{key}"')[1].split("<pre")[0]
+            self.assertIn(f"P0 · {p0}", view)
+            self.assertIn(f"P1 · {p1}", view)
+            self.assertEqual(view.count("<li>"), p0 + p1)
+            self.assertIn("blocked", view)
+            prompt = self.pre("prompt-" + key)
+            self.assertTrue(prompt.startswith("# 画板返工单\n"))
+            self.assertIn("不替代原厂数据手册核验与原生 ERC/DRC", prompt)
+            for code in codes:
+                self.assertIn(code, view)
+                self.assertIn(f"[{code}]", prompt)
+
     def test_revision_patch(self):
         for token in ("FOOTPRINT_LCSC_MISMATCH", "C2286", "PA0 → PA1", "ticket", "Unified Diff",
                       'class="del">--- a/board_pins.h', 'class="add">+++ b/board_pins.h', "@@"):
@@ -163,7 +192,8 @@ class PagesDemoTests(unittest.TestCase):
         self.assertIn('data-copy="doctor-cmd"', self.page)
         footer = self.page.split("<footer>")[1].split("</footer>")[0]
         for token in ("pinbridge doctor", "零弹窗", "不拉起 lceda-pro", "MCP stdio",
-                      "topology/", "web/services/", "firmware/", "6 套公开样例", "L4"):
+                      "topology/", "web/services/", "firmware/", "web/static/app*.js", "8 模块",
+                      "33 个模块", "6 套公开样例", "L4"):
             self.assertIn(token, footer)
         self.assertRegex(footer, r"\d+\s*项单测")
 
@@ -180,6 +210,60 @@ class PagesDemoTests(unittest.TestCase):
             self.assertIn(token, self.page)
         for view in ("overview", "crop1", "crop2"):
             self.assertIn("<svg ", self.page.split(f'id="{view}"')[1].split("</div>")[0])
+
+    def test_svg_safety_and_overview_marker_scope(self):
+        self.assertEqual(self.page.count("<script"), 1)
+        depth = 0
+        for token in re.split(r"(<svg\b[^>]*>|</svg>)", self.page):
+            if token.startswith("<svg"):
+                depth += 1
+            if depth:
+                self.assertNotRegex(token, r"(?i)<script|\b(?:xmlns|id|on\w+|href|src)\s*=|url\s*\(")
+            if token == "</svg>":
+                depth -= 1
+        self.assertEqual(depth, 0)
+        self.assertIn("document.querySelector('#overview svg svg')", self.page)
+        self.assertIn("document.querySelectorAll('#pcb .pcb button[data-x]')", self.page)
+        self.assertEqual(re.findall(r'data-view="([^"]+)" data-x=', self.page), ["crop1", "crop2"])
+        overview = self.page.split('id="overview"')[1].split("</div>")[0]
+        self.assertGreaterEqual(overview.count("<svg "), 2)
+
+    def test_deep_rules_and_crop(self):
+        panel = self.page.split('id="pcb"')[1].split("</section>")[0]
+        body = panel.split('<table class="deep-rules">')[1].split("<tbody>")[1].split("</tbody>")[0]
+        self.assertEqual(body.count("<tr>"), 7)
+        for rule in ("CLEARANCE_RISK", "UNROUTED_NET", "DRILL_RING_RISK", "EDGE_CLEARANCE",
+                     "POWER_TRACE_THIN", "DECOUPLING_TOO_FAR", "CRYSTAL_TOO_FAR"):
+            self.assertIn("PCB_" + rule, body)
+        self.assertIn("4.5 / 4.0 mil", body)
+        self.assertIn("PCB_CLEARANCE_RISK</td><td>P0</td><td>1</td>", body)
+        for text in ("C3.1", "NRST", "-3.0 mil", "-0.0762 mm", "<figure><svg ", "DEEP #1"):
+            self.assertIn(text, panel)
+
+    def test_schematic_demo_findings(self):
+        panel = self.page.split('id="pcb"')[1].split("</section>")[0]
+        for text in ("2 项原理图图面检查", "SCH_SYMBOL_OVERLAP", "SCH_OUT_OF_FRAME", "KEY_UP",
+                     "5.39", "1170 × 825", "1 个器件、1 个端口越界", "0 误报", "不阻断固件草稿生成"):
+            self.assertIn(text, panel)
+
+    def test_open_hardware_entries_and_totals(self):
+        panel = self.page.split('id="evidence"')[1].split('id="open-hardware"')[1].split("</article>")[0]
+        self.assertIn('<div class="scroll"><table class="hardware">', panel)
+        body = panel.split("<tbody>")[1].split("</tbody>")[0]
+        self.assertNotIn("<a ", body)
+        rows = [re.findall(r"<td>(.*?)</td>", row) for row in re.findall(r"<tr>(.*?)</tr>", body)]
+        self.assertEqual(len(rows), 17)
+        self.assertEqual([r[0] for r in rows[9:11]], ["10 默认", "10 切板"])
+        self.assertEqual(len({r[0].split()[0] for r in rows}), 16)
+        self.assertEqual({r[2] for r in rows}, {"Apache-2.0", "MIT", "CERN-OHL-P-2.0"})
+        for row in rows:
+            self.assertRegex(row[8], r"^[\w.-]+/[\w.-]+$")
+        self.assertEqual(max(float(v) for row in rows for v in row[3].split("/")), 1921.2)
+        totals = [sum(int(r[6].split("/")[i]) for r in rows) for i in (0, 1)]
+        self.assertEqual(totals, [318, 61])
+        for text in ("16/16", "17 入口", "零崩溃", "1.9212s", "断路误报", "破环误报",
+                     "4.5 → 4.0 mil", f"{totals[0]} → {totals[1]}"):
+            self.assertIn(text, panel)
 
     def test_separate_evidence_tables(self):
         for token in ("STM32F103C8T6", "CH32V203C8T6", "L5-compile", "STC89C52RC", "L6",

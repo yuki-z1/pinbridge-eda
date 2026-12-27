@@ -31,6 +31,7 @@ from pinbridge_eda.topology_engine import analyze_project
 from pinbridge_eda.pin_overrides import apply_pin_overrides_to_analysis, build_pin_review_rows, normalize_project_key
 from pinbridge_eda.pinout_preview import build_pinout_preview
 from pinbridge_eda.repair_brief import build_repair_brief
+from pinbridge_eda.sch_layout_rules import SCH_OUT_OF_FRAME_CODE, SCH_SYMBOL_OVERLAP_CODE, check_schematic_layout
 from pinbridge_eda.web.storage import load_models_store, load_pin_overrides, record_recent_project
 
 from ._facade_deps import resolve_service_attr, service_function
@@ -78,6 +79,10 @@ def _split_diag_title_and_why(
 ) -> tuple[str, str]:
     """将诊断条目拆分为简洁短标题与通俗危害原因，彻底消除标题与正文复读。"""
     joined = ", ".join(targets[:3])
+    if code == SCH_SYMBOL_OVERLAP_CODE:
+        return "原理图符号疑似重叠", summary_zh
+    if code == SCH_OUT_OF_FRAME_CODE:
+        return "原理图对象越出图框", summary_zh
     if code == "NET_CASE_MISMATCH":
         title = f"网络名大小写不一致：{joined}" if joined else "网络名大小写不一致（高危假连接）"
         why = (
@@ -563,7 +568,6 @@ def run_layout_check(project_path: str, kind: str = "sch", *, clearance_mil: flo
     items: list[dict[str, Any]] = []
     sch_by_name: dict[str, dict[str, Any]] = {}
     floating_hits: list[dict[str, Any]] = []
-    coord_buckets: dict[tuple[str, int, int], list[dict[str, Any]]] = {}
     missing_fp: list[dict[str, Any]] = []
 
     for sch in schematics:
@@ -586,14 +590,8 @@ def run_layout_check(project_path: str, kind: str = "sch", *, clearance_mil: flo
                 continue
             cx = float(comp.get("x") or 0.0)
             cy = float(comp.get("y") or 0.0)
-            bucket_key = (sname, int(round(cx / 5.0)), int(round(cy / 5.0)))
-            coord_buckets.setdefault(bucket_key, []).append({"des": des, "x": cx, "y": cy})
             if not comp.get("footprint"):
                 missing_fp.append({"sheet": sname, "des": des, "x": cx, "y": cy})
-
-    overlaps = [
-        (k, v) for k, v in coord_buckets.items() if len({item["des"] for item in v}) > 1
-    ]
 
     if floating_hits:
         first = floating_hits[0]
@@ -617,29 +615,26 @@ def run_layout_check(project_path: str, kind: str = "sch", *, clearance_mil: flo
                 "target_type": "net",
             }
         )
-    if overlaps:
-        (sname, _bx, _by), refs = overlaps[0]
-        target_sch = sch_by_name.get(sname, first_sch)
-        ref_names = sorted({r["des"] for r in refs})
-        cx, cy = refs[0]["x"], refs[0]["y"]
-        items.append(
-            {
-                "id": "sch_overlap",
-                "name": "器件坐标距离过近或重叠",
-                "severity": "warn",
-                "hits": len(overlaps),
-                "rule": "同图页器件原点间距 < 5 单位",
-                "what": f"图页 {sname} 中 {', '.join(ref_names[:4])} 坐标重合或过近，容易导致位号重叠。",
-                "fix": "适当拉开相邻器件间距，避免位号文字互遮。",
-                "crop_image_url": None,
-                "crop_svg": None,
-                "crop_region": crop_region(target_sch, cx, cy, ref_names[0]),
-                "crop_coord": f"({cx:.1f}, {cy:.1f})",
-                "crop_layer": f"原理图 · {sname}",
-                "target_ref": ref_names[0],
-                "target_type": "component",
-            }
-        )
+    findings = check_schematic_layout(parsed)
+    for rule, key, name in (
+        (SCH_SYMBOL_OVERLAP_CODE, "sch_overlap", "原理图符号疑似重叠"),
+        (SCH_OUT_OF_FRAME_CODE, "sch_out_of_frame", "原理图对象越出图框"),
+    ):
+        matches = [issue for issue in findings if issue["code"] == rule]
+        if not matches:
+            continue
+        first = matches[0]
+        target_sch = schematics[first["sheet_index"]]
+        cx, cy = first["coords"]["x"], first["coords"]["y"]
+        kind = first.get("kind") or first["samples"][0]["kind"]
+        ref = first["targets"][0]
+        items.append(dict(
+            id=key, name=name, severity="warn", rule=rule, what=first["message"], fix=first["fix_hint_zh"],
+            hits=sum(issue.get("out_of_frame_count", 1) for issue in matches),
+            crop_image_url=None, crop_svg=None, crop_region=crop_region(target_sch, cx, cy, ref),
+            crop_coord=f"({cx}, {cy})", crop_layer=f"原理图 · {first['sheet']}",
+            target_ref=ref, target_type="net" if kind == "net_flag" else "component",
+        ))
     if missing_fp:
         first_fp = missing_fp[0]
         target_sch = sch_by_name.get(first_fp["sheet"], first_sch)
