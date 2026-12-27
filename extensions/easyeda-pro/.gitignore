@@ -1,0 +1,4 @@
+# This extension ships its authored IIFE directly.
+!dist/
+dist/*
+!dist/index.js

@@ -39,6 +39,7 @@ jobs:
             node --check "$script"
           done
           node --check extensions/easyeda-pro/pinbridge_local_bridge.mjs
+          node --check extensions/easyeda-pro/dist/index.js
       - name: Check Pages byte for byte
         run: |
           python scripts/build_pages_demo.py --output "$RUNNER_TEMP/pages"
