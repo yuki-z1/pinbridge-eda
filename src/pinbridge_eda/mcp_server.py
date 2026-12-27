@@ -24,6 +24,7 @@ from pinbridge_eda.firmware_gen import (
 from pinbridge_eda.hal_adapters import SUPPORTED_HAL_TARGETS
 from pinbridge_eda.l4_pin_constraints import evaluate_l4_pin_constraints
 from pinbridge_eda.pcb_layout import inspect_and_render_pcb_layout
+from pinbridge_eda.repair_brief import build_repair_brief
 from pinbridge_eda.topology_engine import analyze_project
 from pinbridge_eda.verifier import (
     check_c_syntax,
@@ -174,6 +175,10 @@ def _tool_definitions() -> list[dict[str, Any]]:
                     "mode": {"type": "string", "enum": ["compact", "review", "full"], "default": "compact"},
                     "mcu": {"type": "string", "description": "可选手动指定主控位号"},
                     "board": {"type": "string", "description": "多板工程中可选板名"},
+                    "include_repair_brief": {
+                        "type": "boolean", "default": False,
+                        "description": "是否附加脱敏结构化上游画板返工单 repair_brief",
+                    },
                 },
                 "required": ["project_path"],
                 "additionalProperties": False,
@@ -424,6 +429,7 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 raise McpProtocolError(JSONRPC_INVALID_PARAMS, f"非法 mode 参数: {mode}")
             mcu = _opt_str(args, "mcu")
             board = _opt_str(args, "board")
+            include_repair_brief = _opt_bool(args, "include_repair_brief")
             analysis = analyze_project(
                 proj,
                 mcu_designator=mcu,
@@ -438,6 +444,8 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 "l4_constraints": l4,
                 "l4_summary": _build_l4_summary(l4),
             }
+            if include_repair_brief:
+                payload["repair_brief"] = build_repair_brief({**analysis, "l4_constraints": l4})
             if mode in {"compact", "review"}:
                 payload = _compact_analyze_payload(payload, keep_review=(mode == "review"))
             return payload

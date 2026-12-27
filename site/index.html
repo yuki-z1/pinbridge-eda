@@ -1132,6 +1132,11 @@ void pinbridge_delay_ms(unsigned int ms) {
             "board": {
               "type": "string",
               "description": "多板工程中可选板名"
+            },
+            "include_repair_brief": {
+              "type": "boolean",
+              "default": false,
+              "description": "是否附加脱敏结构化上游画板返工单 repair_brief"
             }
           },
           "required": [

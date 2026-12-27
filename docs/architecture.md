@@ -57,6 +57,16 @@
 4. **固件生成**：使用本地模板或按需调用模型生成 `board_pins.h`、最小自检固件与人话解读报告，并经过确定性一致性断言。
 5. **编辑器联动验收（可选）**：将异常器件或关注外设的 `primitiveId` 传给 `SCH_SelectControl.doSelectPrimitives()` / `doCrossProbeSelect()`，在嘉立创EDA 画布中实时高亮定位。
 
+### 画板返工单
+
+`repair_brief.build_repair_brief(analysis, layout_check=...)` 读取原始网表，不修改输入。CLI 与 MCP 在压缩 `peers` 前计算 L4 约束。工作台先规范化工程名称，再将原始分析和本次 PCB 初筛交给同一函数。引脚确认副本仍用于连接预演。
+
+- 工程缺件、空原理图、解析告警、诊断错误和 L4 错误进入 P0。代表相同工程状态的解析告警不重复计数。诊断和 L4 提醒、有效 PCB 的渲染失败及布局问题进入 P1。
+- 状态依次判定为 `blocked`、`warning_only` 或 `pass`。无 P0 且原理图有效、有器件时，`ready_for_firmware` 为真。实际生成还需识别主控，硬件放行仍需独立复核。
+- CLI `analyze --repair-brief` 只打印 Markdown，搭配 `--json` 时在顶层附加 `repair_brief`。MCP `pinbridge_analyze` 通过 `include_repair_brief=true` 启用。工作台 `/api/analyze` 始终返回返工单，复制按钮只取 `prompt_markdown`。脱敏范围限于返工单字段。
+
+Diff、PCB 与 HAL 在创建输出目录前用 `_guard_output_path` 检查路径。Diff 预检所有计划写入的文件，PCB 预检总览与实际裁剪图并在落盘前复查，HAL 对手改文件的 `.new` 目标单独检查。
+
 ## 4. 三大核心模块化架构（`topology/` + `web/services/` + `firmware/`）
 
 CLI、MCP 与工作台沿用原有 Python 导入路径。工作台由 `web/server.py` 接收请求，`web/service.py` 薄门面把业务处理交给 `web/services/`。生成固件时，服务通过 `firmware_gen.py` 薄门面调用 `firmware/`，复用拓扑分析与校验逻辑。
@@ -120,4 +130,4 @@ CLI、MCP 与工作台沿用原有 Python 导入路径。工作台由 `web/serve
 3. [`site/index.html`](../site/index.html) 内联 CSS、JavaScript 和 SVG。标签切换、局部图查看与复制均在浏览器内完成，无外部 CDN 或运行时 API 请求。页面只展示构建快照，不能分析访客工程。
 4. [CI](../.github/workflows/ci.yml) 使用 `--output`（等价于 `--output-dir`）指定临时目录，将新生成的 `index.html` 与仓库文件逐字节比较。样例或构建逻辑改变时需同步重建。CI 不负责发布。
 
-全量回归含 28 个测试模块，验收目标为 `560/560`。其中 `test_pinout_preview.py` 有 20 项，`test_pages_demo.py` 有 17 项。实测结果见[验收表](acceptance_matrix.md)。编译、链接与实板验证的适用范围见[已知限制](KNOWN_LIMITATIONS.md)。
+全量回归含 30 个测试模块共 600 项，验收目标为 `600/600`。其中 `test_repair_brief.py` 有 26 项，`test_packaging_and_bridge_shell.py` 有 6 项，`test_pinout_preview.py` 有 20 项，`test_pages_demo.py` 有 17 项。实测结果见[验收表](acceptance_matrix.md)。编译、链接与实板验证的适用范围见[已知限制](KNOWN_LIMITATIONS.md)。

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from pinbridge_eda.eprj3_parser import parse_eprj3_project
+from pinbridge_eda.firmware.storage_and_gate import _guard_output_path
 from pinbridge_eda.firmware_gen import render_board_pins_h
 from pinbridge_eda.topology.signal_rules import _pin_number_key as _pin_sort_key
 from pinbridge_eda.topology_engine import (
@@ -744,10 +745,13 @@ def write_diff_bundle(
     """执行语义 Diff 并将报告、JSON 摘要与可选 .patch 补丁写出到指定目录。"""
     diff_res = diff_projects(v1_path, v2_path, v1_header_path=v1_header_path, report_only=report_only, board=board)
     out_path = Path(out_dir)
-    out_path.mkdir(parents=True, exist_ok=True)
-
     report_file = out_path / "diff_report.md"
     summary_file = out_path / "diff_summary.json"
+    patch_file = out_path / "board_pins.patch" if not report_only and diff_res.get("header_patch") else None
+    for path in (out_path, report_file, summary_file, patch_file):
+        if path is not None:
+            _guard_output_path(path)
+    out_path.mkdir(parents=True, exist_ok=True)
     report_file.write_text(render_diff_markdown(diff_res), encoding="utf-8")
     summary_file.write_text(json.dumps(diff_res, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -755,8 +759,7 @@ def write_diff_bundle(
         "report": str(report_file),
         "summary": str(summary_file),
     }
-    if not report_only and diff_res.get("header_patch"):
-        patch_file = out_path / "board_pins.patch"
+    if patch_file is not None:
         patch_file.write_text(diff_res["header_patch"], encoding="utf-8")
         files["patch"] = str(patch_file)
 
