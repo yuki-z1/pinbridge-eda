@@ -243,7 +243,11 @@ class PinoutTests(unittest.TestCase):
             result = service.run_analyze(str(STM))
         load.assert_called_once()
         self.assertIs(result["analysis"], analysis)
-        self.assertEqual(analysis, self.stm)
+        self.assertEqual(analysis["project_name"], "示例1 · 正常开发板（STM32）")
+        self.assertEqual(
+            {k: v for k, v in analysis.items() if k != "project_name"},
+            {k: v for k, v in self.stm.items() if k != "project_name"},
+        )
         self.assertIn("低有效驱动 LED1", by_net(result["pinout_preview"], "LED_STATUS")["behavior_zh"])
         self.assertTrue(result["pin_review"]["has_saved_overrides"])
 

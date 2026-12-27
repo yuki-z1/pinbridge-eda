@@ -33,13 +33,16 @@ jobs:
           "$RUNNER_TEMP/verify-venv/bin/python" - <<'PY'
           import importlib.metadata
           import pathlib
+          import tomllib
           import zipfile
           import pinbridge_eda
           from pinbridge_eda import mcp_server
 
-          assert pinbridge_eda.__version__ == "0.2.1", pinbridge_eda.__version__
-          assert mcp_server.SERVER_VERSION == "0.2.1", mcp_server.SERVER_VERSION
-          assert importlib.metadata.version("pinbridge-eda") == "0.2.1"
+          with pathlib.Path("pyproject.toml").open("rb") as stream:
+              expected_version = tomllib.load(stream)["project"]["version"]
+          assert pinbridge_eda.__version__ == expected_version, pinbridge_eda.__version__
+          assert mcp_server.SERVER_VERSION == expected_version, mcp_server.SERVER_VERSION
+          assert importlib.metadata.version("pinbridge-eda") == expected_version
 
           reqs = importlib.metadata.requires("pinbridge-eda")
           assert not reqs, f"Expected zero runtime dependencies, got: {reqs!r}"

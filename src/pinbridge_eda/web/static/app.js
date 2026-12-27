@@ -250,7 +250,10 @@
       var ta = document.createElement("textarea");
       ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
       document.body.appendChild(ta); ta.select();
-      try { document.execCommand("copy"); done(); }
+      try {
+        if (document.execCommand("copy")) done();
+        else toast("浏览器拦截了剪贴板访问，请手动复制", "warn");
+      }
       catch (e) { toast("浏览器拦截了剪贴板访问，请手动复制", "warn"); }
       document.body.removeChild(ta);
     }
@@ -776,6 +779,29 @@
       "L4 " + esc(profile) + " · 冲突 " + errors + " · 提醒 " + warnings + "</span>";
   }
 
+  function renderRepairBrief(rb) {
+    var btn = $("btnCopyRepairBrief");
+    var visible = !!(rb && rb.prompt_markdown);
+    $("hero").classList.toggle("has-brief", visible);
+    btn.classList.toggle("hidden", !visible);
+    btn.onclick = null;
+    if (!visible) return;
+    btn.setAttribute("data-status", rb.status);
+    btn.title = rb.disclaimer_zh;
+    var label = $("repairBriefLabel");
+    label.textContent = "复制画板返工单";
+    $("repairBriefCounts").textContent = "P0 " + rb.p0_count + " · P1 " + rb.p1_count;
+    btn.onclick = function copyBrief() {
+      copyText(rb.prompt_markdown, "画板返工单已复制", function () {
+        if (btn.onclick !== copyBrief) return;
+        label.textContent = "已复制 ✓";
+        setTimeout(function () {
+          if (btn.onclick === copyBrief) label.textContent = "复制画板返工单";
+        }, 1600);
+      });
+    };
+  }
+
   function renderCheckPage() {
     var incomplete = isIncompleteProject();
     $("p-check").classList.toggle("orphan-mode", incomplete);
@@ -784,11 +810,12 @@
 
     var data = S.analyzeData;
     var ana = data && data.analysis;
+    renderRepairBrief(data && data.repair_brief);
 
     if (!ana) {
-      $("hero").innerHTML = '<div class="hero-main"><div class="hero-line"><b class="hero-name">尚未加载工程</b></div>' +
-        '<div class="hero-badges"><span class="chip">请从左上角下拉选择公开样例或打开本地工程</span></div></div>' +
-        '<div class="hero-kpis"><div class="kpi"><b>—</b><span>器件</span></div><div class="kpi"><b>—</b><span>网络</span></div><div class="kpi"><b>—</b><span>层板</span></div></div>';
+      $("heroDetails").innerHTML = '<div class="hero-line"><b class="hero-name">尚未加载工程</b></div>';
+      $("heroChips").innerHTML = '<span class="chip">请从左上角下拉选择公开样例或打开本地工程</span>';
+      $("heroKpis").innerHTML = '<div class="kpi"><b>—</b><span>器件</span></div><div class="kpi"><b>—</b><span>网络</span></div><div class="kpi"><b>—</b><span>层板</span></div>';
       $("diagList").innerHTML = '<div class="empty"><b>还没有可诊断的内容</b>选择一个工程后将自动读取原理图网表并执行体检。</div>';
       $("canvasBox").innerHTML = '<div class="empty" style="border:0;background:transparent"><b>暂无坐标数据</b></div>';
       $("canvasTip").textContent = "";
@@ -844,20 +871,16 @@
         (mcu.manual_override ? '<span class="chip ink">已手动指定</span>' : "")
       : '<span class="hero-mcu">未自动识别主控</span>';
 
-    $("hero").innerHTML =
-      '<div class="hero-main">' +
-        '<div class="hero-line"><b class="hero-name">' + esc(projectDisplayName(ana)) + "</b>" +
-          mcuLine +
-          '<button class="btn ok sm" id="btnMcu" type="button">换主控</button>' +
-        "</div>" +
-        editRow +
-        '<div class="hero-badges">' + vChip + cChip + iChip + pcbChip + l4Badge(gen) + "</div>" +
-      "</div>" +
-      '<div class="hero-kpis">' +
-        '<div class="kpi"><b>' + ana.component_count + "</b><span>器件</span></div>" +
-        '<div class="kpi"><b>' + ana.net_count + "</b><span>网络</span></div>" +
-        '<div class="kpi"><b>' + (ana.pcb_layers !== null && ana.pcb_layers !== undefined ? ana.pcb_layers : "—") + "</b><span>层板</span></div>" +
-      "</div>";
+    $("heroDetails").innerHTML =
+      '<div class="hero-line"><b class="hero-name">' + esc(projectDisplayName(ana)) + "</b>" +
+        mcuLine +
+        '<button class="btn ok sm" id="btnMcu" type="button">换主控</button>' +
+      "</div>" + editRow;
+    $("heroChips").innerHTML = vChip + cChip + iChip + pcbChip + l4Badge(gen);
+    $("heroKpis").innerHTML =
+      '<div class="kpi"><b>' + ana.component_count + "</b><span>器件</span></div>" +
+      '<div class="kpi"><b>' + ana.net_count + "</b><span>网络</span></div>" +
+      '<div class="kpi"><b>' + (ana.pcb_layers !== null && ana.pcb_layers !== undefined ? ana.pcb_layers : "—") + "</b><span>层板</span></div>";
 
     if ($("btnMcu")) $("btnMcu").onclick = function () { S.mcuEdit = true; renderCheckPage(); };
     if ($("mcuCancel")) $("mcuCancel").onclick = function () { S.mcuEdit = false; renderCheckPage(); };

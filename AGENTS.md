@@ -46,6 +46,8 @@
    - LED/按键自检采用 `MANUAL_CHECK` 语义（绝不伪报自动 `PASS`）；默认未对接驱动的 HAL 桩必须返回 `PINBRIDGE_ERR_NOT_IMPLEMENTED`（仅显式开启 `PINBRIDGE_SIMULATION_ONLY` 才可模拟并标注 `SIMULATION`）。
 4. **强制双安检**：运行 `verify "<工程路径>" --header ... --source ... --json`（同时核对 `*_NUM` / `*_PACKAGE_PIN` 及 `10u` 无符号后缀）。交付草稿前，`verify --json` 必须同时满足 `ok == true`、`verification.signal_coverage == 1.0`、`verification.errors == []`、`syntax_check.errors == []`，且 `verification_level` 为 `"compiled"` 或 `"static_only"`。如实报告级别，前者表示本机 C 编译器校验通过，后者仅静态检查，不计入真实编译通过统计。`"failed"` 禁止交付。
 
+**向上游画板工具反馈问题**时可用 `analyze "<工程路径>" --repair-brief` 获取脱敏 Markdown。加 `--json` 后读取顶层 `repair_brief`，加 `--pcb-view-dir outputs/pcb_review` 可纳入 PCB 初筛。MCP `pinbridge_analyze` 的 `include_repair_brief` 默认关闭，工作台可点「复制画板返工单」。只分享返工单，避免发送含本机路径的全量分析结果。先修 P0，P1 交由设计者或上游画板 Agent 判断，改后复跑体检。`ready_for_firmware` 不代表通电放行。
+
 ## 5. 按需高级功能（非默认）
 - 常规任务**严禁主动调用** `generate --provider` 或生成「上电前安全核查 / 外设驱动模板 / BOM 优化与替代建议」；仅用户点名需要时按需生成，且开头固定附注：`> 结果仅供参考，通电与打样前请人工复核。`
 
@@ -57,7 +59,7 @@
 
 ### 6.1 Python 运行环境与标准测试命令
 - **Python 运行环境**：零第三方依赖（见 [pyproject.toml](pyproject.toml)，`dependencies = []`、`requires-python >= 3.10`）；测试统一使用标准库 `unittest`（未依赖 `pytest`），直接通过 `python`（Linux/macOS 可用 `python3`）配合 `PYTHONPATH` 运行。
-- 在主仓库或 Worktree 根目录执行**全量单测**。当前 29 个测试模块共 570 项，验收要求 **`570/570`**。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
+- 在主仓库或 Worktree 根目录执行**全量单测**。当前 30 个测试模块共 600 项，验收要求 **`600/600`**。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
   ```powershell
   $env:PYTHONPATH = "$PWD\src"
   python -m unittest discover -s tests -p "test_*.py" -v
@@ -66,6 +68,7 @@
 - **定向回归测试**（因 `tests/` 目录无 `__init__.py`，统一通过 `discover -s tests -p "<文件名>"` 运行）：
   - 公开样例与 Benchmark 回归：`python -m unittest discover -s tests -p "test_examples_and_benchmark.py" -v`
   - CLI 参数与输出契约回归：`python -m unittest discover -s tests -p "test_cli.py" -v`
+  - 画板返工单三端与链接保护用 `python -m unittest discover -s tests -p "test_repair_brief.py" -v`（26 项），打包契约与桥接壳用 `test_packaging_and_bridge_shell.py`（6 项）。
   - PCB 布局检查与 SVG 渲染回归：`python -m unittest discover -s tests -p "test_pcb_layout.py" -v`
   - 网页工作台接口回归：`python -m unittest discover -s tests -p "test_web_server.py" -v`
   - 主控引脚连接预演用 `python -m unittest discover -s tests -p "test_pinout_preview.py" -v`，展台用 `python -m unittest discover -s tests -p "test_pages_demo.py" -v`，真实开源大板离线合成回归用 `python -m unittest discover -s tests -p "test_real_board_regressions.py" -v`（对应脱敏实测账本见 `docs/open_hardware_validation.md`）。
@@ -75,6 +78,7 @@
   - `src/pinbridge_eda/eprj3_parser.py`：`.eprj3` 工程与 `.esch2` / `.epcb2` / `.epan2` V3/V4 日志解析、多板/多页与模板合并
   - `src/pinbridge_eda/epro2_loader.py`：`.epro2` / `.epru` 压缩包安全解包与格式校验
 - **拓扑、固件、校验与桥接**：
+  - `src/pinbridge_eda/repair_brief.py` 汇总工程健康、解析告警、原理图诊断、L4 及可选 PCB 检查，输出脱敏 P0/P1 清单。使用压缩前的原始引脚数据，不修改输入。
   - `src/pinbridge_eda/topology_engine.py`（兼容门面）与 `src/pinbridge_eda/topology/`（Wave 1 模块化子包：`netlist_builder.py` / `signal_rules.py` / `mcu_classifier.py` / `polarity_analyzer.py` / `diagnostics_rules.py` / `project_analysis.py`）：原理图网表拓扑恢复、MCU 引脚角色识别、假连接与通电前体检（`analyze_project`）
   - `src/pinbridge_eda/firmware_gen.py`（兼容门面）与 `src/pinbridge_eda/firmware/`（Wave 2 模块化子包：`storage_and_gate.py` / `topology_plan.py` / `renderers.py` / `pipeline.py` / `_facade_deps.py`）：`board_pins.h` / `bringup_test.c` / `report.md` 生成、7 行分项验证矩阵与人话 DRC 转译
   - `src/pinbridge_eda/hal_adapters.py`：独立 HAL 适配层（5 套后端：`generic` / `stm32` / `stc51` / `esp32` / `ch32`，含端口时钟使能、ESP-IDF v5 `i2c_master.h` 条件编译、`Makefile.ch32.example`、`Makefile.stm32.example`、`CMakeLists.txt.esp32.example`、I2C 探测绑定与 `.new` 防覆盖保护）

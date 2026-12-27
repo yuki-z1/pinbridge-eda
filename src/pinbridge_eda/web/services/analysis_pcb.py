@@ -29,6 +29,7 @@ from pinbridge_eda.llm_client import NON_MULTIMODAL_NOTICE_ZH, resolve_model_vis
 from pinbridge_eda.topology_engine import analyze_project
 from pinbridge_eda.pin_overrides import apply_pin_overrides_to_analysis, build_pin_review_rows, normalize_project_key
 from pinbridge_eda.pinout_preview import build_pinout_preview
+from pinbridge_eda.repair_brief import build_repair_brief
 from pinbridge_eda.web.storage import load_models_store, load_pin_overrides, record_recent_project
 
 from ._facade_deps import resolve_service_attr, service_function
@@ -383,6 +384,7 @@ def run_analyze(
         str(analysis.get("project_root") or ""),
         str(analysis.get("project_name") or Path(analysis["project_root"]).name),
     )
+    analysis["project_name"] = display_name
     health = analysis.get("project_health") or {}
     project_key = service_function(normalize_project_key)(analysis.get("project_root") or validated)
     saved_overrides = service_function(load_pin_overrides)(project_key)
@@ -409,6 +411,7 @@ def run_analyze(
         live_hint = "离线解析告警较多，建议启用实时会话模式从嘉立创客户端获取在线网表。"
 
     pinout_preview = build_pinout_preview(preview_analysis)
+    repair_brief = build_repair_brief(analysis, layout_check=layout_check)
     return {
         "ok": True,
         "analysis": analysis,
@@ -420,6 +423,7 @@ def run_analyze(
         "live": live_data,
         "live_fallback_hint": live_hint,
         "layout_check": layout_check,
+        "repair_brief": repair_brief,
         "recent_projects": service_function(_read_recent_projects)(),
         **recent_warning,
     }

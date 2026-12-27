@@ -38,6 +38,7 @@ from pinbridge_eda.llm_client import (
 )
 from pinbridge_eda.hal_adapters import SUPPORTED_HAL_TARGETS
 from pinbridge_eda.pin_overrides import normalize_project_key
+from pinbridge_eda.repair_brief import build_repair_brief
 from pinbridge_eda.topology_engine import analyze_project
 from pinbridge_eda.verifier import (
     check_c_syntax,
@@ -341,11 +342,13 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
         elif len(analysis.get("parse_warnings") or []) >= 3:
             live_hint = "离线解析告警较多，建议追加 --live 参数连接嘉立创EDA专业版客户端读取实时网表兜底。"
 
+    # 压缩后 peers 变为字符串，须先按原始引脚信息判断外设驱动。
+    l4_constraints = evaluate_l4_pin_constraints(analysis.get("mcu"))
+    want_brief = getattr(args, "repair_brief", False)
     payload = {
         **analysis,
         "drc_zh": drc_zh,
-        # 压缩后 peers 变为字符串，须先按原始引脚信息判断外设驱动。
-        "l4_summary": build_l4_summary(evaluate_l4_pin_constraints(analysis.get("mcu"))),
+        "l4_summary": build_l4_summary(l4_constraints),
     }
     if slim_mode:
         payload = _compact_analyze_payload(payload, keep_review=review_mode)
@@ -356,7 +359,7 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
         check = inspect_and_render_pcb_layout(proj_path, args.pcb_view_dir, board=args.board)
         payload["layout_check"] = check
         drc_zh.extend(translate_drc_violations(diagnostics=check))
-        if not args.json:
+        if not args.json and not want_brief:
             _print_layout(check)
     elif review_mode:
         from .llm_client import resolve_model_vision_capability
@@ -370,8 +373,17 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
                 prefix + "未指定 --pcb-view-dir，未运行图面排版初筛，未执行 PCB 局部实图视觉复核。"
                 "器件空间错层与丝印人工可读性待人工确认。"
             )
-        if not args.json:
+        if not args.json and not want_brief:
             print(payload["visual_review"]["notice_zh"])
+
+    if want_brief:
+        repair_brief = build_repair_brief(
+            {**analysis, "l4_constraints": l4_constraints}, layout_check=payload.get("layout_check")
+        )
+        if not args.json:
+            print(repair_brief["prompt_markdown"])
+            return 0
+        payload["repair_brief"] = repair_brief
 
     if live_hint:
         payload["live_fallback_hint"] = live_hint
@@ -844,6 +856,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_analyze.add_argument("--json", action="store_true", help="输出结构化 JSON")
     p_analyze.add_argument("--pcb-view-dir", help="离线生成 PCB 总览和局部 SVG 的目录")
+    p_analyze.add_argument("--repair-brief", action="store_true", help="输出脱敏画板返工单，JSON 模式附加 repair_brief")
     p_analyze.set_defaults(func=_cmd_analyze)
 
     p_gen = sub.add_parser("generate", help="生成 board_pins.h、bringup_test.c、report.md 并执行引脚网表校验")

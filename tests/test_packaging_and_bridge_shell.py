@@ -2,18 +2,90 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
+import os
+import shutil
 import subprocess
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
 
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10
+    tomllib = None
+
+import pinbridge_eda
+from pinbridge_eda import mcp_server
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def _package_settings() -> dict:
+    text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    if tomllib is not None:
+        return tomllib.loads(text)
+
+    # 3.10 只读本项目用到的单行字符串与列表，不尝试实现完整 TOML。
+    project, data = {}, {}
+    section = ""
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            section = line
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip().strip('"')
+        if section == "[project]" and key in ("version", "dependencies"):
+            project[key] = ast.literal_eval(value.strip())
+        elif section == "[tool.setuptools.package-data]" and key == "pinbridge_eda.web":
+            data[key] = ast.literal_eval(value.strip())
+    return {"project": project, "tool": {"setuptools": {"package-data": data}}}
+
+
 class TestPackagingAndBridgeShell(unittest.TestCase):
+    def test_runtime_dependencies_are_empty(self) -> None:
+        self.assertEqual(_package_settings()["project"]["dependencies"], [])
+
+    def test_web_static_package_data(self) -> None:
+        data = _package_settings()["tool"]["setuptools"]["package-data"]
+        self.assertIn("static/*", data["pinbridge_eda.web"])
+
+    def test_project_and_server_versions_match(self) -> None:
+        version = _package_settings()["project"]["version"]
+        self.assertEqual(pinbridge_eda.__version__, version)
+        self.assertEqual(mcp_server.SERVER_VERSION, version)
+
+    def test_release_workflow_uses_project_version_and_lf(self) -> None:
+        rel_path = ".github/workflows/publish-pypi.yml"
+        raw = (ROOT / rel_path).read_bytes()
+        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"))
+        self.assertNotIn(b"\t", raw)
+        checked_bytes = raw
+        if os.name == "nt" and shutil.which("git"):
+            status = subprocess.run(
+                ["git", "-C", str(ROOT), "status", "--porcelain", "--", rel_path],
+                capture_output=True, text=True, check=False,
+            )
+            if status.returncode == 0 and not status.stdout.strip():
+                blob = subprocess.run(
+                    ["git", "-C", str(ROOT), "show", f"HEAD:{rel_path}"],
+                    capture_output=True, check=False,
+                )
+                if blob.returncode == 0:
+                    checked_bytes = blob.stdout
+        self.assertNotIn(b"\r", checked_bytes)
+        workflow = raw.decode("utf-8")
+        self.assertIn('pathlib.Path("pyproject.toml")', workflow)
+        self.assertRegex(workflow, r'expected_version = tomllib\.load\(\w+\)\["project"\]\["version"\]')
+        for source in ("pinbridge_eda.__version__", "mcp_server.SERVER_VERSION",
+                       'importlib.metadata.version("pinbridge-eda")'):
+            self.assertIn(f"assert {source} == expected_version", workflow)
+        self.assertNotIn("0.2.1", workflow)
+
     def test_powershell_script_syntax_and_synthetic_portable_assembly(self) -> None:
         """build_windows_portable.ps1 语法无错，且能基于合成 Embed ZIP 正确产出便携目录与 SHA256SUMS.txt。"""
         ps1 = ROOT / "packaging" / "build_windows_portable.ps1"

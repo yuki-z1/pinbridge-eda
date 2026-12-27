@@ -93,7 +93,19 @@
 
         <div class="env-hint hidden" id="compilerHint" data-role="compiler-hint"></div>
 
-        <div class="card hero" id="hero" data-role="hero-summary"></div>
+        <div class="card hero" id="hero" data-role="hero-summary">
+          <div class="hero-main">
+            <div id="heroDetails"></div>
+            <div class="hero-badges">
+              <div id="heroChips"></div>
+              <button type="button" class="btn sm repair-brief hidden" id="btnCopyRepairBrief" data-role="copy-repair-brief">
+                <span id="repairBriefLabel">复制画板返工单</span>
+                <span id="repairBriefCounts"></span>
+              </button>
+            </div>
+          </div>
+          <div class="hero-kpis" id="heroKpis"></div>
+        </div>
 
         <div class="guide hidden" id="orphanCard" data-role="incomplete-guide"></div>
 

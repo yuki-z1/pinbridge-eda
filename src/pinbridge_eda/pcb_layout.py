@@ -16,6 +16,7 @@ from .eprj3_parser import (
 )
 from .epro2_loader import _footprint_uuid, _load_json, is_epro2_path, is_legacy_epro_path, open_epro2_as_eprj3_dir
 from .llm_client import resolve_model_vision_capability
+from .firmware.storage_and_gate import _guard_output_path
 
 MIL_PER_MM = 39.37007874
 FLIP = {1: 2, 2: 1, 3: 4, 4: 3, 9: 10, 10: 9}
@@ -1149,6 +1150,7 @@ def _draw(path, layout, view, markers, title, *, is_crop: bool = False):
     put(root,"line",x1=x+unit,x2=x+unit+length,y1=y+h+3*unit,y2=y+h+3*unit,
         stroke="#fff",stroke_width=.4*unit)
     label(root,x+length+2*unit,y+h+3*unit,f"{mm:g} mm",2*unit,"#fff")
+    _guard_output_path(Path(path))
     ET.ElementTree(root).write(path,encoding="utf-8",xml_declaration=True)
 
 
@@ -1168,16 +1170,22 @@ def render_pcb_views(layout: dict[str, Any], check_result: dict[str, Any],
     if not layout["has_pcb"]:
         return result
     directory = Path(out_dir)
-    directory.mkdir(parents=True, exist_ok=True)
     overview = directory/"pcb_overview.svg"
+    _guard_output_path(directory)
+    _guard_output_path(overview)
+    markers = list(enumerate(sorted(result["issues"], key=_priority), 1))
+    crops = []
+    for i, issue in markers[:max(0, max_crops)]:
+        tag = "silk" if "pad_nums" in issue else "overlap"
+        path = directory / f"crop_{i}_{tag}.svg"
+        _guard_output_path(path)
+        crops.append((i, issue, tag, path))
+    directory.mkdir(parents=True, exist_ok=True)
     boxes = [g["bbox"] for group in GROUPS for g in layout[group] if _Grid._box_finite(g["bbox"])]
     bounds = _union(boxes) if boxes else layout["board_bbox"]
-    markers = list(enumerate(sorted(result["issues"], key=_priority), 1))
     _draw(overview, layout, _viewport(bounds, False), markers, "PCB  /  OVERVIEW", is_crop=False)
     result["overview_svg"] = str(overview)
-    for i, issue in markers[:max(0,max_crops)]:
-        tag = "silk" if "pad_nums" in issue else "overlap"
-        path = directory/f"crop_{i}_{tag}.svg"
+    for i, issue, tag, path in crops:
         view = _viewport(issue["bbox"], True)
         _draw(path, layout, view, [(i,issue)], f"#{i}  /  {tag.upper()}  /  {issue['side'].upper()}", is_crop=True)
         result["crops"].append(dict(index=i, tag=tag, code=issue["code"], side=issue["side"],

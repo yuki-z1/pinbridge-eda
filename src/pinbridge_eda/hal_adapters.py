@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .l4_pin_constraints import is_pin_input_only
+from .firmware.storage_and_gate import _guard_output_path
 from .verifier import _ch32_swio, _esp_gpio_bit, parse_8051_port_bit, parse_gpio_port_bit
 
 SUPPORTED_HAL_TARGETS = ("generic", "stm32", "stc51", "esp32", "ch32")
@@ -93,6 +94,8 @@ def write_hal_file_protected(
 ) -> dict[str, Any]:
     """写出 HAL 适配文件；若既有文件被用户手工修改，绝不覆盖，改写 .new 并提示合并。"""
     target = Path(target_path)
+    _guard_output_path(target.parent)
+    _guard_output_path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     stamped = _stamp_generated_content(content, comment_style=comment_style)
 
@@ -112,6 +115,7 @@ def write_hal_file_protected(
                         is_unmodified_auto = True
         if not is_unmodified_auto:
             new_path = target.with_name(f"{target.name}.new")
+            _guard_output_path(new_path)
             new_path.write_text(stamped, encoding="utf-8")
             return {
                 "path": str(target),
