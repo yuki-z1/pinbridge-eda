@@ -12,7 +12,7 @@
 
 样例 01 当前 V3 强门禁按量评测从原始 `.esch2` 到紧凑模型 Prompt 为 `77,437 → 3,742 chars`，缩减 `95.2%`（2026-12-12 历史基线 `2,784 chars / 96.4%` 已归档至 [benchmarks/results/archive_20261212_pre_v3_report.md](../benchmarks/results/archive_20261212_pre_v3_report.md)）。CLI `--compact --json` 含元信息，须另按相同单位比较字符数或字节数。
 
-34 个测试模块共 732 项，全量验收目标为 **`732/732`**（0 failure / 0 error）。Pages 展台页脚仍锁定核心 33 个模块、708 项单测的快照。
+35 个测试模块共 757 项，全量验收目标为 **`757/757`**（0 failure / 0 error）。Pages 展台页脚仍锁定核心 33 个模块、708 项单测的快照。
 
 套件覆盖固件生成与校验 57 项及结构守卫 4 项、核心层红队回归 53 项（棒 7：`test_v3_redteam_regressions.py`）、拓扑引擎 46 项及结构守卫 1 项、跨芯片校验边界 39 项、接口与服务层红队回归 37 项（棒 9：`test_v3_redteam_surface_regressions.py`）、L4 硬件引脚约束 37 项、网页工作台 41 项、服务结构 4 项与前端结构 8 项、PCB 布局、真实边界与深度体检 26+14+74 项、对抗与 V3 Fuzz 回归 21+9 项、CLI 与 `doctor` 20+2 项、语义 Diff 20 项、`.eprj3` 解析 19 项、独立 HAL 适配 16 项、连接预演 20 项、原理图图面 19 项、Pages 展台 22 项、引脚确认持久化 12 项、客户端桥接与探针 11+11 项、样例与评测 11 项、真实开源大板离线合成回归 10 项（棒 11：`test_real_board_regressions.py`）、MCP 7 项、跨芯片样例 3 项、画板返工单与链接保护 28 项、打包与桥接壳 6 项及扩展广场骨架与离线打包 24 项。
 
@@ -195,7 +195,11 @@ PYTHONPATH=src python3 -m unittest discover -s tests -p "test_*.py" -v
    - 工作台 `/api/status` 返回 `c_compiler_available: false, lceda_available: false` 并以可关闭温和提示指路 `setup_tools\一键安装_C编译器_SDCC.bat`；`check_c_syntax` 自动切换静态语法核对并返回 `ok: true, compiler_checked: false`。
 4. **多模型实测存证（G5 已完成）**：已使用 `benchmarks/run_benchmark.py` 对 `examples/01_normal_stm32_board` 执行 **2026-12-25 V3 强门禁路径 A** 统一按量跑分（原始 `.esch2` `77,437` chars → 紧凑拓扑 Prompt `3,742` chars，体积直降 `95.2%`），覆盖阿里云（通义千问）、月之暗面（Kimi）、智谱AI（GLM）、MiniMax（稀宇科技）、DeepSeek（深度求索）与 Google（Gemini）共 **6 家研发厂商 / 9 项已实测模型**（含 `flagship` 6 项、`economy` 3 项），全员首轮 Pass@1 `100%` 且 `sdcc` 编译 `100%` 通过（历史基线说明：2026-12-12 存证 `2,784 chars / 96.4%` 已单独归档至 [archive_20261212_pre_v3_report.md](../benchmarks/results/archive_20261212_pre_v3_report.md)）；脱敏结果与轨迹见 [benchmark_report.md](../benchmarks/results/benchmark_report.md)、[benchmark_summary.json](../benchmarks/results/benchmark_summary.json) 及 `benchmarks/results/traces/*_trace.json`。另设 **路径 B** 编程宿主独立留证（2026-12-25 V3 强门禁同口径下 8 款宿主模型独立子目录闭卷留证、全员首轮 0 返工 + `sdcc` 编译通过，详见 [README.md 路径 B 实测表](../README.md#路径-b2026-12-25-v3-强门禁同口径多宿主闭卷实测表独立记账不计入路径-a)），与路径 A 严格分账、绝不混算。
 
-## 五、原包与 PCB 图面验收
+## 五、原包、原理图与 PCB 图面验收
+
+执行 `python -m unittest discover -s tests -p "test_sch_render.py" -v`，验收 25 项原理图 SVG 离线合成测试。覆盖多页共享库、选板、归档解包、原点与朝向、图元和退化轮廓、引脚与节点、图框和疑点裁剪、异常坐标、XML 与链接防护，以及 CLI、MCP 和工作台会话。
+
+用 `python -m pinbridge_eda sch-view examples/01_normal_stm32_board --out-dir outputs/sch --json` 检查总览。首页路径应与 `sheets[0].overview_svg` 一致。无疑点时 `crops` 为空，`visual_review_executed` 为 `false`。缺少图页时 `sheet_count` 为 0，`visual_review_status` 为 `skipped`。
 
 原理图图面另用 `python -m unittest discover -s tests -p "test_sch_layout_rules.py" -v` 验收。`sch_layout_rules.py` 的 19 项回归包括以下场景。
 

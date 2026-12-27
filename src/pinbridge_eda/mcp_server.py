@@ -26,6 +26,7 @@ from pinbridge_eda.l4_pin_constraints import evaluate_l4_pin_constraints
 from pinbridge_eda.pcb_deep_rules import DEFAULT_CLEARANCE_MIL, validate_clearance_mil
 from pinbridge_eda.pcb_layout import inspect_and_render_pcb_layout
 from pinbridge_eda.repair_brief import build_repair_brief
+from pinbridge_eda.sch_render import inspect_and_render_schematic
 from pinbridge_eda.topology_engine import analyze_project
 from pinbridge_eda.verifier import (
     check_c_syntax,
@@ -176,6 +177,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
                     "mode": {"type": "string", "enum": ["compact", "review", "full"], "default": "compact"},
                     "mcu": {"type": "string", "description": "可选手动指定主控位号"},
                     "board": {"type": "string", "description": "多板工程中可选板名"},
+                    "sch_view_dir": {"type": "string", "description": "可选隔离输出目录，传入时渲染原理图 SVG"},
                     "clearance_mil": {"type": "number", "minimum": 0.5, "maximum": 50.0,
                                       "description": "指定最小铜间距并附加只读 PCB 初筛结果"},
                     "include_repair_brief": {
@@ -470,6 +472,13 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 )
             if mode in {"compact", "review"}:
                 payload = _compact_analyze_payload(payload, keep_review=(mode == "review"))
+            if "sch_view_dir" in args:
+                out_dir = _enforce_isolated_out_dir(args["sch_view_dir"], [proj])
+                try:
+                    payload["sch_view"] = inspect_and_render_schematic(proj, out_dir, board=board)
+                except PermissionError as exc:
+                    raise McpProtocolError(JSONRPC_INVALID_PARAMS, str(exc),
+                                           {"code": "READONLY_PROJECT_GUARD_VIOLATION"}) from None
             return payload
 
         if name == "pinbridge_verify":

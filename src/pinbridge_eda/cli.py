@@ -306,6 +306,29 @@ def _cmd_pcb_view(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_sch_view(result: dict[str, Any]) -> None:
+    print(f"原理图 {result['sheet_count']} 页，图面疑点 {result['total_issue_count']} 项")
+    for sheet in result["sheets"]:
+        print(f"P{sheet['page_number']} {sheet['title']}  {sheet['overview_svg']}")
+    for crop in result["crops"]:
+        print(f"#{crop['index']} {crop['summary']}  {crop['path']}")
+    print(result["visual_review"]["notice_zh"])
+
+
+def _cmd_sch_view(args: argparse.Namespace) -> int:
+    from .sch_render import inspect_and_render_schematic
+
+    result = inspect_and_render_schematic(
+        _resolve_project_arg(args), args.out, board=args.board, max_crops=args.max_crops,
+        provider_id=args.provider, model=args.model,
+    )
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        _print_sch_view(result)
+    return 0
+
+
 def _cmd_analyze(args: argparse.Namespace) -> int:
     clearance = validate_clearance_mil(args.clearance_mil)
     proj_path = _resolve_project_arg(args)
@@ -361,6 +384,13 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
     }
     if slim_mode:
         payload = _compact_analyze_payload(payload, keep_review=review_mode)
+
+    if args.sch_view_dir:
+        from .sch_render import inspect_and_render_schematic
+
+        payload["sch_view"] = inspect_and_render_schematic(proj_path, args.sch_view_dir, board=args.board)
+        if not args.json and not want_brief:
+            _print_sch_view(payload["sch_view"])
 
     if args.pcb_view_dir:
         from .pcb_layout import inspect_and_render_pcb_layout
@@ -836,6 +866,17 @@ def build_parser() -> argparse.ArgumentParser:
     view.add_argument("--json", action="store_true")
     view.set_defaults(func=_cmd_pcb_view)
 
+    sch = sub.add_parser("sch-view", help="离线渲染原理图各页及布局疑点局部 SVG")
+    sch.add_argument("project_dir", nargs="?")
+    sch.add_argument("--project", dest="project_opt")
+    sch.add_argument("--out", "--out-dir", dest="out", required=True)
+    sch.add_argument("--board")
+    sch.add_argument("--max-crops", type=int, default=4)
+    sch.add_argument("--provider", help="仅标注模型能力，不调用网络")
+    sch.add_argument("--model")
+    sch.add_argument("--json", action="store_true")
+    sch.set_defaults(func=_cmd_sch_view)
+
     p_analyze = sub.add_parser(
         "analyze",
         help="解析 .eprj3 / .epro2 工程网表、识别主控引脚并执行假连接体检",
@@ -866,6 +907,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_analyze.add_argument("--json", action="store_true", help="输出结构化 JSON")
     p_analyze.add_argument("--pcb-view-dir", help="离线生成 PCB 总览和局部 SVG 的目录")
+    p_analyze.add_argument("--sch-view-dir", help="离线生成原理图总览和局部 SVG 的目录")
     for command in (view, p_analyze):
         command.add_argument("--clearance-mil", type=float, default=DEFAULT_CLEARANCE_MIL,
                              help="PCB 同层异网最小铜间距，范围 0.5 至 50 mil（默认 4.5）")

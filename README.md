@@ -5,7 +5,7 @@
 
 | 维度 | 核心指标速览 |
 | :--- | :--- |
-| **零依赖 MIT + 双系统 CI** | 33 个模块、708 项单测，覆盖拓扑、工作台、固件、画板返工单、7 项 PCB 深度体检、2 项原理图图面检查、主控引脚连接预演与真实大板回归 |
+| **零依赖 MIT + 双系统 CI** | 当前回归覆盖拓扑、工作台、固件、画板返工单、7 项 PCB 深度体检、2 项原理图图面检查与离线 SVG 渲染、主控引脚连接预演与真实大板。Pages 展台保留 33 个模块、708 项单测的核心快照。 |
 | **跨芯片覆盖** | 24 个具名 MCU 家族（覆盖立创梁山派 GD32、地猛星 STM32G0、天猛星 MSPM0、ESP32 全系、CH32V、STC8H/32G 等）、6 套公开样例、5 套独立 HAL 分级真编/实板存证 |
 | **精度与可靠性** | 33 板网表压缩 99.66%、47 页参考板 PCB 疑似重叠误报下降 84.6%、改版 Diff 6 类分级 + 255 组红队对抗 & 10/10 变异全杀 |
 | **多模型双轨实测（严格分账）** | 路径 A（6 厂商 9/9 按量 API 首轮 100% + SDCC 通过）+ 路径 B（8 款编程宿主模型独立目录闭卷留证全员首轮 0 返工 + SDCC 通过，双轨合计覆盖 11 家主流模型厂商） |
@@ -78,6 +78,10 @@ python3 -m pinbridge_eda pcb-view examples/04_pcb_layout_demo --out-dir outputs/
 `pcb-view` 和 MCP `pinbridge_pcb_view` 在 `deep_check` 中单列 **7 项**离线 PCB 深度体检：同层异网间距（支持 `clearance_mil` 参数化，默认 `4.5 mil`，P0）、同网断路/未布通飞线（`PCB_UNROUTED_NET`，含多环铺铜孤岛/内孔与热焊盘辐条连通及总览洋红虚线飞线，P0）、钻孔与焊环红线（`PCB_DRILL_RING_RISK`：破环 P0、小孔/窄焊环 P1，自动跳过 NPTH 与 `SLOT` 槽孔对齐假破环）、板边距离与电源线宽（P1），以及在 `analyze --pcb-view-dir` 或工作台体检传入原理图后加查的主控去耦电容与晶振距离（P1）。CLI（`--clearance-mil`）、MCP（`clearance_mil`）与 Web（`/api/analyze`、`/api/layout-check`、`/api/pcb/view`）均已透传。样例 04 的 `NRST` 走线与 `C3.1`（`GND`）间距为 `-3.0 mil`，可查看 `crop_deep_1_clearance.svg`，返工单为 `blocked`（含 1 项 P0 和原布局的 2 项 P1，断路与钻孔均为 0）。
 
 `analyze` 和工作台共用 [sch_layout_rules.py](src/pinbridge_eda/sch_layout_rules.py) 做 **2 项原理图图面检查**。同页异网端口中心间距小于 8.5 或不同位号器件中心间距小于 5 时，`SCH_SYMBOL_OVERLAP` 列出双方坐标。对象中心越出显式图框超过 2 个原图单位时，`SCH_OUT_OF_FRAME` 按页汇总器件数和端口数。没有显式图框时跳过越界检查。两项都是 P1，可在工作台查看局部位置，单独出现时不阻断固件草稿生成。
+
+**导出原理图 SVG**。运行 `python -m pinbridge_eda sch-view examples/01_normal_stm32_board --out outputs/sch --json`。每页生成一张 `sch_overview_p1.svg`、`sch_overview_p2.svg` 等总览图。红色虚框标出重叠，橙色虚框标出越界。默认按疑点顺序最多生成 4 张局部图，`--max-crops 0` 仅保存总览，`--board` 可选板。符号缺少几何时会补画示意轮廓，请结合原图人工复核。
+
+已有分析流程可用 `analyze --sch-view-dir outputs/sch` 或 MCP `pinbridge_analyze` 的 `sch_view_dir` 参数，在 JSON 中读取 `sch_view`。MCP 输出目录须在原工程外。工作台 `/api/layout-check` 选择 `kind="sch"` 时，在 `sch_view.sheets[].overview_url` 和 `sch_view.crops[].url` 提供会话链接。渲染全程离线，未执行模型视觉复核。
 
 P0 是必须先修复的问题，P1 由设计者或上游画板 Agent 决定是否修改。只分享脱敏的 `repair_brief.prompt_markdown`，完整分析 JSON 仍可能含本机路径。改图后重新体检。`ready_for_firmware` 仅表示图纸满足返工单的草稿前提，通电前仍需人工核对原厂手册并运行原生 ERC/DRC。
 
@@ -481,7 +485,7 @@ SYNTAX_FALLBACK: {"ok": true, "compiler": null, "compiler_checked": false, "comp
 
 | 回归范围 | 结果 |
 | --- | --- |
-| 当前回归套件（33 个模块） | 708 项单测，验收目标 `708/708` |
+| 当前回归套件（35 个模块） | 757 项单测，验收目标 `757/757` |
 | 本地工作台 | Web 接口与交互 41 项、服务结构 4 项、前端结构 8 项 |
 | 画板返工单与打包 | 三端返工单及链接写入保护 28 项，打包与桥接壳 6 项 |
 | 其中红队回归专项（棒 7 核心层 + 棒 9 接口与服务层） | 核心解析 / PCB / Diff / 拓扑 53 项 + 模型客户端 / MCP / 桥接 / 引脚确认 / 固件与 Web 服务 37 项 |
@@ -577,7 +581,7 @@ pinbridge-eda/
 │   └── pinbridge_eda/
 │       ├── __init__.py
 │       ├── __main__.py            # python -m pinbridge_eda 入口
-│       ├── cli.py                 # CLI（doctor/probe/pcb-view/analyze/generate/verify/diff/highlight/bench/web/mcp）
+│       ├── cli.py                 # CLI（doctor/probe/pcb-view/sch-view/analyze/generate/verify/diff/highlight/bench/web/mcp）
 │       ├── cli_probe.py           # 本机 lceda-pro CLI 环境与 API 探测
 │       ├── diff_engine.py         # 改版语义 Diff 引擎与 Unified Diff 补丁生成
 │       ├── eda_bridge.py          # lceda-pro 会话、在线网表、DRC 与画布高亮桥接
@@ -608,6 +612,7 @@ pinbridge-eda/
 │       │   └── project_analysis.py  # 工程分析与通电审查汇总
 │       ├── repair_brief.py        # 汇总原理图、L4 和可选 PCB 初筛，生成脱敏画板返工单
 │       ├── sch_layout_rules.py    # 同页符号重叠与显式图框越界初筛
+│       ├── sch_render.py          # 原理图分层 SVG、疑点裁剪与只读会话
 │       ├── verifier.py            # 引脚网表一致性门禁与 C 编译器语法检查
 │       └── web/                   # 本地工作台
 │           ├── server.py          # HTTP 路由
@@ -620,7 +625,7 @@ pinbridge-eda/
 │               ├── firmware_pipeline.py # 固件生成与校验
 │               ├── export_diff_bridge.py # 导出、改版与画布高亮
 │               └── _facade_deps.py      # 门面依赖解析
-├── tests/                         # 33 个测试模块（708 项单测）
+├── tests/                         # 35 个测试模块（757 项单测）
 ├── .gitignore
 ├── LICENSE                        # MIT 开源协议
 ├── pyproject.toml
