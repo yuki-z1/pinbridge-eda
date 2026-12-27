@@ -57,11 +57,17 @@
 4. **固件生成**：使用本地模板或按需调用模型生成 `board_pins.h`、最小自检固件与人话解读报告，并经过确定性一致性断言。
 5. **编辑器联动验收（可选）**：将异常器件或关注外设的 `primitiveId` 传给 `SCH_SelectControl.doSelectPrimitives()` / `doCrossProbeSelect()`，在嘉立创EDA 画布中实时高亮定位。
 
+### PCB 深度体检
+
+`pcb_layout.py` 把 `PAD_NET` 与封装焊盘关联，优先匹配器件、脚号、焊盘 ID，再按脚号回退。`pcb_deep_rules.py` 复用 200 mil 网格，在实际铜层计算异网间距，每层每对网络保留最小值。`deep_check` 独立计数，最多生成四张间距局部图，不改变原有 `issues`、`issue_counts` 或 `crops`。
+
+`pcb-view` 和 MCP `pinbridge_pcb_view` 检查间距、板边退让和电源线宽。CLI `analyze --pcb-view-dir` 与工作台体检还传入原理图 MCU 电源网和时钟对端，用 PCB 位号、焊盘及器件外框计算去耦与晶振距离。距离按平面几何估算，不表示实际布线长度。
+
 ### 画板返工单
 
 `repair_brief.build_repair_brief(analysis, layout_check=...)` 读取原始网表，不修改输入。CLI 与 MCP 在压缩 `peers` 前计算 L4 约束。工作台先规范化工程名称，再将原始分析和本次 PCB 初筛交给同一函数。引脚确认副本仍用于连接预演。
 
-- 工程缺件、空原理图、解析告警、诊断错误和 L4 错误进入 P0。代表相同工程状态的解析告警不重复计数。诊断和 L4 提醒、有效 PCB 的渲染失败及布局问题进入 P1。
+- 工程缺件、空原理图、解析告警、诊断错误和 L4 错误进入 P0。代表相同工程状态的解析告警不重复计数。同层异网间距风险进入 P0。其余四项深度提醒、诊断和 L4 提醒、有效 PCB 的渲染失败及原布局提醒进入 P1。
 - 状态依次判定为 `blocked`、`warning_only` 或 `pass`。无 P0 且原理图有效、有器件时，`ready_for_firmware` 为真。实际生成还需识别主控，硬件放行仍需独立复核。
 - CLI `analyze --repair-brief` 只打印 Markdown，搭配 `--json` 时在顶层附加 `repair_brief`。MCP `pinbridge_analyze` 通过 `include_repair_brief=true` 启用。工作台 `/api/analyze` 始终返回返工单，复制按钮只取 `prompt_markdown`。脱敏范围限于返工单字段。
 
@@ -130,4 +136,4 @@ CLI、MCP 与工作台沿用原有 Python 导入路径。工作台由 `web/serve
 3. [`site/index.html`](../site/index.html) 内联 CSS、JavaScript 和 SVG。标签切换、局部图查看与复制均在浏览器内完成，无外部 CDN 或运行时 API 请求。页面只展示构建快照，不能分析访客工程。
 4. [CI](../.github/workflows/ci.yml) 使用 `--output`（等价于 `--output-dir`）指定临时目录，将新生成的 `index.html` 与仓库文件逐字节比较。样例或构建逻辑改变时需同步重建。CI 不负责发布。
 
-全量回归含 30 个测试模块共 600 项，验收目标为 `600/600`。其中 `test_repair_brief.py` 有 26 项，`test_packaging_and_bridge_shell.py` 有 6 项，`test_pinout_preview.py` 有 20 项，`test_pages_demo.py` 有 17 项。实测结果见[验收表](acceptance_matrix.md)。编译、链接与实板验证的适用范围见[已知限制](KNOWN_LIMITATIONS.md)。
+全量回归含 31 个测试模块共 635 项，验收目标为 `635/635`。其中 `test_pcb_deep_rules.py` 有 33 项，`test_repair_brief.py` 有 28 项，`test_packaging_and_bridge_shell.py` 有 6 项，`test_pinout_preview.py` 有 20 项，`test_pages_demo.py` 有 17 项。实测结果见[验收表](acceptance_matrix.md)。编译、链接与实板验证的适用范围见[已知限制](KNOWN_LIMITATIONS.md)。

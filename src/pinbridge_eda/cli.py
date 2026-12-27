@@ -276,6 +276,11 @@ def _print_layout(result: dict[str, Any]) -> None:
         return
     counts = result["issue_counts"]
     print(f"坐标初筛发现疑似重叠 {counts['overlap']} 项，丝印压盘 {counts['silkscreen_on_pad']} 项")
+    deep = result.get("deep_check") or {}
+    if deep.get("enabled") and deep["counts"]["total"]:
+        print(("深度体检 {total} 项，异网间距 {clearance_risk}、板边 {edge_clearance}、"
+               "电源线宽 {power_trace_thin}、去耦距离 {decoupling_too_far}、晶振距离 {crystal_too_far}")
+              .format(**deep["counts"]))
     print(f"总览 {result['overview_svg']}")
     for crop in result["crops"]:
         print(f"#{crop['index']} {crop['summary']}  {crop['path']}")
@@ -356,7 +361,7 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
     if args.pcb_view_dir:
         from .pcb_layout import inspect_and_render_pcb_layout
 
-        check = inspect_and_render_pcb_layout(proj_path, args.pcb_view_dir, board=args.board)
+        check = inspect_and_render_pcb_layout(proj_path, args.pcb_view_dir, board=args.board, analysis=analysis)
         payload["layout_check"] = check
         drc_zh.extend(translate_drc_violations(diagnostics=check))
         if not args.json and not want_brief:

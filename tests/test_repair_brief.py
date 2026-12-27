@@ -119,8 +119,9 @@ class RepairBriefTests(unittest.TestCase):
     def test_pcb_issues_and_pad_locations(self):
         layout = pcb_layout.inspect_and_render_pcb_layout(PCB)
         rb = build_repair_brief(analyze_project(PCB), layout_check=layout)
-        self.assertTrue(rb["ready_for_firmware"])
-        self.assertEqual(rb["status"], "warning_only")
+        self.assertIs(rb["ready_for_firmware"], False)
+        self.assertEqual(rb["status"], "blocked")
+        self.assertIn("PCB_CLEARANCE_RISK", [i["code"] for i in rb["p0_blockers"]])
         items = {i["code"]: i for i in rb["p1_warnings"] if i["source"] == "pcb_layout"}
         self.assertEqual(items["PCB_COMPONENT_OVERLAP_SUSPECT"]["components"], ["C3", "R2"])
         silk = items["PCB_SILKSCREEN_ON_PAD"]

@@ -15,6 +15,13 @@ _DISCLAIMER = (
     "本工具不担保任何物理或电气安全，不替代原厂数据手册核验与原生 ERC/DRC。"
 )
 _HEALTH_CODES = {"ORPHAN_INDEX_FILE", "MISSING_SCHEMATIC_FILES", "EMPTY_SCHEMATIC"}
+_PCB_DEEP_HINTS = {
+    "PCB_CLEARANCE_RISK": "核对异网焊盘与走线，移开冲突铜箔或改层，按板厂间距规则重跑原生 DRC。",
+    "PCB_EDGE_CLEARANCE": "复核板框、开槽与机械公差，按板厂要求为焊盘和过孔留出退让距离。",
+    "PCB_POWER_TRACE_THIN": "按电流、铜厚和温升复核载流能力，必要时加宽电源或地线并检查回流路径。",
+    "PCB_DECOUPLING_TOO_FAR": "确认电容服务的器件，将主控去耦电容靠近对应电源脚，缩短供电与回流环路。",
+    "PCB_CRYSTAL_TOO_FAR": "将晶振与负载电容靠近主控时钟脚，缩短走线并避开干扰源。",
+}
 _L4_HINTS = {
     "INPUT_ONLY_OUTPUT_FORBIDDEN": "将输出网络改接到支持输出的引脚，核对封装脚号与驱动方向。",
     "USB_DATA_GPIO_CONFLICT": "核对 USB 差分对的连接和引脚复用，移除冲突的普通 GPIO 配置。",
@@ -127,6 +134,14 @@ def _format_item(item: dict[str, Any]) -> str:
     if item.get("side"):
         locations.append(item["side"])
     locations.extend(item.get("components") or [])
+    if item.get("source") == "pcb_deep":
+        if item.get("nets"):
+            locations = [value for value in locations if value not in item["nets"]]
+            locations.append("网络 " + "、".join(item["nets"]))
+        if item.get("layer") is not None:
+            locations.append(f"层 {item['layer']}")
+        if item.get("metric_mm") is not None:
+            locations.append(f"{item['metric_mm']} mm")
     if item.get("pad_nums"):
         locations.append("焊盘 " + "、".join(item["pad_nums"]))
     where = " · ".join(dict.fromkeys(locations))
@@ -161,6 +176,19 @@ def build_repair_brief(
                 "fix_hint_zh": "检查板图文件，重新渲染并在原生编辑器中复核。",
             })
         p1.extend(_diagnostic_items(layout_check.get("issues") or [], "pcb_layout"))
+        for issue in (layout_check.get("deep_check") or {}).get("issues") or []:
+            dest = {"error": p0, "warning": p1}.get(issue.get("severity"))
+            if dest is None:
+                continue
+            code = _text(issue.get("code"))
+            item = {key: _strings(issue.get(key)) for key in ("targets", "components", "nets")}
+            for key in ("layer", "metric_mm"):
+                value = issue.get(key)
+                if isinstance(value, (int, float)):
+                    item[key] = value
+            dest.append(dict(item, source="pcb_deep", code=code, side=_text(issue.get("side")),
+                             message_zh=_text(issue.get("message") or issue.get("message_zh")),
+                             fix_hint_zh=_PCB_DEEP_HINTS.get(code, "请结合板图复核。")))
 
     name = str(analysis.get("project_name") or "未命名工程")
     if "/" in name or "\\" in name or re.match(r"^[a-z]:", name, re.IGNORECASE):
