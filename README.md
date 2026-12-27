@@ -5,7 +5,7 @@
 
 | 维度 | 核心指标速览 |
 | :--- | :--- |
-| **零依赖 MIT + 双系统 CI** | 全量回归含 36 个模块、769 项单测，覆盖拓扑、工作台、固件、画板返工单、7 项 PCB 深度体检、2 项原理图图面检查与离线 SVG 渲染、主控引脚连接预演与真实大板。Pages 展台页脚同步显示全量计数。 |
+| **零依赖 MIT + 双系统 CI** | 全量回归含 36 个模块、776 项单测，覆盖拓扑、工作台、固件、画板返工单、7 项 PCB 深度体检、2 项原理图图面检查与离线 SVG 渲染（含工作台多页/缩放/局部裁剪预览）、主控引脚连接预演与真实大板。Pages 展台页脚同步显示全量计数。 |
 | **跨芯片覆盖** | 24 个具名 MCU 家族（覆盖立创梁山派 GD32、地猛星 STM32G0、天猛星 MSPM0、ESP32 全系、CH32V、STC8H/32G 等）、6 套公开样例、5 套独立 HAL 分级真编/实板存证 |
 | **精度与可靠性** | 33 板网表压缩 99.66%、47 页参考板 PCB 疑似重叠误报下降 84.6%、改版 Diff 6 类分级 + 255 组红队对抗 & 10/10 变异全杀 |
 | **多模型双轨实测（严格分账）** | 路径 A（6 厂商 9/9 按量 API 首轮 100% + SDCC 通过）+ 路径 B（8 款编程宿主模型独立目录闭卷留证全员首轮 0 返工 + SDCC 通过，双轨合计覆盖 11 家主流模型厂商） |
@@ -81,7 +81,7 @@ python3 -m pinbridge_eda pcb-view examples/04_pcb_layout_demo --out-dir outputs/
 
 **导出原理图 SVG**。运行 `python -m pinbridge_eda sch-view examples/01_normal_stm32_board --out outputs/sch --json`。每页生成一张 `sch_overview_p1.svg`、`sch_overview_p2.svg` 等总览图。红色虚框标出重叠，橙色虚框标出越界。默认按疑点顺序最多生成 4 张局部图，`--max-crops 0` 仅保存总览，`--board` 可选板。符号缺少几何时会补画示意轮廓，请结合原图人工复核。
 
-已有分析流程可用 `analyze --sch-view-dir outputs/sch` 或 MCP `pinbridge_analyze` 的 `sch_view_dir` 参数，在 JSON 中读取 `sch_view`。MCP 输出目录须在原工程外。工作台 `/api/layout-check` 选择 `kind="sch"` 时，在 `sch_view.sheets[].overview_url` 和 `sch_view.crops[].url` 提供会话链接。渲染全程离线，未执行模型视觉复核。
+已有分析流程可用 `analyze --sch-view-dir outputs/sch` 或 MCP `pinbridge_analyze` 的 `sch_view_dir` 参数，在 JSON 中读取 `sch_view`。MCP 输出目录须在原工程外。工作台「图面体检 → 原理图」已接入 `sch_view` 离线矢量预览，支持多页切换、50%–300% 缩放、视觉复核提示横幅，以及 `sch_overlap` / `sch_out_of_frame` 卡片优先展示高清局部裁剪 SVG（`crop_image_url`，无图回退坐标视口）。渲染全程离线，未执行模型视觉复核。
 
 P0 是必须先修复的问题，P1 由设计者或上游画板 Agent 决定是否修改。只分享脱敏的 `repair_brief.prompt_markdown`，完整分析 JSON 仍可能含本机路径。改图后重新体检。`ready_for_firmware` 仅表示图纸满足返工单的草稿前提，通电前仍需人工核对原厂手册并运行原生 ERC/DRC。
 
@@ -485,9 +485,9 @@ SYNTAX_FALLBACK: {"ok": true, "compiler": null, "compiler_checked": false, "comp
 
 | 回归范围 | 结果 |
 | --- | --- |
-| 当前回归套件（36 个模块） | 769 项单测，验收目标 `769/769` |
+| 当前回归套件（36 个模块） | 776 项单测，验收目标 `776/776` |
 | 原理图渲染与驱动极性 | 离线原理图 SVG 渲染 25 项、晶体管开关极性与 STC51 关断电平 12 项 |
-| 本地工作台 | Web 接口与交互 41 项、服务结构 4 项、前端结构 8 项 |
+| 本地工作台 | Web 接口与交互 48 项、服务结构 4 项、前端结构 8 项 |
 | 画板返工单与打包 | 三端返工单及链接写入保护 28 项，打包与桥接壳 6 项 |
 | 其中红队回归专项（棒 7 核心层 + 棒 9 接口与服务层） | 核心解析 / PCB / Diff / 拓扑 53 项 + 模型客户端 / MCP / 桥接 / 引脚确认 / 固件与 Web 服务 37 项 |
 | 其中八个专项模块 | 原理图图面 19 项、主控引脚连接预演 20 项、Pages 展台 22 项、真实 PCB 几何边界 14 项、拓扑结构 1 项、L4 引脚约束 37 项、固件结构 4 项、跨芯片校验边界 39 项 |
@@ -626,7 +626,7 @@ pinbridge-eda/
 │               ├── firmware_pipeline.py # 固件生成与校验
 │               ├── export_diff_bridge.py # 导出、改版与画布高亮
 │               └── _facade_deps.py      # 门面依赖解析
-├── tests/                         # 36 个测试模块（769 项单测）
+├── tests/                         # 36 个测试模块（776 项单测）
 ├── .gitignore
 ├── LICENSE                        # MIT 开源协议
 ├── pyproject.toml

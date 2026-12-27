@@ -14,6 +14,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
+from xml.etree import ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
@@ -199,6 +200,109 @@ class WebServerTest(unittest.TestCase):
         (root / "pcb/b.epcb2").write_text("\n".join(rows))
         return {"project_path": str(root), "kind": "pcb"}
 
+    def _sch_project(self):
+        root = Path(self._tmp.name) / "schematic"
+        page = root / "sch/main/pages.esch2"
+        page.parent.mkdir(parents=True)
+        (root / "demo.eprj3").write_text("{}", encoding="utf-8")
+        rows = []
+
+        def record(kind, key, **data):
+            header = dict(type=kind, id=key, ticket=len(rows) + 1)
+            rows.append(json.dumps(header) + "||" + json.dumps(data) + "|")
+
+        record("DOCHEAD", "frame", docType="SYMBOL", uuid="frame")
+        record("META", "meta", docType=20, title="Drawing-Symbol_A4")
+        for n in range(1, 4):
+            record("DOCHEAD", f"page{n}", docType="SCH_PAGE", uuid=f"page{n}")
+            record("META", "meta", title=f"接口 {n}")
+            record("COMPONENT", "border", x=0, y=0, attrs={"Symbol": "frame"})
+            record("COMPONENT", "r", x=1520, y=450, designator=f"R{n}", attrs={"Footprint": "R0603"})
+            for label, x in (("A", 50), ("B", 55)):
+                record("COMPONENT", label, x=x, y=50, attrs={"Global Net Name": f"{label}{n}"})
+        page.write_text("\n".join(rows), encoding="utf-8")
+        return {"project_path": str(root), "kind": "sch"}
+
+    def _get_sch_svg(self, url):
+        with urllib.request.urlopen(self.base_url + url, timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get_content_type(), "image/svg+xml")
+            self.assertEqual(resp.headers["X-Content-Type-Options"], "nosniff")
+            self.assertEqual(resp.headers["Cache-Control"], "no-store")
+            self.assertEqual(resp.headers["Content-Security-Policy"],
+                             "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+            root = ET.fromstring(resp.read())
+            self.assertEqual(root.tag, "{http://www.w3.org/2000/svg}svg")
+            return root
+
+    def test_sch_three_page_svg_endpoints(self):
+        status, body = self._post_json("/api/layout-check", self._sch_project())
+        self.assertEqual(status, 200)
+        view = body["sch_view"]
+        self.assertTrue(view["ok"] and view["has_schematics"])
+        self.assertEqual(len(view["sheets"]), 3)
+        for i, sheet in enumerate(view["sheets"]):
+            n = i + 1
+            self.assertEqual((sheet["sheet_index"], sheet["page_number"], sheet["title"]), (i, n, f"接口 {n}"))
+            self.assertEqual(sheet["filename"], f"sch_overview_p{n}.svg")
+            self.assertEqual(sheet["overview_url"], f"/api/sch-svg/{view['session_token']}/{sheet['filename']}")
+            self.assertTrue({"bounds", "frame_bounds", "issue_count"} <= sheet.keys())
+            self.assertEqual([sheet["stats"][k] for k in ("components", "pins", "wires", "ports")], [1, 0, 0, 2])
+            svg = self._get_sch_svg(sheet["overview_url"])
+            self.assertIn(sheet["title"], " ".join(svg.itertext()))
+
+    def test_sch_cards_use_first_crop_per_rule(self):
+        status, body = self._post_json("/api/layout-check", self._sch_project())
+        self.assertEqual(status, 200)
+        items = {it["id"]: it for it in body["items"]}
+        view = body["sch_view"]
+        for key, rule in (("sch_overlap", "SCH_SYMBOL_OVERLAP"), ("sch_out_of_frame", "SCH_OUT_OF_FRAME")):
+            item = items[key]
+            self.assertEqual(item["rule"], rule)
+            matches = [c for c in view["crops"] if c["code"] == rule]
+            self.assertEqual([c["sheet_index"] for c in matches], [0, 1, 2])
+            crop = matches[0]
+            self.assertTrue({"summary", "index", "tag", "filename", "bbox", "view_bbox"} <= crop.keys())
+            self.assertEqual(item["crop_image_url"], crop["url"])
+            self.assertTrue(item["crop_region"]["marker"])
+            self.assertIsNone(item["crop_svg"])
+            svg = self._get_sch_svg(item["crop_image_url"])
+            self.assertIn(f"#{crop['index']}", " ".join(svg.itertext()))
+
+    def test_sch_render_failure_preserves_coordinate_cards(self):
+        payload = self._sch_project()
+        with patch("pinbridge_eda.web.services.analysis_pcb.render_sch_for_web_session",
+                   side_effect=OSError(payload["project_path"])):
+            status, body = self._post_json("/api/layout-check", payload)
+        self.assertEqual(status, 200)
+        self.assertTrue(body["ok"])
+        self.assertIs(body["sch_view"]["ok"], False)
+        self.assertIn("坐标初筛", body["sch_view"]["warnings"][0])
+        self.assertNotIn(self._tmp.name, str(body))
+        item = next(it for it in body["items"] if it["id"] == "sch_overlap")
+        self.assertIsNone(item["crop_image_url"])
+        self.assertIsNone(item["crop_svg"])
+        self.assertTrue(item["crop_region"]["marker"])
+
+    def test_sch_active_model_vision_states(self):
+        from pinbridge_eda.llm_client import PROVIDER_PRESETS
+
+        payload = self._sch_project()
+        for preset, expected in (("aliyun_qwen", True), ("deepseek", False), ("custom", "unknown")):
+            model = PROVIDER_PRESETS.get(preset, {}).get("default_model", "custom-test")
+            store = dict(active=dict(id="id1", model=model),
+                         configured=[dict(id="id1", preset=preset, models=[model], default_model=model)])
+            with self.subTest(preset=preset), patch.object(service, "load_models_store", return_value=store):
+                status, body = self._post_json("/api/layout-check", payload)
+                self.assertEqual(status, 200)
+                view = body["sch_view"]
+                review = view["visual_review"]
+                self.assertEqual((review["provider_id"], review["model"]), (preset, model))
+                self.assertEqual(review["supports_vision"], expected)
+                for obj in (view, review):
+                    self.assertIs(obj["visual_review_executed"], False)
+                    self.assertEqual(obj["visual_review_status"], "not_executed")
+
     def test_pcb_render_failure_contract(self):
         from pinbridge_eda.web import service
 
@@ -265,16 +369,131 @@ const assert = require("node:assert/strict");
 const nodes = {}, timers = [], notices = [];
 const element = () => ({
   classList:{toggle(){},add(){},remove(){}}, querySelectorAll(){return [];},
+  addEventListener(type, fn){this[type]=fn;},
   setAttribute(k,v){this[k]=v;}, removeAttribute(k){delete this[k];},
   get outerHTML(){return this.innerHTML;}
 });
-globalThis.document = {createElement:element, getElementById:id => nodes[id] ||= element()};
+globalThis.document = {createElement:element, getElementById:id => nodes[id] ||= element(), addEventListener(){}};
 globalThis.setTimeout = fn => timers.push(fn);
 renderTop = renderCodePage = () => {};
 toast = msg => notices.push(msg);
 const result = name => ({analysis:{project_name:name,project_health:{has_schematics:true}}});
 """ + checks)
         subprocess.run([node, "-"], input=script, encoding="utf-8", check=True, timeout=10)
+
+    def _run_sch_layout_in_node(self, checks):
+        status, data = self._post_json("/api/layout-check", self._sch_project())
+        self.assertEqual(status, 200)
+        self._run_workbench_in_node("S.layData = " + json.dumps(data) + ";\n" + r"""
+const box = $("layBox"), view = S.layData.sch_view;
+bindDiffLayoutEvents();
+const click = (attr, value) => box.click({target:{
+  closest:selector => selector === "["+attr+"]" ? {getAttribute:k => k === attr ? String(value) : null} : null
+}});
+renderLayoutPage();
+""" + checks)
+
+    def test_sch_page_and_zoom_in_node(self):
+        self._run_sch_layout_in_node(r"""
+assert.match(box.innerHTML, /id="schPreviewPanel" data-role="sch-preview-panel"/);
+assert.match(box.innerHTML, /id="schSheetBar"/);
+assert.equal(box.innerHTML.match(/data-sch-sheet=/g).length, 3);
+assert.equal(box.innerHTML.match(/class="sch-sheet-pill"/g).length, 3);
+assert.match(box.innerHTML, /data-sch-sheet="0" aria-pressed="true"/);
+const src = () => box.innerHTML.match(/id="schSvgImg"[^>]*src="([^"]+)"/)[1];
+assert.equal(src(), view.sheets[0].overview_url);
+assert.match(box.innerHTML, /器件 1 · 引脚 0 · 导线 0 · 端口 2/);
+let focus, scroll, renders = 0;
+const render = renderLayoutPage;
+renderLayoutPage = () => { renders++; render(); };
+box.querySelector = selector => selector === ".sch-stage-scroll" ?
+  {scrollTo:(x,y) => scroll = [x,y]} : {focus:opts => focus = [selector,opts]};
+const wrap = $("schSvgImg").parentNode = {style:{}};
+function zoom(action, percent) {
+  const before = renders;
+  click("data-sch-zoom", action);
+  assert.equal(renders, before);
+  assert.equal(S.schZoom, percent / 100);
+  assert.equal(wrap.style.width, percent+"%");
+  assert.equal($("schZoomLabel").textContent, percent+"%");
+  assert.equal($("btnSchZoomOut").disabled, percent === 50);
+  assert.equal($("btnSchZoomIn").disabled, percent === 300);
+}
+zoom("in", 125);
+click("data-sch-sheet", 2);
+assert.equal(S.schSheetIdx, 2);
+assert.equal(src(), view.sheets[2].overview_url);
+assert.match(box.innerHTML, /data-sch-sheet="2" aria-pressed="true"/);
+assert.match(box.innerHTML, /第 3\/3 页/);
+assert.deepEqual(focus, ['[data-sch-sheet="2"]', {preventScroll:true}]);
+assert.equal(wrap.style.width, "100%");
+zoom("out", 75);
+zoom("out", 50);
+zoom("out", 50);
+for (let n=75; n<=300; n+=25) zoom("in", n);
+zoom("in", 300);
+zoom("reset", 100);
+assert.deepEqual(scroll, [0,0]);
+zoom("out", 75);
+view.session_token = "new";
+renderLayoutPage();
+assert.deepEqual([S.schViewToken, S.schSheetIdx, S.schZoom], ["new",0,1]);
+assert.equal(src(), view.sheets[0].overview_url);
+click("data-sch-sheet", 1);
+zoom("in", 125);
+resetPcbView();
+assert.deepEqual([S.schViewToken, S.schSheetIdx, S.schZoom], [null,0,1]);
+renderLayoutPage();
+view.sheets = view.sheets.slice(0,1);
+view.sheets[0].title = "<test>";
+S.schSheetIdx = 2;
+renderLayoutPage();
+assert.equal(S.schSheetIdx, 0);
+assert.match(box.innerHTML, /sch-sheet-single.*P1 · &lt;test&gt;.*器件 1 · 导线 0 · 端口 2/);
+assert.doesNotMatch(box.innerHTML, /data-sch-sheet=|<test>/);
+""")
+
+    def test_sch_crop_priority_and_fallback_in_node(self):
+        self._run_sch_layout_in_node(r"""
+for (const id of ["sch_overlap","sch_out_of_frame"]) {
+  const item = S.layData.items.find(it => it.id === id);
+  click("data-shot", id);
+  assert.ok(box.innerHTML.includes('<img src="' + item.crop_image_url + '"'));
+  assert.match(box.innerHTML, /class="crop-badge real">原理图局部裁剪</);
+  assert.doesNotMatch(box.innerHTML, /crop-marker/);
+  item.crop_image_url = null;
+  renderLayoutPage();
+  assert.match(box.innerHTML, /局部坐标视口.*<svg .*局部真实坐标视口.*crop-marker/);
+  assert.doesNotMatch(box.innerHTML, /原理图局部裁剪|crop_sch_/);
+  click("data-shot", id);
+}
+S.layData.sch_view = {ok:false,warnings:["<img> 渲染失败"]};
+click("data-shot", "sch_overlap");
+assert.match(box.innerHTML, /&lt;img&gt; 渲染失败.*lay-grid.*crop-marker/);
+assert.doesNotMatch(box.innerHTML, /<img|schPreviewPanel/);
+""")
+
+    def test_sch_vision_banner_in_node(self):
+        self._run_sch_layout_in_node(r"""
+const el = element();
+for (const capability of [true, false, "unknown"]) {
+  view.visual_review = {model:"<model>", supports_vision:capability};
+  const tone = capability === true ? "info" : "warn";
+  const banner = renderVisionNoticeBanner(view, el);
+  assert.equal(el.className, "pcb-vision-banner "+tone);
+  assert.equal(el["data-vision-state"], tone);
+  assert.equal(el["data-visual-review-executed"], "false");
+  assert.match(banner, /&lt;model&gt;.*离线原理图 SVG 渲染与坐标初筛.*未执行 AI 实图视觉复核.*导出给多模态 AI 审图/);
+  assert.equal(banner.includes("data-pcb-go-model"), tone === "warn");
+  renderLayoutPage();
+  assert.ok(box.innerHTML.startsWith(banner));
+  assert.equal(renderVisionNoticeBanner({...view, visual_review_executed:true}, el), "");
+  assert.equal(renderVisionNoticeBanner({...view, sheets:[]}, el), "");
+  const pcb = renderVisionNoticeBanner({...view, has_pcb:true}, el);
+  assert.match(pcb, /\.epcb2/);
+  assert.doesNotMatch(pcb, /原理图/);
+}
+""")
 
     def test_pcb_notices_in_node(self):
         self._run_workbench_in_node(r"""

@@ -415,13 +415,32 @@ def resolve_sch_svg_file(token: str, filename: str) -> tuple[Path, str]:
         return target, filename
 
 
-def render_sch_for_web_session(project_path: Path, parsed_project: dict[str, Any] | None = None) -> dict[str, Any]:
+def attach_sch_crop_urls(items: list[dict[str, Any]], sch_view: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """每条规则的卡片定位首个疑点，保留原坐标视口供无图时使用。"""
+    urls = {}
+    for crop in (sch_view or {}).get("crops") or []:
+        code, url = crop.get("code"), crop.get("url")
+        if code and isinstance(url, str) and url.strip():
+            urls.setdefault(code, url)
+    for item in items:
+        if item.get("id") in ("sch_overlap", "sch_out_of_frame"):
+            url = urls.get(item.get("rule"))
+            if url:
+                item["crop_image_url"] = url
+    return items
+
+
+def render_sch_for_web_session(project_path: Path, parsed_project: dict[str, Any] | None = None, *,
+                               max_crops=8, provider_id=None, model=None, explicit_supports_vision=None) -> dict[str, Any]:
     tmp = tempfile.TemporaryDirectory(prefix="pinbridge_sch_", ignore_cleanup_errors=True)
     token = secrets.token_urlsafe(18)
     files = set()
     registered = False
     try:
-        result = inspect_and_render_schematic(project_path, tmp.name, parsed_project=parsed_project)
+        result = inspect_and_render_schematic(
+            project_path, tmp.name, parsed_project=parsed_project, max_crops=max_crops,
+            provider_id=provider_id, model=model, explicit_supports_vision=explicit_supports_vision,
+        )
         result.pop("overview_svg")
         for item in result["sheets"] + result["crops"]:
             sheet = "overview_svg" in item

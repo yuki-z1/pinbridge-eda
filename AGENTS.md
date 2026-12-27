@@ -59,7 +59,7 @@
 
 ### 6.1 Python 运行环境与标准测试命令
 - **Python 运行环境**：零第三方依赖（见 [pyproject.toml](pyproject.toml)，`dependencies = []`、`requires-python >= 3.10`）；测试统一使用标准库 `unittest`（未依赖 `pytest`），直接通过 `python`（Linux/macOS 可用 `python3`）配合 `PYTHONPATH` 运行。
-- 在主仓库或 Worktree 根目录执行**全量单测**。当前 36 个模块共 769 项单测，验收要求 **`769/769`**。Pages 展台构建时从 README 速览表读取全量回归计数。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
+- 在主仓库或 Worktree 根目录执行**全量单测**。当前 36 个模块共 776 项单测，验收要求 **`776/776`**。Pages 展台构建时从 README 速览表读取全量回归计数。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
   ```powershell
   $env:PYTHONPATH = "$PWD\src"
   python -m unittest discover -s tests -p "test_*.py" -v
@@ -86,7 +86,7 @@
 - **拓扑、固件、校验与桥接**：
   - `src/pinbridge_eda/repair_brief.py` 汇总工程健康、解析告警、原理图诊断、L4 及可选 PCB 检查，输出脱敏 P0/P1 清单。使用压缩前的原始引脚数据，不修改输入。
   - `src/pinbridge_eda/sch_layout_rules.py` 供诊断与工作台共用。2 项原理图图面检查分别为同页符号重叠 `SCH_SYMBOL_OVERLAP` 和越出显式图框 `SCH_OUT_OF_FRAME`。无图框时只跳过越界检查。两项均为 warning，返工单归 P1，不改变固件门禁。
-  - `src/pinbridge_eda/sch_render.py` 离线生成每页总览和疑点局部 SVG。用 `sch-view "<工程路径>" --out-dir outputs/sch --json`，或在 `analyze` 中追加 `--sch-view-dir outputs/sch`。MCP 复用 `pinbridge_analyze` 的 `sch_view_dir` 参数，工作台 `/api/layout-check` 的原理图响应附加 `sch_view`。生成 SVG 后仍需人工复核。
+  - `src/pinbridge_eda/sch_render.py` 离线生成每页总览和疑点局部 SVG。用 `sch-view "<工程路径>" --out-dir outputs/sch --json`，或在 `analyze` 中追加 `--sch-view-dir outputs/sch`。MCP 复用 `pinbridge_analyze` 的 `sch_view_dir` 参数，工作台「图面体检 → 原理图」已接入 `sch_view` 多页切换、50%–300% 缩放、视觉提示横幅与局部裁剪图（`crop_image_url` 优先、无图回退 `crop_region`）。生成 SVG 后仍需人工复核。
   - `src/pinbridge_eda/topology_engine.py`（兼容门面）与 `src/pinbridge_eda/topology/`（Wave 1 模块化子包：`netlist_builder.py` / `signal_rules.py` / `mcu_classifier.py` / `polarity_analyzer.py` / `diagnostics_rules.py` / `project_analysis.py`）：原理图网表拓扑恢复、MCU 引脚角色识别、假连接与通电前体检（`analyze_project`）
   - `src/pinbridge_eda/firmware_gen.py`（兼容门面）与 `src/pinbridge_eda/firmware/`（Wave 2 模块化子包：`storage_and_gate.py` / `topology_plan.py` / `renderers.py` / `pipeline.py` / `_facade_deps.py`）：`board_pins.h` / `bringup_test.c` / `report.md` 生成、7 行分项验证矩阵与人话 DRC 转译
   - `src/pinbridge_eda/hal_adapters.py`：独立 HAL 适配层（5 套后端：`generic` / `stm32` / `stc51` / `esp32` / `ch32`，含端口时钟使能、ESP-IDF v5 `i2c_master.h` 条件编译、`Makefile.ch32.example`、`Makefile.stm32.example`、`CMakeLists.txt.esp32.example`、I2C 探测绑定与 `.new` 防覆盖保护）

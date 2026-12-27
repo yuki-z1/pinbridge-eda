@@ -32,7 +32,7 @@ from pinbridge_eda.pin_overrides import apply_pin_overrides_to_analysis, build_p
 from pinbridge_eda.pinout_preview import build_pinout_preview
 from pinbridge_eda.repair_brief import build_repair_brief
 from pinbridge_eda.sch_layout_rules import SCH_OUT_OF_FRAME_CODE, SCH_SYMBOL_OVERLAP_CODE, check_schematic_layout
-from pinbridge_eda.sch_render import render_sch_for_web_session
+from pinbridge_eda.sch_render import attach_sch_crop_urls, render_sch_for_web_session
 from pinbridge_eda.web.storage import load_models_store, load_pin_overrides, record_recent_project
 
 from ._facade_deps import resolve_service_attr, service_function
@@ -518,10 +518,14 @@ def run_layout_check(project_path: str, kind: str = "sch", *, clearance_mil: flo
     validated = service_function(validate_project_path)(project_path)
     parsed = service_function(parse_eprj3_project)(validated)
     health = parsed.get("project_health") or {}
-    try:
-        extra = {"sch_view": render_sch_for_web_session(validated, parsed)} if kind == "sch" else {}
-    except Exception:
-        extra = {"sch_view": {"ok": False, "warnings": ["原理图渲染失败，仍可查看坐标初筛结果。"]}}
+    extra = {}
+    if kind == "sch":
+        try:
+            vision = _load_active_vision()
+            extra["sch_view"] = render_sch_for_web_session(
+                validated, parsed, provider_id=vision["provider_id"], model=vision["model"])
+        except Exception:
+            extra["sch_view"] = {"ok": False, "warnings": ["原理图渲染失败，仍可查看坐标初筛结果。"]}
     if health.get("is_orphan_index") or not health.get("has_schematics"):
         return {
             **extra,
@@ -632,14 +636,14 @@ def run_layout_check(project_path: str, kind: str = "sch", *, clearance_mil: flo
         first = matches[0]
         target_sch = schematics[first["sheet_index"]]
         cx, cy = first["coords"]["x"], first["coords"]["y"]
-        kind = first.get("kind") or first["samples"][0]["kind"]
+        target_kind = first.get("kind") or first["samples"][0]["kind"]
         ref = first["targets"][0]
         items.append(dict(
             id=key, name=name, severity="warn", rule=rule, what=first["message"], fix=first["fix_hint_zh"],
             hits=sum(issue.get("out_of_frame_count", 1) for issue in matches),
             crop_image_url=None, crop_svg=None, crop_region=crop_region(target_sch, cx, cy, ref),
             crop_coord=f"({cx}, {cy})", crop_layer=f"原理图 · {first['sheet']}",
-            target_ref=ref, target_type="net" if kind == "net_flag" else "component",
+            target_ref=ref, target_type="net" if target_kind == "net_flag" else "component",
         ))
     if missing_fp:
         first_fp = missing_fp[0]
@@ -687,10 +691,6 @@ def run_layout_check(project_path: str, kind: str = "sch", *, clearance_mil: flo
             }
         )
 
-    return {
-        **extra,
-        "ok": True,
-        "kind": "sch",
-        "pcb_skipped": bool(health.get("pcb_skipped")),
-        "items": items,
-    }
+    if kind == "sch":
+        attach_sch_crop_urls(items, extra.get("sch_view"))
+    return dict(ok=True, kind="sch", pcb_skipped=bool(health.get("pcb_skipped")), items=items, **extra)

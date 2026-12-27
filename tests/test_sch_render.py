@@ -348,6 +348,10 @@ class SchematicRenderTests(unittest.TestCase):
         self.assertEqual(plain["issues"], result["issues"])
         self.assertEqual(plain["crops"], [])
         self.assertEqual(list(target.iterdir()), [target / "sch_overview_p1.svg"])
+        self.assertEqual(render_sch_for_web_session(self.project)["cropped_count"], 6)
+        limited = render_sch_for_web_session(self.project, max_crops=1, explicit_supports_vision=True)
+        self.assertEqual(limited["cropped_count"], 1)
+        self.assertIs(limited["visual_review"]["supports_vision"], True)
 
     def test_board_select_and_read_only_summary(self):
         profile = {"boards": {"a": {"title": "Alpha"}, "b": {"title": "Beta"}},
@@ -509,10 +513,10 @@ class SchematicRenderTests(unittest.TestCase):
         response = run_layout_check(str(self.project), kind="sch")
         item, = response["items"]
         self.assertEqual(item["id"], "sch_overlap")
-        self.assertIsNone(item["crop_image_url"])
+        view = response["sch_view"]
+        self.assertEqual(item["crop_image_url"], view["crops"][0]["url"])
         self.assertIsNone(item["crop_svg"])
         self.assertIsNotNone(item["crop_region"])
-        view = response["sch_view"]
         self.assertNotIn("pinbridge_sch_", str(view))
         self.assertNotIn(str(self.base), str(view))
         self.assertNotIn("overview_svg", view)

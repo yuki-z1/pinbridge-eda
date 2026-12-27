@@ -73,7 +73,7 @@
 
 `sch_render.py` 采用解析器选板、分隔图页和合并日志后的页面记录，每个有效 `.esch2` 只补读一次共享符号库。符号局部点扣除画布原点，再经 `transform_pin_tip` 镜像、旋转、平移。页面 Y 轴向上时，投影到 SVG 时对 Y 取反。`frame_bounds` 与疑点的 `coords` 保留原图坐标，`bounds`、`bbox` 和 `view_bbox` 使用投影坐标。`sheet_index` 从 0 起，`page_number` 和跨页疑点编号从 1 起。
 
-`sch-view` 及选填输出目录的 `analyze`、`pinbridge_analyze` 共用渲染入口。写入前逐一检查目录、总览图、局部图的链接风险。工作台保留原有 `items[].crop_region`，另以 `sch_view` 返回只读 URL。仅允许按令牌读取已登记的文件，最多保留 8 个会话，服务关闭或进程退出时清理。模型参数只用于标记视觉能力，`visual_review_executed` 始终为 `false`。
+`sch-view` 及选填输出目录的 `analyze`、`pinbridge_analyze` 共用渲染入口。写入前逐一检查目录、总览图、局部图的链接风险。工作台保留原有 `items[].crop_region`，通过 `attach_sch_crop_urls` 将首张对应规则的局部裁剪 URL 填回 `sch_overlap` / `sch_out_of_frame` 的 `crop_image_url`，并以 `sch_view` 返回只读 URL 与当前激活模型视觉状态。仅允许按令牌读取已登记的文件，最多保留 8 个会话，服务关闭或进程退出时清理。模型参数只用于标记视觉能力，`visual_review_executed` 始终为 `false`。
 
 ### PCB 深度体检
 
@@ -144,7 +144,7 @@ CLI、MCP 与工作台沿用原有 Python 导入路径。工作台由 `web/serve
 | `app_svg.js` | 计算画布几何、连线和视口，渲染 SVG |
 | `app_check.js` | 渲染电路体检、返工单和引脚预演，处理引脚确认与画布定位 |
 | `app_code.js` | 管理产物来源、缓存和校验轨迹，渲染代码与报告 |
-| `app_diff_layout.js` | 处理改版对比、PCB 图面、缩放与视觉能力提示 |
+| `app_diff_layout.js` | 处理改版对比、原理图多页 SVG 预览、PCB 图面、缩放、局部裁剪图与视觉能力提示 |
 | `app_models.js` | 管理模型配置表单、发现、搜索与选择 |
 | `app_actions.js` | 处理 HAL 切换、生成、取消、计时、复制和导出 |
 | `app.js` | 加载工程，协调体检、导航、状态刷新与画布同步，绑定事件并启动工作台 |
@@ -183,4 +183,4 @@ CLI、MCP 与工作台沿用原有 Python 导入路径。工作台由 `web/serve
 3. [`site/index.html`](../site/index.html) 内联 CSS、JavaScript 和 SVG。标签切换、局部图查看与复制均在浏览器内完成，无外部 CDN 或运行时 API 请求。页面只展示构建快照，不能分析访客工程。
 4. [CI](../.github/workflows/ci.yml) 使用 `--output`（等价于 `--output-dir`）指定临时目录，将新生成的 `index.html` 与仓库文件逐字节比较。样例或构建逻辑改变时需同步重建。CI 不负责发布。
 
-Pages 展台构建时从 README 速览表读取全量回归计数，并在页脚展示离线原理图 SVG 渲染能力。当前 36 个模块共 769 项单测，验收目标为 `769/769`。其中 `test_extension_package.py` 有 24 项，`test_sch_render.py` 有 25 项，`test_polarity_lowside_drive.py` 有 12 项，`test_web_frontend_structure.py` 有 8 项，`test_pcb_deep_rules.py` 有 74 项，`test_sch_layout_rules.py` 有 19 项，`test_repair_brief.py` 有 28 项，`test_packaging_and_bridge_shell.py` 有 6 项，`test_pinout_preview.py` 有 20 项，`test_pages_demo.py` 有 22 项。实测结果见[验收表](acceptance_matrix.md)。编译、链接与实板验证的适用范围见[已知限制](KNOWN_LIMITATIONS.md)。
+Pages 展台构建时从 README 速览表读取全量回归计数，并在页脚展示离线原理图 SVG 渲染能力。当前 36 个模块共 776 项单测，验收目标为 `776/776`。其中 `test_extension_package.py` 有 24 项，`test_sch_render.py` 有 25 项，`test_polarity_lowside_drive.py` 有 12 项，`test_web_server.py` 有 48 项，`test_web_frontend_structure.py` 有 8 项，`test_pcb_deep_rules.py` 有 74 项，`test_sch_layout_rules.py` 有 19 项，`test_repair_brief.py` 有 28 项，`test_packaging_and_bridge_shell.py` 有 6 项，`test_pinout_preview.py` 有 20 项，`test_pages_demo.py` 有 22 项。实测结果见[验收表](acceptance_matrix.md)。编译、链接与实板验证的适用范围见[已知限制](KNOWN_LIMITATIONS.md)。
