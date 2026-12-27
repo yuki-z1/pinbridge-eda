@@ -24,6 +24,7 @@ from pinbridge_eda.eprj3_parser import parse_eprj3_project
 from pinbridge_eda.epro2_loader import is_epro2_path
 from pinbridge_eda.firmware.storage_and_gate import _path_is_link_or_junction
 from pinbridge_eda.firmware_gen import translate_drc_violations
+from pinbridge_eda.pcb_deep_rules import empty_deep_check
 from pinbridge_eda.pcb_layout import inspect_and_render_pcb_layout
 from pinbridge_eda.llm_client import NON_MULTIMODAL_NOTICE_ZH, resolve_model_vision_capability
 from pinbridge_eda.topology_engine import analyze_project
@@ -208,7 +209,7 @@ def _resolve_client_sync_capability(validated: Path, analysis: dict[str, Any]) -
 
 _PCB_VIEW_SESSIONS: dict[str, dict[str, Any]] = {}
 _PCB_VIEW_LOCK = threading.Lock()
-_PCB_FILENAME = re.compile(r"(?:pcb_overview|crop_\d+_[a-z]+)\.svg", re.ASCII)
+_PCB_FILENAME = re.compile(r"(?:pcb_overview|crop_(?:deep_)?\d+_[a-z]+)\.svg", re.ASCII)
 
 
 def cleanup_pcb_view_sessions() -> None:
@@ -254,15 +255,16 @@ def _load_active_vision() -> dict[str, Any]:
 def _empty_layout(vision=None, warnings=None) -> dict[str, Any]:
     return dict(has_pcb=False, pcb_skipped=True, session_token=None, overview_url=None,
                 board_bbox=None, stats={}, issue_counts=dict(total=0, overlap=0, silkscreen_on_pad=0),
-                issues=[], crops=[], cropped_count=0, total_issue_count=0,
+                issues=[], crops=[], cropped_count=0, total_issue_count=0, deep_check=empty_deep_check(),
                 warnings=list(warnings or []), visual_review_executed=False, visual_review_status="skipped",
                 visual_review=dict(vision or service_function(resolve_model_vision_capability)(),
                                    visual_review_executed=False, visual_review_status="skipped"))
 
 
-def _web_layout_result(validated: Path, has_pcb: bool) -> dict[str, Any]:
+def _web_layout_result(validated: Path, has_pcb: bool, analysis: dict[str, Any] | None = None) -> dict[str, Any]:
     try:
-        layout = resolve_service_attr("_run_pcb_layout_for_web", _run_pcb_layout_for_web)(validated)
+        run = resolve_service_attr("_run_pcb_layout_for_web", _run_pcb_layout_for_web)
+        layout = run(validated, analysis=analysis) if analysis is not None else run(validated)
     except Exception:
         layout = resolve_service_attr("_empty_layout", _empty_layout)(_load_active_vision())
     else:
@@ -279,13 +281,14 @@ def _web_layout_result(validated: Path, has_pcb: bool) -> dict[str, Any]:
     return failed
 
 
-def _run_pcb_layout_for_web(validated: Path) -> dict[str, Any]:
+def _run_pcb_layout_for_web(validated: Path, analysis: dict[str, Any] | None = None) -> dict[str, Any]:
     vision = _load_active_vision()
     session_dir = Path(tempfile.mkdtemp(prefix="pinbridge_pcb_"))
     registered = False
     try:
         res = service_function(inspect_and_render_pcb_layout)(
-            validated, session_dir, max_crops=8, provider_id=vision["provider_id"], model=vision["model"]
+            validated, session_dir, max_crops=8, provider_id=vision["provider_id"], model=vision["model"],
+            **({"analysis": analysis} if analysis is not None else {}),
         )
         review = dict(res.get("visual_review") or vision, notice_zh=NON_MULTIMODAL_NOTICE_ZH,
                       visual_review_executed=False, visual_review_status="not_executed")
@@ -304,11 +307,14 @@ def _run_pcb_layout_for_web(validated: Path) -> dict[str, Any]:
             return name
 
         overview = register_file(res["overview_svg"])
-        crops = []
-        for raw in res["crops"]:
+        def register_crop(raw):
             name = register_file(raw["path"])
             crop = {k: raw[k] for k in ("index", "tag", "code", "side", "bbox", "view_bbox", "summary")}
-            crops.append(dict(crop, filename=name, url=prefix + name))
+            return dict(crop, filename=name, url=prefix + name)
+
+        deep = dict(res.get("deep_check") or empty_deep_check())
+        deep["crops"] = [register_crop(raw) for raw in deep["crops"]]
+        crops = [register_crop(raw) for raw in res["crops"]]
         by_index = {crop["index"]: crop for crop in crops}
         issues = []
         for index, issue in enumerate(res["issues"], 1):
@@ -318,7 +324,7 @@ def _run_pcb_layout_for_web(validated: Path) -> dict[str, Any]:
                                       "total_issue_count", "warnings")}
         result.update(has_pcb=True, pcb_skipped=False, session_token=token, overview_url=prefix + overview,
                       visual_review_executed=False, visual_review_status="not_executed",
-                      crops=crops, issues=issues, visual_review=review)
+                      crops=crops, issues=issues, visual_review=review, deep_check=deep)
         with _PCB_VIEW_LOCK:
             _PCB_VIEW_SESSIONS[token] = dict(session_dir=session_dir, allowed_files=allowed_files)
             registered = True
@@ -393,7 +399,8 @@ def run_analyze(
     recent_warning = {}
     if not health.get("is_orphan_index") and health.get("has_schematics"):
         preview_analysis = apply_pin_overrides_to_analysis(analysis, saved_overrides)[0]
-        layout_check = service_function(_web_layout_result)(validated, bool(analysis.get("has_pcb")))
+        layout_check = service_function(_web_layout_result)(validated, bool(analysis.get("has_pcb")),
+                                                            analysis=analysis)
         recent = {
             "name": display_name,
             "path": analysis["project_root"],

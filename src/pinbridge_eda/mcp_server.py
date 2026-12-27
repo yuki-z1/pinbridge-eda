@@ -530,10 +530,11 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 raise McpProtocolError(JSONRPC_INVALID_PARAMS, "max_crops 必须为 1..32 的整数")
             try:
                 _guard_pcb_outputs(out_dir, max_crops)
+                return inspect_and_render_pcb_layout(proj, out_dir, board=_opt_str(args, "board"),
+                                                     max_crops=max_crops)
             except PermissionError as exc:
                 raise McpProtocolError(JSONRPC_INVALID_PARAMS, str(exc),
                                        {"code": "READONLY_PROJECT_GUARD_VIOLATION"}) from None
-            return inspect_and_render_pcb_layout(proj, out_dir, board=_opt_str(args, "board"), max_crops=max_crops)
 
         if name == "pinbridge_generate_draft":
             proj = _validate_raw_path_arg(args.get("project_path"), "project_path")

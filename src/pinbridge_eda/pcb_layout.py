@@ -265,13 +265,14 @@ def _path(data):
         angle = num(data[5]) if len(data) > 5 else 0
         radius = min(w/2, h/2, num(data[6])) if len(data) > 6 else 0
         if radius <= 0:
-            return _rect(x+w/2, y-h/2, w, h, angle)
+            points = [(0, 0), (w, 0), (w, -h), (0, -h), (0, 0)]
+            return _transform(points, angle, x, y)
         points = []
         for i, (sx, sy) in enumerate(((1, 1), (-1, 1), (-1, -1), (1, -1))):
             for deg in range(90*i, 90*i+91, 5):
                 a, b = _rotate(radius, 0, deg)
-                points.append((sx*(w/2-radius)+a, sy*(h/2-radius)+b))
-        return _transform(points + [points[0]], angle, x+w/2, y-h/2)
+                points.append((w/2 + sx*(w/2-radius)+a, -h/2 + sy*(h/2-radius)+b))
+        return _transform(points + [points[0]], angle, x, y)
     if data[0] == "CIRCLE" and len(data) >= 4:
         x, y, r = map(num, data[1:4])
         return [(x+a, y+b) for a, b in (_rotate(r, 0, i) for i in range(0, 361, 5))]
@@ -351,7 +352,8 @@ def _pours(records):
             if not isinstance(shape, dict) or not (shape.get("path") or shape.get("points")):
                 continue
             resolved.add(parent)
-            yield key, dict(shape, layerId=layer, width=shape.get("strokeWidth", shape.get("width")))
+            yield key, dict(shape, layerId=layer, width=shape.get("strokeWidth", shape.get("width")),
+                            netName=data.get("netName", source.get("netName")))
     for key, data in pours.items():
         if key not in resolved:
             yield key, data
@@ -580,6 +582,18 @@ def _first(records, kind):
 
 
 def _populate(layout, records, footprints, devices=None):
+    pad_nets_exact, pad_nets_by_num = {}, {}
+    for key, data in records.get("PAD_NET", []):
+        try:
+            parts = _load_json(key)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(parts, list) or len(parts) not in (3, 4) or parts[0] != "PAD_NET":
+            continue
+        net = str(data.get("padNet") or data.get("netName") or data.get("net") or "").strip()
+        if net:
+            lookup = pad_nets_exact if len(parts) == 4 else pad_nets_by_num
+            lookup[tuple(map(str, parts[1:]))] = net
     attrs = _extract_attr_map(records)
     for key, item in records["COMPONENT"]:
         if not _valid_geometry(item):
@@ -603,6 +617,9 @@ def _populate(layout, records, footprints, devices=None):
             layout["warnings"].append(f"{comp['designator']} 缺少封装几何")
         frames = _geometry(layout, fp, comp)
         pads = comp["pads"]
+        for p in pads:
+            p["net"] = (pad_nets_exact.get((comp["id"], p["num"], p["id"]))
+                        or pad_nets_by_num.get((comp["id"], p["num"])) or p.get("net") or "")
         box = _union(p["bbox"] for p in pads) if pads else _box([(x, y)])
         bodies = [g for g in frames if g["layer"] == 48]
         comp.update(pad_bbox=box, has_l48=bool(bodies))
@@ -694,6 +711,7 @@ def _geometry(layout, records, comp=None):
                     a, b = _rotate(1, 0, angle)
                     bbox = _expand(_box([(x,y)]), math.hypot(a*w,b*h)/2, math.hypot(b*w,a*h)/2)
                 g.update(cx=x, cy=y, width=w, height=h, angle=angle, bbox=bbox,
+                         net=str(d.get("netName") or d.get("padNet") or d.get("net") or "").strip(),
                          num=str(d.get("num", "")), padType=shape, points=points,
                          radius=num(pad.get("radius")), hole=hole, hole_width=hw, hole_height=hh,
                          designator=comp["designator"] if comp else "")
@@ -748,7 +766,9 @@ def _geometry(layout, records, comp=None):
                     points.append(points[0])
             width = num(d.get("width"), 1)
             for points in (contours[:1] if fill else contours):
-                shape = dict(g, points=points, bbox=_box(points), width=width if fill else width or 1, fill=fill)
+                shape = dict(g, points=points, bbox=_box(points), width=width if fill else width or 1, fill=fill,
+                             net=str(d.get("netName") or d.get("net") or "").strip(),
+                             is_pour=(kind == "POUR"))
                 if fill and len(contours) > 1:
                     shape.update(contours=contours, bbox=_box(chain.from_iterable(contours)))
                 if comp and layer in (48, 9, 10, 3, 4):
@@ -1198,13 +1218,31 @@ def inspect_and_render_pcb_layout(
     project_path: str | Path, out_dir: str | Path | None = None, *, board: str | None = None,
     max_crops: int = 8, provider_id: str | None = None, model: str | None = None,
     explicit_supports_vision: bool | None = None,
+    analysis: dict[str, Any] | None = None, include_deep_checks: bool = True,
 ) -> dict[str, Any]:
+    from .pcb_deep_rules import empty_deep_check, run_pcb_deep_checks
+
     layout = extract_pcb_layout(project_path, board)
     checked = check_pcb_layout(layout)
+    deep = run_pcb_deep_checks(layout, analysis=analysis) if include_deep_checks else empty_deep_check()
     if out_dir is not None:
+        pending = []
+        if layout["has_pcb"]:
+            risks = [item for item in deep["issues"] if item["code"] == "PCB_CLEARANCE_RISK"]
+            for idx, issue in enumerate(risks[:4], 1):
+                path = Path(out_dir) / f"crop_deep_{idx}_clearance.svg"
+                _guard_output_path(path)
+                pending.append((idx, issue, path))
         result = render_pcb_views(layout, checked, out_dir, max_crops=max_crops)
+        for idx, issue, path in pending:
+            view = _viewport(issue["bbox"], True)
+            _draw(path, layout, view, [(idx, issue)],
+                  f"DEEP #{idx}  /  CLEARANCE  /  {issue['side'].upper()}", is_crop=True)
+            deep["crops"].append(dict(index=idx, tag="clearance", code=issue["code"], side=issue["side"],
+                                      path=str(path), bbox=issue["bbox"], view_bbox=view, summary=issue["message"]))
     else:
         result = dict(checked, ok=True, overview_svg=None, crops=[], cropped_count=0,
                       total_issue_count=len(checked["issues"]))
+    result["deep_check"] = deep
     _set_offline_review(result, resolve_model_vision_capability(provider_id, model, explicit_supports_vision))
     return result

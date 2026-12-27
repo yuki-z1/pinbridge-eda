@@ -59,7 +59,7 @@
 
 ### 6.1 Python 运行环境与标准测试命令
 - **Python 运行环境**：零第三方依赖（见 [pyproject.toml](pyproject.toml)，`dependencies = []`、`requires-python >= 3.10`）；测试统一使用标准库 `unittest`（未依赖 `pytest`），直接通过 `python`（Linux/macOS 可用 `python3`）配合 `PYTHONPATH` 运行。
-- 在主仓库或 Worktree 根目录执行**全量单测**。当前 30 个测试模块共 600 项，验收要求 **`600/600`**。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
+- 在主仓库或 Worktree 根目录执行**全量单测**。当前 31 个测试模块共 635 项，验收要求 **`635/635`**。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
   ```powershell
   $env:PYTHONPATH = "$PWD\src"
   python -m unittest discover -s tests -p "test_*.py" -v
@@ -68,7 +68,8 @@
 - **定向回归测试**（因 `tests/` 目录无 `__init__.py`，统一通过 `discover -s tests -p "<文件名>"` 运行）：
   - 公开样例与 Benchmark 回归：`python -m unittest discover -s tests -p "test_examples_and_benchmark.py" -v`
   - CLI 参数与输出契约回归：`python -m unittest discover -s tests -p "test_cli.py" -v`
-  - 画板返工单三端与链接保护用 `python -m unittest discover -s tests -p "test_repair_brief.py" -v`（26 项），打包契约与桥接壳用 `test_packaging_and_bridge_shell.py`（6 项）。
+  - 画板返工单三端与链接保护用 `python -m unittest discover -s tests -p "test_repair_brief.py" -v`（28 项），打包契约与桥接壳用 `test_packaging_and_bridge_shell.py`（6 项）。
+  - PCB 深度体检与返工单分级用 `python -m unittest discover -s tests -p "test_pcb_deep_rules.py" -v`（33 项）。
   - PCB 布局检查与 SVG 渲染回归：`python -m unittest discover -s tests -p "test_pcb_layout.py" -v`
   - 网页工作台接口回归：`python -m unittest discover -s tests -p "test_web_server.py" -v`
   - 主控引脚连接预演用 `python -m unittest discover -s tests -p "test_pinout_preview.py" -v`，展台用 `python -m unittest discover -s tests -p "test_pages_demo.py" -v`，真实开源大板离线合成回归用 `python -m unittest discover -s tests -p "test_real_board_regressions.py" -v`（对应脱敏实测账本见 `docs/open_hardware_validation.md`）。
@@ -91,6 +92,7 @@
   - `src/pinbridge_eda/eda_bridge.py` & `src/pinbridge_eda/cli_probe.py`：`lceda-pro` CLI 探测、会话与画布高亮
   - `src/pinbridge_eda/llm_client.py`：多厂商 OpenAI 兼容客户端、视觉能力判断与自修复闭环
 - **PCB 渲染与布局检查**：
+  - `src/pinbridge_eda/pcb_deep_rules.py` 在 `deep_check` 独立报告异网间距（P0）、板边距离与电源线宽（P1）。传入原理图分析后另查主控去耦与晶振距离（P1）。样例 04 加入 PCB 后返工单为 `blocked`（P0 1 项、P1 2 项）。
   - `src/pinbridge_eda/pcb_layout.py`：mil 几何解析（`extract_pcb_layout`）、同面重叠/丝印压焊盘检测（`check_pcb_layout`）、离线 2D SVG 总览与局部裁剪渲染（`render_pcb_views`、`inspect_and_render_pcb_layout`）
 - **CLI 入口与工作台**：
   - `src/pinbridge_eda/cli.py` & `src/pinbridge_eda/__main__.py`：统一子命令入口（`doctor` / `probe` / `pcb-view` / `analyze` / `generate` / `verify` / `diff` / `highlight` / `bench` / `web` / `mcp`）
