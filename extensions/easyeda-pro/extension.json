@@ -1,0 +1,59 @@
+{
+  "name": "pinbridge-eda-bridge",
+  "uuid": "",
+  "displayName": "PinBridge-EDA 嵌入式硬件验收与代码桥接",
+  "description": "个人开源参赛作品（非嘉立创 / EasyEDA 官方出品），通过本地回环桥接工作台提供工程体检、返工单复制、冲突器件高亮与代码草稿入口。",
+  "version": "0.2.1",
+  "publisher": "yuki-z1",
+  "engines": { "eda": "^3.2.0" },
+  "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/yuki-z1/pinbridge-eda.git" },
+  "homepage": "https://github.com/yuki-z1/pinbridge-eda",
+  "bugs": "https://github.com/yuki-z1/pinbridge-eda/issues",
+  "categories": "Project",
+  "keywords": ["PinBridge-EDA", "嵌入式", "硬件验收", "引脚映射", "PCB体检", "MCP"],
+  "images": { "logo": "./images/logo.png" },
+  "entry": "./dist/index.js",
+  "activationEvents": {},
+  "dependentExtensions": {},
+  "headerMenus": {
+    "home": [
+      {
+        "id": "pinbridge-home",
+        "title": "PinBridge-EDA",
+        "menuItems": [
+          { "id": "pinbridge-home-open", "title": "打开本地工作台", "registerFn": "openLocalWorkbench" },
+          { "id": "pinbridge-home-inspect", "title": "一键体检当前工程", "registerFn": "inspectCurrentProject" },
+          { "id": "pinbridge-home-copy", "title": "复制上游返工单", "registerFn": "copyRepairBrief" },
+          { "id": "pinbridge-home-about", "title": "关于 PinBridge-EDA", "registerFn": "showAboutPinBridge" }
+        ]
+      }
+    ],
+    "sch": [
+      {
+        "id": "pinbridge-sch",
+        "title": "PinBridge-EDA",
+        "menuItems": [
+          { "id": "pinbridge-sch-open", "title": "打开本地工作台", "registerFn": "openLocalWorkbench" },
+          { "id": "pinbridge-sch-inspect", "title": "一键体检当前工程", "registerFn": "inspectCurrentProject" },
+          { "id": "pinbridge-sch-copy", "title": "复制上游返工单", "registerFn": "copyRepairBrief" },
+          { "id": "pinbridge-sch-highlight", "title": "高亮冲突器件", "registerFn": "highlightConflictComponents" },
+          { "id": "pinbridge-sch-about", "title": "关于 PinBridge-EDA", "registerFn": "showAboutPinBridge" }
+        ]
+      }
+    ],
+    "pcb": [
+      {
+        "id": "pinbridge-pcb",
+        "title": "PinBridge-EDA",
+        "menuItems": [
+          { "id": "pinbridge-pcb-open", "title": "打开本地工作台", "registerFn": "openLocalWorkbench" },
+          { "id": "pinbridge-pcb-inspect", "title": "一键体检当前工程", "registerFn": "inspectCurrentProject" },
+          { "id": "pinbridge-pcb-copy", "title": "复制上游返工单", "registerFn": "copyRepairBrief" },
+          { "id": "pinbridge-pcb-highlight", "title": "高亮冲突器件", "registerFn": "highlightConflictComponents" },
+          { "id": "pinbridge-pcb-about", "title": "关于 PinBridge-EDA", "registerFn": "showAboutPinBridge" }
+        ]
+      }
+    ]
+  }
+}

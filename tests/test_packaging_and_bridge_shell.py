@@ -195,12 +195,13 @@ class TestPackagingAndBridgeShell(unittest.TestCase):
         tpl = json.loads((bridge_dir / "mcp_config.template.json").read_text(encoding="utf-8"))
         self.assertIn("pinbridge-eda", tpl["mcpServers"])
 
-        # 确保未包含旧版打包后缀或猜测接口名
+        # 便携包与原有桥接文本沿用旧契约，扩展目录允许打包说明，禁止残留成品。
         legacy_ext = "." + "ee" + "xt"
-        for fp in list((ROOT / "packaging").glob("*")) + list(bridge_dir.glob("*")):
+        for fp in list((ROOT / "packaging").glob("*")) + [mjs, bridge_dir / "mcp_config.template.json"]:
             if fp.is_file():
                 txt = fp.read_text(encoding="utf-8")
                 self.assertNotIn(legacy_ext, txt.lower(), fp.name)
+        self.assertEqual(list(bridge_dir.rglob("*.eext")), [])
 
 
 if __name__ == "__main__":

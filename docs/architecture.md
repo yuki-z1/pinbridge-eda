@@ -155,6 +155,12 @@ CLI、MCP 与工作台沿用原有 Python 导入路径。工作台由 `web/serve
 
 网表覆盖率、L4 硬件约束、目标 SDK 构建与实板验证分别记录。即使信号脚全部覆盖，启动脚电平等风险仍需人工复核。
 
+### 4.4 嘉立创 EDA 专业版扩展骨架
+
+[`extensions/easyeda-pro/`](../extensions/easyeda-pro/README.md) 的 `extension.json` 在首页、原理图和 PCB 注册菜单。`dist/index.js` 以经典脚本 IIFE 导出五个动作，12/28 新版 API 通过 [`options.hostAdapter`](../extensions/easyeda-pro/BRIDGE_CONTRACT.md) 按需绑定。入口只探测宿主是否存在，工作台请求限 HTTP 回环，分别调用 `/api/status`、`/api/analyze` 和 `/api/highlight`。复制只取 `repair_brief.prompt_markdown`，剪贴板不可用时返回 Markdown 供手动复制。
+
+`images/generate_logo.py` 从同一套几何参数生成 SVG 和 4×4 超采样 PNG。`pack_eext.py` 预检版本、菜单与导出、路径、图标和文本隐私，只将清单、入口、两份图标与两份说明按固定顺序和时间戳打成仓外 `.eext`。独立 ES Module 客户端与 MCP 模板继续单独分发。提审前仍需回填平台 UUID 并在客户端验证适配器和权限。
+
 ## 5. GitHub Pages 静态展台
 
 1. 在仓库根目录运行 `python scripts/build_pages_demo.py`。[构建脚本](../scripts/build_pages_demo.py) 在临时目录生成样例 01 的固件和样例 02 的阻断报告，计算样例 03 的 Diff，渲染样例 04 的整板与局部 SVG，并为样例 05、06 分别生成 CH32 和 ESP32 草稿。
@@ -169,4 +175,4 @@ CLI、MCP 与工作台沿用原有 Python 导入路径。工作台由 `web/serve
 3. [`site/index.html`](../site/index.html) 内联 CSS、JavaScript 和 SVG。标签切换、局部图查看与复制均在浏览器内完成，无外部 CDN 或运行时 API 请求。页面只展示构建快照，不能分析访客工程。
 4. [CI](../.github/workflows/ci.yml) 使用 `--output`（等价于 `--output-dir`）指定临时目录，将新生成的 `index.html` 与仓库文件逐字节比较。样例或构建逻辑改变时需同步重建。CI 不负责发布。
 
-全量回归含 33 个测试模块共 708 项，验收目标为 `708/708`。其中 `test_web_frontend_structure.py` 有 8 项，`test_pcb_deep_rules.py` 有 74 项，`test_sch_layout_rules.py` 有 19 项，`test_repair_brief.py` 有 28 项，`test_packaging_and_bridge_shell.py` 有 6 项，`test_pinout_preview.py` 有 20 项，`test_pages_demo.py` 有 22 项。实测结果见[验收表](acceptance_matrix.md)。编译、链接与实板验证的适用范围见[已知限制](KNOWN_LIMITATIONS.md)。
+Pages 展台页脚仍锁定核心 33 个模块、708 项单测的快照。第 34 个模块 `tests/test_extension_package.py` 新增 24 项，全量回归含 34 个测试模块共 732 项，验收目标为 `732/732`。其中 `test_web_frontend_structure.py` 有 8 项，`test_pcb_deep_rules.py` 有 74 项，`test_sch_layout_rules.py` 有 19 项，`test_repair_brief.py` 有 28 项，`test_packaging_and_bridge_shell.py` 有 6 项，`test_pinout_preview.py` 有 20 项，`test_pages_demo.py` 有 22 项。实测结果见[验收表](acceptance_matrix.md)。编译、链接与实板验证的适用范围见[已知限制](KNOWN_LIMITATIONS.md)。

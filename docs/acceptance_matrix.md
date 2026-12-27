@@ -12,7 +12,9 @@
 
 样例 01 当前 V3 强门禁按量评测从原始 `.esch2` 到紧凑模型 Prompt 为 `77,437 → 3,742 chars`，缩减 `95.2%`（2026-12-12 历史基线 `2,784 chars / 96.4%` 已归档至 [benchmarks/results/archive_20261212_pre_v3_report.md](../benchmarks/results/archive_20261212_pre_v3_report.md)）。CLI `--compact --json` 含元信息，须另按相同单位比较字符数或字节数。
 
-33 个测试模块共 708 项，全量验收目标为 **`708/708`**（0 failure / 0 error）。套件覆盖固件生成与校验 57 项及结构守卫 4 项、核心层红队回归 53 项（棒 7：`test_v3_redteam_regressions.py`）、拓扑引擎 46 项及结构守卫 1 项、跨芯片校验边界 39 项、接口与服务层红队回归 37 项（棒 9：`test_v3_redteam_surface_regressions.py`）、L4 硬件引脚约束 37 项、网页工作台 41 项、服务结构 4 项与前端结构 8 项、PCB 布局、真实边界与深度体检 26+14+74 项、对抗与 V3 Fuzz 回归 21+9 项、CLI 与 `doctor` 20+2 项、语义 Diff 20 项、`.eprj3` 解析 19 项、独立 HAL 适配 16 项、连接预演 20 项、原理图图面 19 项、Pages 展台 22 项、引脚确认持久化 12 项、客户端桥接与探针 11+11 项、样例与评测 11 项、真实开源大板离线合成回归 10 项（棒 11：`test_real_board_regressions.py`）、MCP 7 项、跨芯片样例 3 项、画板返工单与链接保护 28 项及打包与桥接壳 6 项。
+34 个测试模块共 732 项，全量验收目标为 **`732/732`**（0 failure / 0 error）。Pages 展台页脚仍锁定核心 33 个模块、708 项单测的快照。
+
+套件覆盖固件生成与校验 57 项及结构守卫 4 项、核心层红队回归 53 项（棒 7：`test_v3_redteam_regressions.py`）、拓扑引擎 46 项及结构守卫 1 项、跨芯片校验边界 39 项、接口与服务层红队回归 37 项（棒 9：`test_v3_redteam_surface_regressions.py`）、L4 硬件引脚约束 37 项、网页工作台 41 项、服务结构 4 项与前端结构 8 项、PCB 布局、真实边界与深度体检 26+14+74 项、对抗与 V3 Fuzz 回归 21+9 项、CLI 与 `doctor` 20+2 项、语义 Diff 20 项、`.eprj3` 解析 19 项、独立 HAL 适配 16 项、连接预演 20 项、原理图图面 19 项、Pages 展台 22 项、引脚确认持久化 12 项、客户端桥接与探针 11+11 项、样例与评测 11 项、真实开源大板离线合成回归 10 项（棒 11：`test_real_board_regressions.py`）、MCP 7 项、跨芯片样例 3 项、画板返工单与链接保护 28 项、打包与桥接壳 6 项及扩展广场骨架与离线打包 24 项。
 
 工作台前端由 7 个平铺功能脚本和最后加载的 `app.js` 组成。`test_web_frontend_structure.py` 检查脚本顺序、文件行数、DOM 钩子、`window.PinBridgeUI` 导出和打包范围。CI 对每个脚本执行 `node --check`，发布流程逐项核对 wheel 与安装目录中的静态资源。
 
@@ -37,6 +39,12 @@
 | G3 | `python -m unittest discover -s tests -p "test_firmware_gen_and_verifier.py"` | 57 项通过。样例 `examples/01_normal_stm32_board` 的头文件预期覆盖 14/14；配套 `test_firmware_gen_structure.py`（4 项）、`test_pin_overrides.py`（12 项）、`test_hal_adapters.py`（16 项）、`test_l4_pin_constraints.py`（37 项）、`test_verifier_cross_chip_edges.py`（39 项）、`test_cross_chip_examples.py`（3 项）与 `test_mcp_server.py`（7 项）。 |
 | G4 | `python -m unittest discover -s tests -p "test_cli.py"` | 20 项通过。配套 `test_cli_doctor.py`（2 项）与 `test_diff_engine.py`（20 项）；V2 会话不匹配时 `live_highlight.skipped=true` 且保留离线差异，真机高亮记录见 [cli_verification.json](cli_verification.json)。 |
 | G5 | `python -m unittest discover -s tests -p "test_examples_and_benchmark.py"` | 11 项通过。配套 `test_web_server.py`（41 项）、`test_web_service_structure.py`（4 项）、`test_web_frontend_structure.py`（8 项）、`test_pages_demo.py`（22 项）、`test_sch_layout_rules.py`（19 项）、`test_packaging_and_bridge_shell.py`（6 项）、`test_pcb_layout.py`（26 项）、`test_pcb_epcb2_realworld_edges.py`（14 项）、`test_adversarial_edge_cases.py`（21 项）与 `test_v3_fuzz_regressions.py`（9 项）；路径 A 6 家厂商 / 9 项模型 2026-12-25 V3 强门禁存证见 [benchmark_summary.json](../benchmarks/results/benchmark_summary.json)（2026-12-12 历史基线归档见 [archive_20261212_pre_v3_report.md](../benchmarks/results/archive_20261212_pre_v3_report.md)）。 |
+
+### 嘉立创 EDA 专业版扩展骨架
+
+第 34 个模块 `tests/test_extension_package.py` 共 24 项。运行 `python -m unittest discover -s tests -p "test_extension_package.py" -v`，核对 `extension.json` 三个上下文、`dist/index.js` 五个动作的静态及 Node 运行时导出、回环限制、适配器降级、返工单复制和图标复现。模拟请求不启动编辑器。
+
+运行 `python extensions/easyeda-pro/pack_eext.py --check-only --json`。开发期允许空 UUID 并发出警告。专项测试在独立临时目录打包两次，要求 SHA256 相同、清单精确匹配六个文件、扩展目录无 `.eext`。提审需另行核对平台 UUID、新版 API 和客户端实测，详见[扩展说明](../extensions/easyeda-pro/README.md)。
 
 ### 主控引脚-外设连接预演
 
@@ -85,7 +93,7 @@ P0 必须修复，P1 由设计者或上游画板 Agent 评估。改图后重跑�
 | **输入** | `.eprj3` 工程目录（单/多页原理图与可选 PCB）、`.epro2`/`.epru` 压缩包，或 V1/V2 对比工程 | `tests/test_eprj3_parser.py`、`tests/test_examples_and_benchmark.py` |
 | **EDA 操作** | 离线 `.eprj3` 拓扑解析与体检；显式 `analyze --live` 联动 `lceda-pro` 在联网表、`SCH_Drc` 与画布高亮 | `docs/cli_verification.json`、`tests/test_eda_bridge.py` |
 | **输出** | 离线 CLI 正常生成 `board_pins.h`、`bringup_test.c`、`report.md`（可选 `--hal generic|stc51|stm32|ch32|esp32` 输出 5 套物理分离的 `pinbridge_hal.h` 与对应 `hal/*.c`）；另提供零依赖双帧 stdio MCP Server（`pinbridge mcp`）与 `pinbridge doctor` 零弹窗离线体检。调用模型生成另含实际调用轨迹 `llm_trace.json`。Web 工作台导出按所选功能含 `verify_trace.log`。故障阻断仅出 `report.md`。PCB 图面检查输出整板及按问题裁剪的局部 SVG 与 JSON。Diff 输出 `diff_report.md` 与可选 `board_pins.patch`。 | `tests/test_web_server.py`、`tests/test_cli.py` |
-| **验收方法** | `@pinbridge` 100% 网表逐行核验 + 本机 `sdcc`/`gcc`/`clang` 编译（无编译器则静态语法检查）+ `STM32F103C8T6` 外部 `STM32CubeF1` L5 交叉编译链接实证 + `CH32V203C8T6` 外部 `openwch/ch32v20x` L5 RISC-V 交叉编译链接实证 + `ESP32-C3`/经典 `ESP32` `L5-compile` 目标对象实编实证 + `STC89C52RC` L6 本地脱敏样板实机串口闭环实证（严格分账记账） | 33 个模块，目标 `708/708` |
+| **验收方法** | `@pinbridge` 100% 网表逐行核验 + 本机 `sdcc`/`gcc`/`clang` 编译（无编译器则静态语法检查）+ `STM32F103C8T6` 外部 `STM32CubeF1` L5 交叉编译链接实证 + `CH32V203C8T6` 外部 `openwch/ch32v20x` L5 RISC-V 交叉编译链接实证 + `ESP32-C3`/经典 `ESP32` `L5-compile` 目标对象实编实证 + `STC89C52RC` L6 本地脱敏样板实机串口闭环实证（严格分账记账） | 34 个模块，目标 `732/732` |
 
 在仓库根目录任选一种环境复现。
 

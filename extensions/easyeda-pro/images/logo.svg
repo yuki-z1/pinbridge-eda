@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+<defs>
+<linearGradient id="sea" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="128">
+<stop offset="0" stop-color="#0b1623"/>
+<stop offset="1" stop-color="#13263a"/>
+</linearGradient>
+<linearGradient id="rim" gradientUnits="userSpaceOnUse" x1="0" y1="30" x2="0" y2="98">
+<stop offset="0" stop-color="#68859f"/>
+<stop offset="0.45" stop-color="#304b63"/>
+<stop offset="1" stop-color="#3c5b78"/>
+</linearGradient>
+<linearGradient id="chip" gradientUnits="userSpaceOnUse" x1="0" y1="32" x2="0" y2="96">
+<stop offset="0" stop-color="#20384e"/>
+<stop offset="1" stop-color="#081423"/>
+</linearGradient>
+<linearGradient id="trace" gradientUnits="userSpaceOnUse" x1="15" y1="0" x2="113" y2="0">
+<stop offset="0" stop-color="#63ebc2"/>
+<stop offset="1" stop-color="#58b9ff"/>
+</linearGradient>
+<linearGradient id="top" gradientUnits="userSpaceOnUse" x1="0" y1="18" x2="0" y2="31">
+<stop offset="0" stop-color="#60859f"/>
+<stop offset="0.26" stop-color="#d6f0f8"/>
+<stop offset="0.58" stop-color="#91b4cd"/>
+<stop offset="1" stop-color="#486580"/>
+</linearGradient>
+<linearGradient id="bottom" gradientUnits="userSpaceOnUse" x1="0" y1="110" x2="0" y2="97">
+<stop offset="0" stop-color="#60859f"/>
+<stop offset="0.26" stop-color="#d6f0f8"/>
+<stop offset="0.58" stop-color="#91b4cd"/>
+<stop offset="1" stop-color="#486580"/>
+</linearGradient>
+<linearGradient id="left" gradientUnits="userSpaceOnUse" x1="18" y1="0" x2="31" y2="0">
+<stop offset="0" stop-color="#60859f"/>
+<stop offset="0.26" stop-color="#d6f0f8"/>
+<stop offset="0.58" stop-color="#91b4cd"/>
+<stop offset="1" stop-color="#486580"/>
+</linearGradient>
+<linearGradient id="right" gradientUnits="userSpaceOnUse" x1="110" y1="0" x2="97" y2="0">
+<stop offset="0" stop-color="#60859f"/>
+<stop offset="0.26" stop-color="#d6f0f8"/>
+<stop offset="0.58" stop-color="#91b4cd"/>
+<stop offset="1" stop-color="#486580"/>
+</linearGradient>
+</defs>
+<rect x="2" y="2" width="124" height="124" rx="26" fill="#28445c"/>
+<rect x="3.5" y="3.5" width="121" height="121" rx="24.5" fill="url(#sea)"/>
+<rect x="28" y="30" width="72" height="72" rx="10" fill="#081321"/>
+<rect x="37.75" y="18" width="4.5" height="14" rx="1.4" fill="url(#top)"/>
+<rect x="37.75" y="96" width="4.5" height="14" rx="1.4" fill="url(#bottom)"/>
+<rect x="18" y="37.75" width="14" height="4.5" rx="1.4" fill="url(#left)"/>
+<rect x="96" y="37.75" width="14" height="4.5" rx="1.4" fill="url(#right)"/>
+<rect x="45.75" y="18" width="4.5" height="14" rx="1.4" fill="url(#top)"/>
+<rect x="45.75" y="96" width="4.5" height="14" rx="1.4" fill="url(#bottom)"/>
+<rect x="18" y="45.75" width="14" height="4.5" rx="1.4" fill="url(#left)"/>
+<rect x="96" y="45.75" width="14" height="4.5" rx="1.4" fill="url(#right)"/>
+<rect x="53.75" y="18" width="4.5" height="14" rx="1.4" fill="url(#top)"/>
+<rect x="53.75" y="96" width="4.5" height="14" rx="1.4" fill="url(#bottom)"/>
+<rect x="18" y="53.75" width="14" height="4.5" rx="1.4" fill="url(#left)"/>
+<rect x="96" y="53.75" width="14" height="4.5" rx="1.4" fill="url(#right)"/>
+<rect x="61.75" y="18" width="4.5" height="14" rx="1.4" fill="url(#top)"/>
+<rect x="61.75" y="96" width="4.5" height="14" rx="1.4" fill="url(#bottom)"/>
+<rect x="18" y="61.75" width="14" height="4.5" rx="1.4" fill="url(#left)"/>
+<rect x="96" y="61.75" width="14" height="4.5" rx="1.4" fill="url(#right)"/>
+<rect x="69.75" y="18" width="4.5" height="14" rx="1.4" fill="url(#top)"/>
+<rect x="69.75" y="96" width="4.5" height="14" rx="1.4" fill="url(#bottom)"/>
+<rect x="18" y="69.75" width="14" height="4.5" rx="1.4" fill="url(#left)"/>
+<rect x="96" y="69.75" width="14" height="4.5" rx="1.4" fill="url(#right)"/>
+<rect x="77.75" y="18" width="4.5" height="14" rx="1.4" fill="url(#top)"/>
+<rect x="77.75" y="96" width="4.5" height="14" rx="1.4" fill="url(#bottom)"/>
+<rect x="18" y="77.75" width="14" height="4.5" rx="1.4" fill="url(#left)"/>
+<rect x="96" y="77.75" width="14" height="4.5" rx="1.4" fill="url(#right)"/>
+<rect x="85.75" y="18" width="4.5" height="14" rx="1.4" fill="url(#top)"/>
+<rect x="85.75" y="96" width="4.5" height="14" rx="1.4" fill="url(#bottom)"/>
+<rect x="18" y="85.75" width="14" height="4.5" rx="1.4" fill="url(#left)"/>
+<rect x="96" y="85.75" width="14" height="4.5" rx="1.4" fill="url(#right)"/>
+<rect x="29" y="29" width="70" height="70" rx="8" fill="#060f1c"/>
+<rect x="30" y="30" width="68" height="68" rx="7" fill="url(#rim)"/>
+<rect x="31.5" y="31.5" width="65" height="65" rx="5.5" fill="url(#chip)"/>
+<circle cx="39.5" cy="39.5" r="3.25" fill="#0a1728"/>
+<circle cx="39.5" cy="39.5" r="2.15" fill="#c5e4f1"/>
+<circle cx="15" cy="72" r="12" fill="url(#trace)" opacity="0.036"/>
+<circle cx="15" cy="72" r="11" fill="url(#trace)" opacity="0.048"/>
+<circle cx="15" cy="72" r="10" fill="url(#trace)" opacity="0.06"/>
+<circle cx="15" cy="72" r="9" fill="url(#trace)" opacity="0.072"/>
+<circle cx="15" cy="72" r="8" fill="url(#trace)" opacity="0.084"/>
+<circle cx="113" cy="72" r="12" fill="url(#trace)" opacity="0.036"/>
+<circle cx="113" cy="72" r="11" fill="url(#trace)" opacity="0.048"/>
+<circle cx="113" cy="72" r="10" fill="url(#trace)" opacity="0.06"/>
+<circle cx="113" cy="72" r="9" fill="url(#trace)" opacity="0.072"/>
+<circle cx="113" cy="72" r="8" fill="url(#trace)" opacity="0.084"/>
+<circle cx="47" cy="48" r="10" fill="url(#trace)" opacity="0.036"/>
+<circle cx="47" cy="48" r="9" fill="url(#trace)" opacity="0.048"/>
+<circle cx="47" cy="48" r="8" fill="url(#trace)" opacity="0.06"/>
+<circle cx="47" cy="48" r="7" fill="url(#trace)" opacity="0.072"/>
+<circle cx="47" cy="48" r="6" fill="url(#trace)" opacity="0.084"/>
+<circle cx="81" cy="48" r="10" fill="url(#trace)" opacity="0.036"/>
+<circle cx="81" cy="48" r="9" fill="url(#trace)" opacity="0.048"/>
+<circle cx="81" cy="48" r="8" fill="url(#trace)" opacity="0.06"/>
+<circle cx="81" cy="48" r="7" fill="url(#trace)" opacity="0.072"/>
+<circle cx="81" cy="48" r="6" fill="url(#trace)" opacity="0.084"/>
+<rect x="36" y="62" width="2" height="10" rx="1" fill="url(#trace)"/>
+<rect x="55" y="58" width="2" height="14" rx="1" fill="url(#trace)"/>
+<rect x="63" y="61" width="2" height="11" rx="1" fill="url(#trace)"/>
+<rect x="71" y="58" width="2" height="14" rx="1" fill="url(#trace)"/>
+<rect x="90" y="62" width="2" height="10" rx="1" fill="url(#trace)"/>
+<path d="M19 72 Q36 68 47 48" fill="none" stroke="url(#trace)" stroke-width="3.7" stroke-linecap="round"/>
+<path d="M47 48 Q64 75 81 48" fill="none" stroke="url(#trace)" stroke-width="3.7" stroke-linecap="round"/>
+<path d="M81 48 Q92 68 109 72" fill="none" stroke="url(#trace)" stroke-width="3.7" stroke-linecap="round"/>
+<rect x="44.75" y="48" width="4.5" height="37" rx="2" fill="url(#trace)"/>
+<rect x="42" y="83" width="10" height="3" rx="1.5" fill="url(#trace)"/>
+<rect x="78.75" y="48" width="4.5" height="37" rx="2" fill="url(#trace)"/>
+<rect x="76" y="83" width="10" height="3" rx="1.5" fill="url(#trace)"/>
+<rect x="16" y="70" width="96" height="4" rx="2" fill="url(#trace)"/>
+<circle cx="15" cy="72" r="7" fill="url(#trace)"/>
+<circle cx="15" cy="72" r="3.92" fill="#0b1b2d"/>
+<circle cx="15" cy="72" r="1.65" fill="#dcffff"/>
+<circle cx="113" cy="72" r="7" fill="url(#trace)"/>
+<circle cx="113" cy="72" r="3.92" fill="#0b1b2d"/>
+<circle cx="113" cy="72" r="1.65" fill="#dcffff"/>
+<circle cx="47" cy="48" r="5" fill="url(#trace)"/>
+<circle cx="47" cy="48" r="2.8" fill="#0b1b2d"/>
+<circle cx="81" cy="48" r="5" fill="url(#trace)"/>
+<circle cx="81" cy="48" r="2.8" fill="#0b1b2d"/>
+</svg>
