@@ -1,4 +1,4 @@
-// PinBridge-EDA · MIT · 经典脚本入口，宿主绑定仅由调用方显式注入。
+// PinBridge-EDA · MIT · 经典脚本入口，仅按公开能力绑定当前宿主。
 var edaEsbuildExportName = (function () {
   "use strict";
 
@@ -23,10 +23,130 @@ var edaEsbuildExportName = (function () {
     return "http://" + match[1].toLowerCase() + (port === 80 ? "" : ":" + port);
   }
 
-  function detectHostCapabilities(hostOverride = globalThis.eda) {
-    // 12/28 适配点。存在宿主对象不代表已授权或已绑定任何方法。
+  function detectHostCapabilities(hostOverride) {
+    if (hostOverride === undefined) hostOverride = read(globalThis, "eda");
     const hasHost = hostOverride !== null && ["object", "function"].includes(typeof hostOverride);
     return { hasHost };
+  }
+
+  // Some editor proxies throw even on property reads. Preserve each method's receiver.
+  function read(object, key) {
+    try { return object?.[key]; } catch { return undefined; }
+  }
+
+  function method(object, key) {
+    const fn = read(object, key);
+    if (typeof fn === "function") return (...args) => Reflect.apply(fn, object, args);
+  }
+
+  function field(object, ...keys) {
+    for (const key of keys) {
+      const value = read(object, key);
+      if (typeof value === "string" && value.trim()) return value.trim();
+    }
+  }
+
+  // EDMT_EditorDocumentType: previews and library documents are separate editors.
+  function documentType(value) {
+    if (typeof value !== "string" && typeof value !== "number") return undefined;
+    const name = String(value).trim().toLowerCase();
+    if (["1", "sch", "schematic", "schematic_page"].includes(name)) return "sch";
+    if (["3", "pcb"].includes(name)) return "pcb";
+    if (["-1", "home"].includes(name)) return "home";
+    return value;
+  }
+
+  function confirmed(result) {
+    return result === true || result === undefined || read(result, "ok") === true;
+  }
+
+  function createEasyEdaHostAdapter(host = globalThis.eda) {
+    const adapter = {};
+    const api = (controller, name) => method(read(host, controller), name);
+    const toast = api("sys_Message", "showToastMessage") || api("sys_ToastMessage", "showMessage");
+    if (toast) adapter.notify = (message, type = "info") => toast(message, type);
+    const dialog = api("sys_Dialog", "showInformationMessage");
+    if (dialog) adapter.showAbout = (metadata = EXTENSION_METADATA) => dialog(
+      metadata.displayName + " v" + metadata.version + " · " + metadata.license + "\n" +
+      metadata.description + "\n仅连接本机回环地址。工具 0 报错 ≠ 可直接打样通电，" +
+      "打样与通电前请核对原厂数据手册并运行原生 ERC/DRC。", "关于 PinBridge-EDA", "知道了");
+    const panel = api("sys_IFrame", "openIFrame");
+    if (panel) adapter.openPanel = () => panel("/iframe/index.html", 920, 680,
+      "pinbridge-eda-panel", { title: "PinBridge-EDA 硬件验收与返工单" });
+
+    const project = api("dmt_Project", "getCurrentProjectInfo");
+    const document = api("dmt_SelectControl", "getCurrentDocumentInfo");
+    if (document) adapter.getCurrentDocumentType = async () => {
+      const info = await document();
+      return documentType(read(info, "documentType") ?? read(info, "type"));
+    };
+    if (project) {
+      const path = info => field(info, "path", "projectPath", "filePath");
+      adapter.getCurrentProjectPath = async () => path(await project());
+      adapter.getProjectContext = async () => {
+        const info = await project();
+        let type;
+        try { type = await adapter.getCurrentDocumentType?.(); } catch { /* project still usable */ }
+        return { projectName: field(info, "name", "projectName", "friendlyName"),
+          projectPath: path(info), documentType: type };
+      };
+    }
+
+    const drc = Object.create(null);
+    const selectors = Object.create(null);
+    for (const kind of ["sch", "pcb"]) {
+      const check = api(kind + "_Drc", "check");
+      if (check) drc[kind] = check;
+      const hostController = kind + "_SelectControl";
+      const control = read(host, hostController);
+      const cross = method(control, "doCrossProbeSelect");
+      const select = method(control, "doSelectPrimitives");
+      if (cross || select) selectors[kind] = { cross, select, hostController };
+    }
+    if (Object.keys(drc).length) {
+      adapter.supportsDrc = kind => typeof drc[kind] === "function";
+      adapter.runNativeDrc = kind => adapter.supportsDrc(kind) && drc[kind](true, true, true);
+    }
+    if (Object.keys(selectors).length) {
+      adapter.highlightInHost = async ({ kind, components = [], pins = [], nets = [], primitiveIds }) => {
+        const controller = selectors[kind];
+        if (!controller || !validTargets([components, pins, nets, primitiveIds])) return false;
+        const { cross, select, hostController } = controller;
+        let result;
+        if (cross && (components.length || pins.length || nets.length)) {
+          if (!pins.every(pin => /^\S+_\S+$/.test(pin))) return false;
+          result = await cross(components, pins, nets, true, true);
+        } else if (select && primitiveIds?.length) {
+          // The public primitive selector accepts IDs, never reference designators or nets.
+          result = await select(primitiveIds);
+        } else return false;
+        return { ok: confirmed(result), hostController };
+      };
+    }
+    return adapter;
+  }
+
+  function adapterFor(options) {
+    if (options.hostAdapter !== undefined) return options.hostAdapter;
+    if (options.host === null) return undefined;
+    const host = options.host ?? read(globalThis, "eda");
+    if (host != null && detectHostCapabilities(host).hasHost) return createEasyEdaHostAdapter(host);
+  }
+
+  async function resolveKind(adapter, requested) {
+    const getType = method(adapter, "getCurrentDocumentType");
+    const getContext = method(adapter, "getProjectContext");
+    let current;
+    try {
+      if (getType) current = documentType(await getType());
+      else if (getContext) {
+        const context = await getContext();
+        current = documentType(read(context, "documentType") ?? read(context, "kind"));
+      }
+    } catch { return undefined; }
+    const kind = requested ?? current;
+    if ((getType || current != null) && current !== kind) return undefined;
+    return kind === "sch" || kind === "pcb" ? kind : undefined;
   }
 
   function guidance(workbenchUrl, code, messageZh, step, extra = {}) {
@@ -44,7 +164,7 @@ var edaEsbuildExportName = (function () {
   function activate(context = {}) {
     const capabilities = detectHostCapabilities(context.host);
     const workbenchUrl = assertLoopbackUrl(context.baseUrl);
-    if (typeof context.hostAdapter?.getCurrentProjectPath !== "function") {
+    if (!method(adapterFor(context), "getCurrentProjectPath")) {
       return missingBinding(context, "请在本地工作台选择工程，或为菜单操作提供宿主适配器。", { capabilities });
     }
     return { ok: true, capabilities, workbenchUrl, metadata: EXTENSION_METADATA };
@@ -52,8 +172,8 @@ var edaEsbuildExportName = (function () {
 
   function createBridgeClient(options = {}) {
     const baseUrl = assertLoopbackUrl(options.baseUrl);
-    const adapter = options.hostAdapter;
-    const fetchImpl = options.fetchImpl ?? adapter?.fetchImpl?.bind(adapter) ?? globalThis.fetch;
+    const adapter = adapterFor(options);
+    const fetchImpl = options.fetchImpl ?? method(adapter, "fetchImpl") ?? read(globalThis, "fetch");
     const retry = "请启动本地 PinBridge-EDA 工作台，确认地址、端口和外部交互权限后重试。";
 
     async function request(path, payload) {
@@ -108,7 +228,7 @@ var edaEsbuildExportName = (function () {
   async function perform(write, value, fallback) {
     try {
       const result = await write(value);
-      if (result === undefined || result === true || result?.ok === true) {
+      if (confirmed(result)) {
         return { ok: true, workbenchUrl: fallback.workbenchUrl };
       }
     } catch {
@@ -117,26 +237,35 @@ var edaEsbuildExportName = (function () {
     return fallback;
   }
 
-  async function openLocalWorkbench(options = {}) {
-    const adapter = options.hostAdapter;
-    const step = "请手动打开返回的 workbenchUrl，可在「代码与报告」页生成草稿。";
-    if (typeof adapter?.openUrl !== "function") return missingBinding(options, step);
+  async function openWorkbench(options) {
+    const adapter = adapterFor(options);
+    const openPanel = method(adapter, "openPanel");
+    const openUrl = method(adapter, "openUrl");
+    const step = "请在浏览器打开 " + assertLoopbackUrl(options.baseUrl) + "。";
+    if (openPanel) {
+      const workbenchUrl = assertLoopbackUrl(options.baseUrl);
+      const result = await perform(openPanel, options,
+        guidance(workbenchUrl, "PANEL_OPEN_FAILED", "宿主未能打开内置面板。", step));
+      return result.ok ? { ...result, mode: "iframe_panel" } : result;
+    }
+    if (!openUrl) return missingBinding(options, step);
     const client = createBridgeClient(options);
     const status = await client.status();
     if (!status.ok) return status;
-    return perform(adapter.openUrl.bind(adapter), client.baseUrl,
+    return perform(openUrl, client.baseUrl,
       guidance(client.baseUrl, "OPEN_FAILED", "宿主未能打开本地工作台。", step));
   }
 
   async function withProject(options, action) {
-    const client = createBridgeClient(options);
-    const step = "请在工作台选择工程，或传入 projectPath。";
+    const adapter = adapterFor(options);
+    const client = createBridgeClient({ ...options, hostAdapter: adapter });
+    const step = "请选择「打开本地工作台」填写路径，或传入 projectPath。";
     let projectPath = options.projectPath;
     if (projectPath == null) {
-      const adapter = options.hostAdapter;
-      if (typeof adapter?.getCurrentProjectPath !== "function") return missingBinding(options, step);
+      const getPath = method(adapter, "getCurrentProjectPath");
+      if (!getPath) return missingBinding(options, step);
       try {
-        projectPath = await adapter.getCurrentProjectPath();
+        projectPath = await getPath();
       } catch {
         return guidance(client.baseUrl, "PROJECT_READ_FAILED", "无法从宿主读取工程路径。", step);
       }
@@ -144,10 +273,10 @@ var edaEsbuildExportName = (function () {
     if (typeof projectPath !== "string" || !projectPath.trim()) {
       return guidance(client.baseUrl, "PROJECT_PATH_REQUIRED", "缺少当前工程路径。", step);
     }
-    return action(client, projectPath);
+    return action(client, projectPath, adapter);
   }
 
-  async function inspectCurrentProject(options = {}) {
+  async function inspect(options) {
     return withProject(options, async (client, path) => {
       const data = await client.analyze(path);
       if (!data.ok) return data;
@@ -159,20 +288,20 @@ var edaEsbuildExportName = (function () {
     });
   }
 
-  async function copyRepairBrief(options = {}) {
-    const result = await inspectCurrentProject(options);
+  async function copy(options) {
+    const result = await inspect(options);
     if (!result.ok) return result;
     const markdown = result.repair_brief?.prompt_markdown;
     const url = result.workbenchUrl;
     if (typeof markdown !== "string" || !markdown.trim()) {
       return guidance(url, "BRIEF_MISSING", "体检结果中没有可复制的返工单。", "请在工作台重新体检。");
     }
-    const adapter = options.hostAdapter;
+    const adapter = adapterFor(options);
     const clipboard = options.clipboard;
     const write = typeof clipboard === "function" ? clipboard :
-      typeof clipboard?.writeText === "function" ? clipboard.writeText.bind(clipboard) :
-      typeof adapter?.writeClipboard === "function" ? adapter.writeClipboard.bind(adapter) : null;
-    const step = "请手动复制返回的 markdown，仅分享脱敏返工单。";
+      method(clipboard, "writeText") || method(adapter, "writeClipboard") ||
+      method(read(read(globalThis, "navigator"), "clipboard"), "writeText");
+    const step = "请在内置面板手动复制脱敏返工单。";
     if (!write) {
       return guidance(url, "CLIPBOARD_UNAVAILABLE", "未配置剪贴板。", step, { markdown });
     }
@@ -180,40 +309,125 @@ var edaEsbuildExportName = (function () {
       guidance(url, "CLIPBOARD_FAILED", "剪贴板写入失败。", step, { markdown }));
   }
 
-  async function highlightConflictComponents(options = {}) {
-    return withProject(options, async (client, projectPath) => {
-      const { pins, nets, sessionId } = options;
+  function validTargets(values) {
+    const targets = values.filter(value => value != null);
+    return targets.every(list => Array.isArray(list) && list.every(s => typeof s === "string" && s.trim()))
+      && targets.some(list => list.length);
+  }
+
+  async function highlightTargets(options) {
+    return withProject(options, async (client, projectPath, adapter) => {
+      const { pins, nets, sessionId, primitiveIds } = options;
       let { components } = options;
-      const step = "请在体检结果中选择冲突器件，确认目标工程后重试。";
-      if (components == null && !pins && !nets && typeof options.hostAdapter?.getConflictComponents === "function") {
+      const step = "请在工作台选择冲突器件，确认工程、图页及位号或图元 ID 后重试。";
+      const conflicts = method(adapter, "getConflictComponents");
+      if (components == null && !pins && !nets && conflicts) {
         try {
-          components = await options.hostAdapter.getConflictComponents(projectPath);
+          components = await conflicts(projectPath);
         } catch {
           return guidance(client.baseUrl, "TARGET_READ_FAILED", "无法获取冲突器件。", step);
         }
       }
-      const targets = [components, pins, nets].filter(value => value != null);
-      if (!targets.some(value => value.length) ||
-          !targets.every(list => Array.isArray(list) && list.every(s => typeof s === "string" && s.trim()))) {
+      if (!validTargets([components, pins, nets])) {
         return guidance(client.baseUrl, "TARGETS_REQUIRED", "缺少有效的高亮目标。", step);
       }
-      return client.highlight({ projectPath, components, pins, nets, sessionId });
+      const result = await client.highlight({ projectPath, components, pins, nets, sessionId });
+      const highlight = method(adapter, "highlightInHost");
+      if (result.ok || !highlight) return result;
+      const kind = await resolveKind(adapter, options.kind);
+      if (!kind) return guidance(client.baseUrl, "DOCUMENT_TYPE_MISMATCH", "无法确认当前高亮图页。", step);
+      try {
+        const selected = await highlight({ kind, components, pins, nets, primitiveIds });
+        // Only the built-in adapter can attest that a void controller actually ran.
+        if (selected !== undefined && confirmed(selected)) {
+          return { ok: true, mode: "host_select", hostController: field(selected, "hostController")
+            || kind + "_SelectControl", workbenchUrl: client.baseUrl };
+        }
+      } catch { /* report both failures below */ }
+      return guidance(client.baseUrl, "HOST_SELECT_FAILED", "工作台和当前画布均未确认高亮。", step,
+        { workbenchCode: result.code });
     });
   }
 
-  async function showAboutPinBridge(options = {}) {
-    const adapter = options.hostAdapter;
+  async function notify(adapter, message, type) {
+    const send = method(adapter, "notify");
+    if (!send) return false;
+    try { return confirmed(await send(message, type)); } catch { return false; }
+  }
+
+  async function checkDrc(options) {
+    const workbenchUrl = assertLoopbackUrl(options.baseUrl);
+    const adapter = adapterFor(options);
+    const run = method(adapter, "runNativeDrc");
+    const step = "请打开目标原理图或 PCB，在编辑器中手动运行原生 DRC 并核对结果。";
+    if (!run) return missingBinding(options, step);
+    const kind = await resolveKind(adapter, options.kind);
+    if (!kind) return guidance(workbenchUrl, "DOCUMENT_TYPE_MISMATCH", "当前文档类型未知或与请求不匹配。", step);
+    try {
+      const supports = method(adapter, "supportsDrc");
+      if (supports && !await supports(kind)) return missingBinding(options, step);
+      const result = await run(kind);
+      if ((result === true || (result && typeof result === "object")) &&
+          read(result, "ok") !== false && read(result, "success") !== false &&
+          !read(result, "error") && !read(result, "skipped") && !read(result, "degraded")) {
+        const toast = await notify(adapter, "已调用原生 DRC，请查看编辑器检查结果。", "info");
+        return { ok: true, kind, result, workbenchUrl, toast };
+      }
+    } catch { /* no confirmed DRC result */ }
+    return guidance(workbenchUrl, "NATIVE_DRC_FAILED", "原生 DRC 未通过或未返回有效结果。", step);
+  }
+
+  async function about(options) {
+    const showAbout = method(adapterFor(options), "showAbout");
     const step = "请查看返回的 metadata 和扩展说明。";
     const extra = { metadata: EXTENSION_METADATA };
-    if (typeof adapter?.showAbout !== "function") return missingBinding(options, step, extra);
-    return perform(adapter.showAbout.bind(adapter), EXTENSION_METADATA,
+    if (!showAbout) return missingBinding(options, step, extra);
+    return perform(showAbout, EXTENSION_METADATA,
       guidance(assertLoopbackUrl(options.baseUrl), "ABOUT_FAILED", "宿主无法显示扩展信息。", step, extra));
+  }
+
+  // A menu invocation may have no caller to display a returned diagnostic.
+  async function menuAction(options, run, successMessage) {
+    const hostAdapter = adapterFor(options);
+    const result = await run({ ...options, hostAdapter });
+    if (!result.ok) {
+      await notify(hostAdapter, result.messageZh + result.nextSteps[0], "warn");
+    } else if (successMessage) {
+      await notify(hostAdapter, successMessage(result), "info");
+    }
+    return result;
+  }
+
+  function openLocalWorkbench(options = {}) {
+    return menuAction(options, openWorkbench);
+  }
+
+  function inspectCurrentProject(options = {}) {
+    return menuAction(options, inspect, ({ repair_brief: brief }) =>
+      brief ? "体检完成 · P0 " + (brief.p0_count ?? "—") + " · P1 " + (brief.p1_count ?? "—")
+        : "已收到工程分析，请在工作台查看详情。");
+  }
+
+  function copyRepairBrief(options = {}) {
+    return menuAction(options, copy, () => "已复制脱敏返工单，请核对后分享。");
+  }
+
+  function highlightConflictComponents(options = {}) {
+    return menuAction(options, highlightTargets, () => "高亮请求已确认，请核对画布。");
+  }
+
+  function runNativeDrcCheck(options = {}) {
+    return menuAction(options, checkDrc);
+  }
+
+  function showAboutPinBridge(options = {}) {
+    return menuAction(options, about);
   }
 
   return {
     activate, openLocalWorkbench, inspectCurrentProject, copyRepairBrief,
-    highlightConflictComponents, showAboutPinBridge,
-    assertLoopbackUrl, detectHostCapabilities, createBridgeClient, EXTENSION_METADATA,
+    highlightConflictComponents, runNativeDrcCheck, showAboutPinBridge,
+    assertLoopbackUrl, detectHostCapabilities, createBridgeClient, createEasyEdaHostAdapter, EXTENSION_METADATA,
   };
 })();
 

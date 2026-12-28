@@ -182,7 +182,7 @@ def draw(size):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--size", type=int, default=128, help="square edge in pixels (default 128)")
+    parser.add_argument("--size", type=int, default=512, help="square edge in pixels (default 512)")
     args = parser.parse_args()
     if args.size < 1:
         parser.error("--size must be positive")

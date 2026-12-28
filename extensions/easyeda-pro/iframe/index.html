@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src http://127.0.0.1:* http://localhost:*; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PinBridge-EDA 硬件验收与返工单</title>
+<style>
+:root {
+  color-scheme: dark;
+  --base: #0b121a; --card: #121e2b; --line: #2a3a4b; --muted: #9aafc1;
+  --ink: #ecf4fc; --mint: #66e6c0; --amber: #ffcb78; --red: #ff928f;
+  --mono: "Cascadia Mono", Consolas, monospace;
+}
+* { box-sizing: border-box; min-width: 0 }
+body {
+  margin: 0; min-height: 100vh; padding: 12px 18px;
+  display: flex; flex-direction: column; gap: 10px;
+  background: var(--base); color: var(--ink);
+  font: 14px/1.5 system-ui, "Microsoft YaHei", sans-serif;
+}
+[hidden] { display: none !important }
+h1, h2, p { margin: 0 }
+h1 { font-size: 19px; letter-spacing: -.5px }
+h2 { font-size: 14px; font-weight: 650 }
+header, .row, .actions, .connection { display: flex; gap: 10px; align-items: center }
+header, .row { justify-content: space-between }
+.brand { color: var(--mint); flex: none }
+.version, .count, code, .stat strong, .tag { font-family: var(--mono) }
+.version, .tag { padding: 2px 6px; border-radius: 4px; font-size: 12px; background: #203447; color: #bfd4e7 }
+.connection { font-size: 13px; color: var(--muted); margin-left: auto; gap: 7px }
+.connection::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor }
+[data-tone=ok] { color: var(--mint) }
+[data-tone=warn] { color: var(--amber) }
+[data-tone=error] { color: var(--red) }
+button, input, textarea { font: inherit; border-radius: 6px; border: 1px solid #35495e; color: inherit }
+input, textarea { padding: 7px 10px; background: #0c1621 }
+input { flex: 1; height: 34px; font: 13px var(--mono) }
+#address { max-width: 233px; margin-left: auto }
+input::placeholder, textarea::placeholder { color: #899fb2; opacity: 1 }
+button { padding: 6px 14px; font-weight: 600; background: #1d3043; cursor: pointer }
+button:hover { border-color: var(--mint); background: #233c51 }
+button:disabled { cursor: wait; opacity: .65 }
+:focus-visible { outline: 2px solid #98d3ff; outline-offset: 2px }
+.primary { border-color: transparent; color: #072922; background: var(--mint) }
+.primary:hover { background: #8ef4d6 }
+#open { margin-left: auto; color: #9fd5ff; background: transparent; border-color: transparent }
+#open:hover { text-decoration: underline }
+section { padding: 13px 15px; background: var(--card); border: 1px solid var(--line); border-radius: 10px }
+#guide { padding: 10px 14px; background: #102431; border-color: #234152; font-size: 13px }
+#guide strong { color: #a7dfff; margin-right: 14px }
+#guide p + p { margin-top: 5px }
+code { color: #d7efff; font-size: 13px; overflow-wrap: anywhere }
+#guide code { background: #0b1824; border-radius: 4px; padding: 2px 6px }
+#project { display: grid; gap: 9px; padding-bottom: 10px }
+#context { text-overflow: ellipsis; white-space: nowrap; overflow: hidden }
+small, .muted, #context { font-size: 12px; color: var(--muted) }
+#feedback { min-height: 19px; font-size: 13px; overflow-wrap: anywhere }
+.dashboard { flex: 1; display: grid; grid-template-columns: 1.05fr .97fr 1.4fr; gap: 12px }
+.summary { display: grid; gap: 12px; grid-template-rows: auto 1fr }
+.metrics { display: flex; margin: 10px 0 9px; gap: 12px }
+.stat { flex: 1; display: flex; align-items: center; gap: 10px; font-size: 13px }
+.stat + .stat { padding-left: 16px; border-left: 1px solid var(--line) }
+.stat strong { font-size: 28px; line-height: 1.1 }
+.label { font-size: 12px; color: var(--muted); flex-shrink: 0 }
+.tag { text-align: right; overflow-wrap: anywhere }
+.summary .row + .row { margin-top: 4px }
+#chip { font: 600 14px/1.4 var(--mono); margin: 8px 0 2px; color: #acd9ff; overflow-wrap: anywhere }
+#package { overflow-wrap: anywhere }
+#pins { margin-top: 9px; font-size: 13px; line-height: 1.7; color: #bfd4e7 }
+#rules { display: flex; flex-direction: column; justify-content: space-between; gap: 3px }
+#rules .row { font-size: 13px }
+#rules h2 { margin-bottom: 4px }
+#rules h2:last-of-type { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 4px }
+.count { font-weight: bold }
+.preview { display: flex; flex-direction: column; gap: 10px }
+textarea { flex: 1; resize: none; width: 100%; font: 13px/1.65 var(--mono); overflow-wrap: anywhere }
+footer { color: #c5d2df; font-size: 12px; text-align: center }
+footer strong { color: var(--amber) }
+@media (max-width: 815px) {
+  header, .actions { flex-wrap: wrap }
+  .dashboard { grid-template-columns: 1fr 1fr }
+  .preview { grid-column: 1 / -1; min-height: 240px }
+  #address { flex-basis: 180px }
+}
+@media (max-width: 540px) {
+  body { padding: 10px }
+  .dashboard { grid-template-columns: 1fr }
+  #open { margin-left: 0 }
+}
+</style>
+</head>
+<body>
+<header>
+  <svg class="brand" aria-hidden="true" width="36" height="36" viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+    <rect x="5" y="5" width="26" height="26" rx="5" fill="#183340" stroke="#436478"/>
+    <path d="M12 2v3m6-3v3m6-3v3M12 31v3m6-3v3m6-3v3M2 12h3m26 0h3M2 24h3m26 0h3" stroke="#8eb5cb"/>
+    <path d="M2 20h32M13 24V12q5 10 10 0v12M4 20q6-2 9-8m10 0q3 6 9 8"/>
+  </svg>
+  <h1>PinBridge-EDA</h1><span class="version">v0.2.1</span>
+  <input id="address" aria-label="工作台回环地址" value="http://127.0.0.1:8765" spellcheck="false">
+  <span id="connection" class="connection" role="status">未连接 · 待探测</span>
+  <button id="probe">探测工作台</button>
+</header>
+<section id="guide">
+  <p><strong>启动本机工作台</strong>在终端运行 <code>pinbridge web</code> 或在源码目录运行 <code>PYTHONPATH=src python -m pinbridge_eda web</code></p>
+  <p>Windows 免安装便携包可双击 <code>PinBridge_Workbench.bat</code>。保持工作台运行，确认上方地址后点击「探测工作台」。</p>
+</section>
+<section id="project">
+  <div class="row"><h2>当前工程</h2><span id="context">独立预览 · 请手动填写工程路径</span></div>
+  <div class="row"><label for="path">工程路径</label><input id="path" spellcheck="false" autocomplete="off" placeholder="本机工程目录（含 sch）或已导出的 .epro2 / .epru 文件"></div>
+  <div class="actions">
+    <button class="primary" id="inspect">一键体检</button>
+    <button id="copy">一键复制返工单</button>
+    <button id="drc">原生 DRC 复核</button>
+    <button id="open">打开浏览器完整工作台 <span aria-hidden="true">↗</span></button>
+  </div>
+  <p id="feedback" role="status">体检读取本地保存的工程。原生 DRC 使用编辑器当前激活的图页。</p>
+</section>
+<main class="dashboard">
+  <div class="summary">
+    <section>
+      <h2>体检结果</h2>
+      <div class="metrics">
+        <div class="stat" data-tone="error">P0 阻断 <strong id="p0">—</strong></div>
+        <div class="stat" data-tone="warn">P1 提醒 <strong id="p1">—</strong></div>
+      </div>
+      <div class="row"><span class="label">status</span><span class="tag" id="status">待体检</span></div>
+      <div class="row"><span class="label">ready_for_firmware</span><span class="tag" id="ready">—</span></div>
+    </section>
+    <section>
+      <h2>主控引脚</h2>
+      <p id="chip">—</p><p id="package" class="muted">型号 / 位号 / 封装</p>
+      <p id="pins">体检后显示信号分类统计。</p>
+    </section>
+  </div>
+  <section id="rules" aria-label="7+2 体检概要">
+    <h2 class="row">PCB 深度体检 <small>7 项</small></h2>
+    <div class="row">异网间距 <span class="count" id="PCB_CLEARANCE_RISK">—</span></div>
+    <div class="row">同网断路飞线 <span class="count" id="PCB_UNROUTED_NET">—</span></div>
+    <div class="row">钻孔与焊环 <span class="count" id="PCB_DRILL_RING_RISK">—</span></div>
+    <div class="row">板边距离 <span class="count" id="PCB_EDGE_CLEARANCE">—</span></div>
+    <div class="row">电源线宽 <span class="count" id="PCB_POWER_TRACE_THIN">—</span></div>
+    <div class="row">主控去耦距离 <span class="count" id="PCB_DECOUPLING_TOO_FAR">—</span></div>
+    <div class="row">晶振距离 <span class="count" id="PCB_CRYSTAL_TOO_FAR">—</span></div>
+    <h2 class="row">原理图图面 <small>2 项</small></h2>
+    <div class="row">符号重叠 <span class="count" id="SCH_SYMBOL_OVERLAP">—</span></div>
+    <div class="row">越出图框 <span class="count" id="SCH_OUT_OF_FRAME">—</span></div>
+    <small>— 表示暂无检查数据</small>
+  </section>
+  <section class="preview">
+    <h2 class="row"><label for="brief">脱敏返工单</label><small>Markdown · 只读</small></h2>
+    <textarea readonly id="brief" spellcheck="false" placeholder="体检后在此预览返工单。&#10;&#10;分享前请复核内容，仅复制这份 Markdown，保留完整分析在本机。"></textarea>
+  </section>
+</main>
+<footer>个人开源参赛作品（MIT），非嘉立创 / EasyEDA 官方出品；仅连接本机回环地址；<br><strong>工具 0 报错 ≠ 可直接打样通电，打样与通电前请核对原厂数据手册并运行原生 ERC/DRC。</strong></footer>
+<script>
+"use strict";
+
+function assertLoopbackUrl(raw = "http://127.0.0.1:8765") {
+  const match = typeof raw === "string" &&
+    /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::([0-9]{1,5}))?$/.exec(raw);
+  if (!match || Number(match[2] || 80) < 1 || Number(match[2]) > 65535) {
+    throw new Error("请输入 HTTP 回环地址和有效端口，不能包含凭据、路径或查询参数。");
+  }
+  return raw;
+}
+
+const byId = id => document.getElementById(id);
+const address = byId("address");
+const path = byId("path");
+const brief = byId("brief");
+
+function show(id, value, tone = "") {
+  const node = byId(id);
+  node.textContent = value ?? "—";
+  node.dataset.tone = tone;
+}
+
+function connection(state, tone = "") {
+  show("connection", state, tone);
+  byId("guide").hidden = tone === "ok";
+}
+
+function read(target, key) {
+  try { return target?.[key]; } catch { return undefined; }
+}
+
+function hostMethod(controller, key) {
+  let parent;
+  try { parent = window.parent?.eda; } catch { /* cross-origin parent */ }
+  for (const host of [parent, read(globalThis, "eda")]) {
+    const object = read(host, controller);
+    const fn = read(object, key);
+    if (typeof fn === "function") return (...args) => Reflect.apply(fn, object, args);
+  }
+}
+
+function field(object, ...keys) {
+  for (const key of keys) {
+    const value = read(object, key);
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+}
+
+async function currentKind() {
+  try {
+    const get = hostMethod("dmt_SelectControl", "getCurrentDocumentInfo");
+    if (!get) return;
+    const info = await get();
+    const value = read(info, "documentType") ?? read(info, "type");
+    if (typeof value !== "string" && typeof value !== "number") return;
+    const name = String(value).trim().toLowerCase();
+    if (["1", "schematic_page", "schematic", "sch"].includes(name)) return "sch";
+    if (["3", "pcb"].includes(name)) return "pcb";
+    if (["-1", "home"].includes(name)) return "home";
+    return value;
+  } catch { return undefined; }
+}
+
+async function loadContext() {
+  const get = hostMethod("dmt_Project", "getCurrentProjectInfo");
+  let info;
+  try { if (get) info = await get(); } catch { /* allow manual path */ }
+  const kind = await currentKind();
+  if (!info && kind == null) return;
+  const name = field(info, "name", "projectName", "friendlyName") || "工程名未知";
+  const local = field(info, "path", "projectPath", "filePath");
+  show("context", [name, kind ?? "文档类型未知", local ? "" : "宿主未提供本地路径"].filter(v => v !== "").join(" · "));
+  if (local && !path.value) path.value = local;
+}
+
+async function request(endpoint, payload) {
+  const origin = assertLoopbackUrl(address.value);
+  const abort = new AbortController();
+  const timeout = setTimeout(() => abort.abort(), payload ? 90000 : 5000);
+  try {
+    const response = await fetch(origin + endpoint, {
+      method: payload ? "POST" : "GET", credentials: "omit", redirect: "error", cache: "no-store",
+      headers: payload ? { "Content-Type": "application/json" } : { Accept: "application/json" },
+      body: payload ? JSON.stringify(payload) : undefined, signal: abort.signal,
+    });
+    if (!response.ok || response.redirected) throw new Error();
+    const data = await response.json();
+    if (data?.ok !== true || data.offline || data.degraded || data.skipped || data.service_ready === false) {
+      throw new Error();
+    }
+    connection("已连接", "ok");
+    return data;
+  } catch {
+    connection("连接或请求失败", "warn");
+    throw new Error("工作台未确认请求。请检查启动状态、地址、工程路径和外部交互权限，或在浏览器中打开完整工作台。");
+  } finally { clearTimeout(timeout); }
+}
+
+function count(value) {
+  return Number.isInteger(value) && value >= 0 ? value : "—";
+}
+
+function render(data = {}) {
+  const repair = data.repair_brief;
+  show("p0", count(repair?.p0_count));
+  show("p1", count(repair?.p1_count));
+  show("status", repair?.status ?? "待体检");
+  const ready = repair?.ready_for_firmware;
+  show("ready", typeof ready === "boolean" ? String(ready) : "—", ready === false ? "warn" : "");
+  const deep = data.layout_check?.deep_check;
+  for (const node of document.querySelectorAll("#rules .count")) {
+    const pcb = node.id.startsWith("PCB_");
+    const issues = pcb ? deep?.issues : data.analysis?.diagnostics?.issues;
+    const key = node.id.slice(4).toLowerCase();
+    const hits = pcb && deep?.enabled === false ? undefined :
+      (pcb ? deep?.counts?.[key] : undefined) ??
+      (Array.isArray(issues) ? issues.filter(issue => issue?.code === node.id).length : undefined);
+    show(node.id, count(hits), hits > 0 ? "warn" : "");
+  }
+  const mcu = data.analysis?.mcu;
+  const preview = data.pinout_preview;
+  show("chip", [mcu?.designator, mcu?.name].filter(Boolean).join(" ") || preview?.mcu_label || "—");
+  show("package", mcu?.footprint || (data.analysis ? "未提供主控封装" : "型号 / 位号 / 封装"));
+  const stats = preview?.available !== false && preview?.stats;
+  show("pins", stats ? "信号 " + count(stats.total_signals) + " · 外设 " + count(stats.peripheral_count) +
+    " · 总线 " + count(stats.bus_count) + " · 专用 " + count(stats.protected_count) +
+    " · L4 风险 " + count(stats.l4_risk_count) : (data.analysis ? "暂无引脚预演" : "体检后显示信号分类统计。"));
+  brief.textContent = typeof repair?.prompt_markdown === "string" ? repair.prompt_markdown : "";
+}
+
+async function inspect() {
+  if (!path.value.trim()) throw new Error("请填写本机工程路径。");
+  render();
+  const data = await request("/api/analyze", { project_path: path.value.trim(), live: false });
+  if (!data.analysis && !data.repair_brief) throw new Error("工作台未返回体检结果，请核对工程路径和版本。");
+  render(data);
+  show("feedback", "体检完成。请先处理 P0，人工复核 P1。固件草稿状态不代表可以通电。", "ok");
+}
+
+async function copyBrief() {
+  if (!brief.value.trim()) await inspect();
+  if (!brief.value.trim()) throw new Error("没有可复制的返工单，请在完整工作台复核。");
+  try {
+    if (typeof navigator.clipboard?.writeText === "function") {
+      const result = await navigator.clipboard.writeText(brief.value);
+      if (result === false || result?.ok === false) throw new Error();
+      show("feedback", "已复制脱敏返工单，分享前请再核对内容。", "ok");
+      return;
+    }
+  } catch { /* manual copy below */ }
+  brief.focus();
+  brief.select();
+  show("feedback", "剪贴板不可用，已选中返工单，请按 Ctrl+C 或 ⌘C 手动复制。", "warn");
+}
+
+async function runNativeDrcCheck() {
+  const kind = await currentKind();
+  if (kind !== "sch" && kind !== "pcb") throw new Error("请在编辑器中激活原理图或 PCB 后重试。");
+  const check = hostMethod(kind + "_Drc", "check");
+  if (!check) throw new Error("无法访问原生 DRC，请在编辑器中手动复核。");
+  try {
+    const result = await check(true, true, true);
+    if (!(result === true || (result && typeof result === "object")) || read(result, "ok") === false ||
+        read(result, "success") === false || read(result, "error") ||
+        read(result, "skipped") || read(result, "degraded")) throw new Error();
+    show("feedback", "已调用 " + kind.toUpperCase() + " 原生 DRC，请在编辑器中核对结果。");
+  } catch { throw new Error("原生 DRC 未通过或未返回有效结果，请在编辑器中复核。"); }
+}
+
+function openWorkbench() {
+  const url = assertLoopbackUrl(address.value);
+  try {
+    if (typeof window.open === "function" && window.open(url, "_blank", "noopener,noreferrer")) {
+      show("feedback", "已请求浏览器打开工作台。");
+      return;
+    }
+  } catch { /* popup blocked */ }
+  address.disabled = false;
+  address.focus();
+  address.select();
+  show("feedback", "若浏览器未打开，请手动复制地址 " + url, "warn");
+}
+
+async function probe() {
+  assertLoopbackUrl(address.value);
+  connection("探测中…");
+  await request("/api/status");
+  show("feedback", "工作台已连接，请确认工程路径后体检。", "ok");
+}
+
+async function perform(action) {
+  const controls = document.querySelectorAll("button, input");
+  for (const node of controls) node.disabled = true;
+  show("feedback", "处理中…");
+  try { await action(); }
+  catch (error) { show("feedback", error.message, "warn"); }
+  finally { for (const node of controls) node.disabled = false; }
+}
+
+for (const [id, action] of Object.entries({ probe, inspect, copy: copyBrief, drc: runNativeDrcCheck, open: openWorkbench })) {
+  byId(id).addEventListener("click", () => perform(action));
+}
+for (const input of [address, path]) {
+  input.addEventListener("input", () => {
+    if (input === address) connection("未连接 · 待探测");
+    render();
+    show("feedback", "输入已更新，请重新体检。");
+  });
+}
+loadContext();
+if (window.parent && window.parent !== window) perform(probe);
+</script>
+</body>
+</html>

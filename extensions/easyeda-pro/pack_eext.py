@@ -12,6 +12,8 @@ import sys
 import tempfile
 import zipfile
 import zlib
+from html import unescape
+from html.parser import HTMLParser
 from pathlib import Path
 
 try:
@@ -21,13 +23,16 @@ except ModuleNotFoundError:  # Python 3.10
 
 
 EXT_DIR = Path(__file__).resolve().parent
-PYPROJECT = EXT_DIR.parents[1] / "pyproject.toml"
+REPO_ROOT = EXT_DIR.parents[1]
+PYPROJECT = REPO_ROOT / "pyproject.toml"
 ENTRY = "dist/index.js"
 LOGO = "images/logo.png"
-FILES = sorted(("extension.json", ENTRY, LOGO, "images/logo.svg", "README.md", "BRIDGE_CONTRACT.md"))
+IFRAME = "iframe/index.html"
+FILES = sorted(("extension.json", ENTRY, IFRAME, LOGO, "images/logo.svg", "README.md", "BRIDGE_CONTRACT.md"))
 ACTIONS = {"openLocalWorkbench", "inspectCurrentProject", "copyRepairBrief",
-           "highlightConflictComponents", "showAboutPinBridge"}
-HELPERS = {"activate", "assertLoopbackUrl", "detectHostCapabilities", "createBridgeClient", "EXTENSION_METADATA"}
+           "highlightConflictComponents", "runNativeDrcCheck", "showAboutPinBridge"}
+HELPERS = {"activate", "assertLoopbackUrl", "detectHostCapabilities", "createBridgeClient",
+           "createEasyEdaHostAdapter", "EXTENSION_METADATA"}
 UUID_WARNING = "正式提审前需回填扩展商店分配的 32 位 UUID"
 LOCAL_PATH = re.compile(r"(?i)\b[a-z]:[\\/]|[\\/](?:home|users)[\\/]|app[d]ata|file:[\\/]{2}")
 CREDENTIAL = re.compile(
@@ -91,7 +96,7 @@ def _menu_actions(menus: dict) -> set[str]:
         raise ValueError("headerMenus 应包含 home、sch、pcb 三个上下文")
     for context, items in menus.items():
         names = list(visit(items))
-        expected = ACTIONS - {"highlightConflictComponents"} if context == "home" else ACTIONS
+        expected = ACTIONS - {"highlightConflictComponents", "runNativeDrcCheck"} if context == "home" else ACTIONS
         if sorted(names) != sorted(expected):
             raise ValueError(f"headerMenus.{context} 的 registerFn 缺失、重复或未定义")
         actions.update(names)
@@ -133,8 +138,8 @@ def _check_png(raw: bytes) -> None:
             if tag != b"IHDR" or length != 13:
                 raise ValueError("PNG 缺少有效 IHDR")
             width, height = struct.unpack_from(">II", data)
-            if width != height or width < 64 or data[8:] != bytes((8, 6, 0, 0, 0)):
-                raise ValueError("PNG 应为至少 64×64 的正方形、非交错 8 位 RGBA 图标")
+            if width != height or width < 500 or data[8:] != bytes((8, 6, 0, 0, 0)):
+                raise ValueError("PNG 应为至少 500×500 的正方形、非交错 8 位 RGBA 图标")
         elif tag == b"IHDR":
             raise ValueError("PNG 重复 IHDR")
         elif tag == b"IDAT":
@@ -159,9 +164,74 @@ def _check_png(raw: bytes) -> None:
         raise ValueError("PNG 像素数据无效或过大")
 
 
+PANEL_CSP = ("default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+             "connect-src http://127.0.0.1:* http://localhost:*; "
+             "base-uri 'none'; form-action 'none'")
+
+
+class _PanelMarkup(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.policies = []
+        self.scripts = 0
+        self.in_head = self.in_script = False
+        self.script = ""
+
+    def handle_starttag(self, tag, attrs):
+        fields = dict(attrs)
+        if tag == "head":
+            self.in_head = True
+        if tag == "meta" and self.in_head and (fields.get("http-equiv") or "").lower() == "content-security-policy":
+            self.policies.append(fields.get("content"))
+        if tag == "script":
+            self.scripts += 1
+            self.in_script = True
+        if ("src" in fields or "srcset" in fields or (tag == "link" and "href" in fields)
+                or any(key.startswith("on") for key in fields)):
+            raise ValueError("iframe 禁止外部资源或额外脚本")
+
+    def handle_endtag(self, tag):
+        if tag == "head":
+            self.in_head = False
+        if tag == "script":
+            self.in_script = False
+
+    def handle_data(self, data):
+        if self.in_script:
+            self.script += data
+
+
+def _check_iframe_html(text: str) -> None:
+    panel = _PanelMarkup()
+    panel.feed(text)
+    panel.close()
+    if panel.policies != [PANEL_CSP]:
+        raise ValueError("iframe 缺少规定的 CSP")
+    if panel.scripts != 1 or panel.in_script or not panel.script.strip():
+        raise ValueError("iframe 需要恰好一个内联 script")
+    if "http://127.0.0.1" not in panel.script or "assertLoopbackUrl" not in panel.script:
+        raise ValueError("iframe 缺少回环地址校验")
+    if "个人开源参赛作品" not in text:
+        raise ValueError("iframe 缺少免责声明")
+    plain = unescape(text)
+    if LOCAL_PATH.search(plain) or CREDENTIAL.search(plain):
+        raise ValueError("iframe 含本机路径或疑似凭据")
+    plain = re.sub(r"""\bxmlns\s*=\s*(['"])http://www\.w3\.org/2000/svg\1""", "", plain)
+    if re.search(r"@import\b|\burl\s*\(", plain, re.I):
+        raise ValueError("iframe 禁止外部样式或资源")
+    # Only allow literal origins, including the port wildcard in connect-src.
+    plain = plain.replace(PANEL_CSP, "")
+    for match in re.finditer(r"(?:https?:)?//", plain, re.I):
+        origin = re.match(r"""http://(?:127\.0\.0\.1|localhost|\[::1\])(?::([0-9]{1,5}))?(?=[/\s'"<>]|$)""",
+                          plain[match.start():])
+        if not origin or not 1 <= int(origin[1] or 80) <= 65535:
+            raise ValueError("iframe 禁止非回环或协议相对 URL")
+
+
 def _read_package(root: Path) -> dict[str, bytes]:
-    if any(p.name.lower().endswith(".eext") for p in root.rglob("*")):
-        raise ValueError("扩展目录内有残留 .eext")
+    for folder in {root, REPO_ROOT}:
+        if any(p.suffix.lower() == ".eext" for p in folder.rglob("*")):
+            raise ValueError("仓库或扩展目录内有残留 .eext")
     contents = {}
     for name in FILES:
         path = root / name
@@ -177,6 +247,8 @@ def _read_package(root: Path) -> dict[str, bytes]:
             text = path.read_text(encoding="utf-8")
             if LOCAL_PATH.search(text) or CREDENTIAL.search(text):
                 raise ValueError(f"{name} 含本机路径或疑似凭据")
+            if name == IFRAME:
+                _check_iframe_html(text)
             contents[name] = text.encode("utf-8")
     return contents
 
@@ -227,8 +299,9 @@ def pack_extension(ext_dir, out_path, pyproject_path=None):
     out = Path(out_path)
     if out.suffix != ".eext":
         raise ValueError("--out 必须以 .eext 结尾")
-    if out.is_symlink() or out.absolute().is_relative_to(root) or out.resolve().is_relative_to(root):
-        raise ValueError("--out 禁止指向扩展目录内部或符号链接")
+    if out.is_symlink() or any(out.absolute().is_relative_to(folder) or out.resolve().is_relative_to(folder)
+                               for folder in (root, REPO_ROOT)):
+        raise ValueError("--out 必须在仓库和扩展目录外，禁止指向符号链接")
     report, contents = _prepare(root, pyproject_path)
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
