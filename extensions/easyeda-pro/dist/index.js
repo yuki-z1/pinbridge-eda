@@ -129,7 +129,7 @@ var edaEsbuildExportName = (function () {
   function adapterFor(options) {
     if (options.hostAdapter !== undefined) return options.hostAdapter;
     if (options.host === null) return undefined;
-    const host = options.host ?? read(globalThis, "eda");
+    const host = options.host ?? (typeof eda !== "undefined" ? eda : read(globalThis, "eda"));
     if (host != null && detectHostCapabilities(host).hasHost) return createEasyEdaHostAdapter(host);
   }
 

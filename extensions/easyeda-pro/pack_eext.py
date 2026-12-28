@@ -33,6 +33,7 @@ ACTIONS = {"openLocalWorkbench", "inspectCurrentProject", "copyRepairBrief",
            "highlightConflictComponents", "runNativeDrcCheck", "showAboutPinBridge"}
 HELPERS = {"activate", "assertLoopbackUrl", "detectHostCapabilities", "createBridgeClient",
            "createEasyEdaHostAdapter", "EXTENSION_METADATA"}
+LOCAL_TEST_UUID = 'e3cee4c5aae758f0bf32b792005c3621'
 UUID_WARNING = "正式提审前需回填扩展商店分配的 32 位 UUID"
 LOCAL_PATH = re.compile(r"(?i)\b[a-z]:[\\/]|[\\/](?:home|users)[\\/]|app[d]ata|file:[\\/]{2}")
 CREDENTIAL = re.compile(
@@ -271,20 +272,20 @@ def _prepare(ext_dir, pyproject_path):
     if not re.fullmatch("[a-z0-9-]{5,30}", manifest["name"]):
         raise ValueError("name 格式错误")
     uuid = _require(manifest, "uuid")
-    if uuid and not re.fullmatch("[a-fA-F0-9]{32}", uuid):
-        raise ValueError("uuid 必须为空或为 32 位十六进制字符串")
+    if not re.fullmatch("[a-f0-9]{32}", uuid):
+        raise ValueError("uuid 必须为 32 位小写十六进制字符串")
     version = _project_version(Path(pyproject_path or PYPROJECT))
     if manifest["version"] != version or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise ValueError("version 必须与 pyproject.toml 的 [project].version 一致")
     # Only the two exact relative paths are shipped. Never open a manifest-supplied path.
-    if _require(manifest, "entry") != "./" + ENTRY:
-        raise ValueError(f"entry 仅允许 ./{ENTRY}")
+    if _require(manifest, "entry") != "./" + ENTRY[:-3]:
+        raise ValueError(f"entry 仅允许 ./{ENTRY[:-3]}")
     if _require(_require(manifest, "images", dict), "logo") != "./" + LOGO:
         raise ValueError(f"images.logo 仅允许 ./{LOGO}")
     actions = _menu_actions(_require(manifest, "headerMenus", dict))
     _check_entry(contents[ENTRY].decode("utf-8"), actions)
     report = {"ok": True, "version": version, "files": list(contents),
-              "warnings": [] if uuid else [UUID_WARNING]}
+              "warnings": [UUID_WARNING] if uuid == LOCAL_TEST_UUID else []}
     return report, contents
 
 

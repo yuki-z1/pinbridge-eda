@@ -113,7 +113,7 @@ class TestExtension(unittest.TestCase):
         self.assertEqual(data["keywords"], ["PinBridge-EDA", "嵌入式", "硬件验收", "引脚映射", "PCB体检", "MCP"])
         self.assertEqual(data["activationEvents"], {})
         self.assertEqual(data["dependentExtensions"], {})
-        self.assertEqual(data["entry"], "./dist/index.js")
+        self.assertEqual(data["entry"], "./dist/index")
         self.assertEqual(data["images"]["logo"], "./images/logo.png")
 
     def test_project_version_including_python310_fallback(self):
@@ -161,7 +161,7 @@ class TestExtension(unittest.TestCase):
             assert.equal(bridge.EXTENSION_METADATA[key], m[key]);
           assert.equal(globalThis.edaEsbuildExportName, bridge);
           const sandbox = {};
-          require("node:vm").runInNewContext(require("node:fs").readFileSync(m.entry, "utf8"), sandbox);
+          require("node:vm").runInNewContext(require("node:fs").readFileSync(m.entry + ".js", "utf8"), sandbox);
           assert.deepEqual(Object.keys(sandbox.edaEsbuildExportName), Object.keys(bridge));
         """)
 
@@ -273,6 +273,8 @@ class TestExtension(unittest.TestCase):
           opts.fetchImpl = async () => reply({ok: true, analysis: {}});
           degraded(await bridge.copyRepairBrief(opts), "BRIEF_MISSING");
         """)
+
+    def test_lexical_host_binding(self): node('const vm = require("node:vm"); const fs = require("node:fs"); const ctx = vm.createContext({calls: []}); vm.runInContext("const eda = {sys_Dialog: {showInformationMessage: () => {calls.push(1); return true;}}};", ctx); assert.equal(ctx.eda, undefined); vm.runInContext(fs.readFileSync("./dist/index.js", "utf8"), ctx); await ctx.edaEsbuildExportName.showAboutPinBridge(); assert.equal(ctx.calls.length, 1);')
 
     def test_auto_host_binding_priority_and_throwing_properties(self):
         node("""
@@ -581,10 +583,9 @@ class TestPackage(unittest.TestCase):
 
     def test_uuid_development_and_store(self):
         data = manifest()
-        self.assertEqual(data["uuid"], "")
-        warning = "正式提审前需回填扩展商店分配的 32 位 UUID"
-        self.assertEqual(packer.validate_extension_dir(self.ext)["warnings"], [warning])
-        for value in (" ", "z" * 32, "f" * 31, "a" * 33):
+        self.assertRegex(data["uuid"], r"^[0-9a-f]{32}$")
+        self.assertEqual(packer.validate_extension_dir(self.ext)["warnings"], [packer.UUID_WARNING])
+        for value in ("", " ", "z" * 32, "f" * 31, "a" * 33, "A" * 32):
             self.reject_manifest({**data, "uuid": value}, "uuid")
         self.save_manifest({**data, "uuid": "ab01" * 8})
         self.assertEqual(packer.validate_extension_dir(self.ext)["warnings"], [])
@@ -717,7 +718,7 @@ class TestPackage(unittest.TestCase):
         self.assertEqual(first["archive_path"], str(out))
         self.assertEqual(first["size_bytes"], out.stat().st_size)
         self.assertEqual(first["files"], FILES)
-        self.assertTrue(first["warnings"])
+        self.assertEqual(first["warnings"], [packer.UUID_WARNING])
         with zipfile.ZipFile(out) as archive:
             self.assertIsNone(archive.testzip())
             self.assertEqual(archive.namelist(), FILES)
