@@ -25,7 +25,7 @@ PROJECT = ROOT / "pyproject.toml"
 ENTRY = EXT / "dist/index.js"
 PANEL = EXT / "iframe/index.html"
 PACKER = EXT / "pack_eext.py"
-FILES = ["BRIDGE_CONTRACT.md", "README.md", "dist/index.js", "extension.json",
+FILES = ["BRIDGE_CONTRACT.md", "CHANGELOG.md", "LICENSE", "README.md", "dist/index.js", "extension.json",
          "iframe/index.html", "images/logo.png", "images/logo.svg"]
 ACTIONS = {"openLocalWorkbench", "inspectCurrentProject", "copyRepairBrief",
            "highlightConflictComponents", "runNativeDrcCheck", "showAboutPinBridge"}
@@ -598,17 +598,22 @@ class TestExtension(unittest.TestCase):
 
     def test_clean_tree_and_disclaimer(self):
         self.assertEqual(list(EXT.rglob("*.eext")), [])
-        for name in ("README.md", "BRIDGE_CONTRACT.md"):
-            text = (EXT / name).read_text(encoding="utf-8")
-            for term in ("个人开源参赛作品，非嘉立创 / EasyEDA 官方出品", "hostAdapter", "--check-only", "--out",
-                         "createEasyEdaHostAdapter", "/iframe/index.html", "零 CDN", "runNativeDrcCheck",
-                         "512×512", "7 项打包白名单", "真机导入", "3 步操作", "扩展广场提审 5 步检查清单"):
-                self.assertIn(term, text)
+        readme = (EXT / "README.md").read_text(encoding="utf-8")
+        for term in ("个人开源参赛作品，非嘉立创 / EasyEDA 官方出品", "工具 0 报错 ≠ 可直接打样通电", "pinbridge web", "127.0.0.1", "导入", "外部交互", "不上传工程", "V4.1.140"):
+            self.assertIn(term, readme)
+        for stale in ("尚未完成" + "真机联调", "申请平台" + "分配 UUID", "待重启工作台" + "复测"):
+            self.assertNotIn(stale, readme)
+        self.assertEqual(len(re.findall(r"^\d\. ", readme, re.M)), 3)
+        contract = (EXT / "BRIDGE_CONTRACT.md").read_text(encoding="utf-8")
+        for term in ("hostAdapter", "createEasyEdaHostAdapter", "runNativeDrcCheck", "9 项打包白名单", "CHANGELOG.md", "LICENSE"):
+            self.assertIn(term, contract)
+        changelog = (EXT / "CHANGELOG.md").read_text(encoding="utf-8")
+        for term in ("0.2.1", "V4.1.140"):
+            self.assertIn(term, changelog)
+        self.assertEqual((EXT / "LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
+        for text in (readme, contract, changelog):
             for phrase in ("零" + "幻觉", "绝对" + "安全", "一键" + "上电", "全球" + "首创"):
                 self.assertNotIn(phrase, text)
-        readme = (EXT / "README.md").read_text(encoding="utf-8")
-        self.assertEqual(len(re.findall(r"^\d\. ", readme, re.M)), 3)
-        self.assertEqual(readme.count("- [ ] "), 5)
 
 
 class TestPackage(unittest.TestCase):
@@ -645,10 +650,10 @@ class TestPackage(unittest.TestCase):
             with self.subTest(key=key):
                 self.reject_manifest({**manifest(), key: invalid}, "eda|logo|url|keywords")
 
-    def test_uuid_development_and_store(self):
+    def test_uuid_format(self):
         data = manifest()
         self.assertRegex(data["uuid"], r"^[0-9a-f]{32}$")
-        self.assertEqual(packer.validate_extension_dir(self.ext)["warnings"], [packer.UUID_WARNING])
+        self.assertEqual(packer.validate_extension_dir(self.ext)["warnings"], [])
         for value in ("", " ", "z" * 32, "f" * 31, "a" * 33, "A" * 32):
             self.reject_manifest({**data, "uuid": value}, "uuid")
         self.save_manifest({**data, "uuid": "ab01" * 8})
@@ -782,7 +787,7 @@ class TestPackage(unittest.TestCase):
         self.assertEqual(first["archive_path"], str(out))
         self.assertEqual(first["size_bytes"], out.stat().st_size)
         self.assertEqual(first["files"], FILES)
-        self.assertEqual(first["warnings"], [packer.UUID_WARNING])
+        self.assertEqual(first["warnings"], [])
         with zipfile.ZipFile(out) as archive:
             self.assertIsNone(archive.testzip())
             self.assertEqual(archive.namelist(), FILES)

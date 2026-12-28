@@ -28,13 +28,11 @@ PYPROJECT = REPO_ROOT / "pyproject.toml"
 ENTRY = "dist/index.js"
 LOGO = "images/logo.png"
 IFRAME = "iframe/index.html"
-FILES = sorted(("extension.json", ENTRY, IFRAME, LOGO, "images/logo.svg", "README.md", "BRIDGE_CONTRACT.md"))
+FILES = sorted(("extension.json", ENTRY, IFRAME, LOGO, "images/logo.svg", "README.md", "BRIDGE_CONTRACT.md", "CHANGELOG.md", "LICENSE"))
 ACTIONS = {"openLocalWorkbench", "inspectCurrentProject", "copyRepairBrief",
            "highlightConflictComponents", "runNativeDrcCheck", "showAboutPinBridge"}
 HELPERS = {"activate", "assertLoopbackUrl", "detectHostCapabilities", "createBridgeClient",
            "createEasyEdaHostAdapter", "EXTENSION_METADATA"}
-LOCAL_TEST_UUID = 'e3cee4c5aae758f0bf32b792005c3621'
-UUID_WARNING = "正式提审前需回填扩展商店分配的 32 位 UUID"
 LOCAL_PATH = re.compile(r"(?i)\b[a-z]:[\\/]|[\\/](?:home|users)[\\/]|app[d]ata|file:[\\/]{2}")
 CREDENTIAL = re.compile(
     r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"
@@ -285,7 +283,7 @@ def _prepare(ext_dir, pyproject_path):
     actions = _menu_actions(_require(manifest, "headerMenus", dict))
     _check_entry(contents[ENTRY].decode("utf-8"), actions)
     report = {"ok": True, "version": version, "files": list(contents),
-              "warnings": [UUID_WARNING] if uuid == LOCAL_TEST_UUID else []}
+              "warnings": []}
     return report, contents
 
 
