@@ -38,6 +38,7 @@
           { "id": "pinbridge-sch-inspect", "title": "一键体检当前工程", "registerFn": "inspectCurrentProject" },
           { "id": "pinbridge-sch-copy", "title": "复制上游返工单", "registerFn": "copyRepairBrief" },
           { "id": "pinbridge-sch-highlight", "title": "高亮冲突器件", "registerFn": "highlightConflictComponents" },
+          { "id": "pinbridge-sch-drc", "title": "运行原生 DRC 复核", "registerFn": "runNativeDrcCheck" },
           { "id": "pinbridge-sch-about", "title": "关于 PinBridge-EDA", "registerFn": "showAboutPinBridge" }
         ]
       }
@@ -51,6 +52,7 @@
           { "id": "pinbridge-pcb-inspect", "title": "一键体检当前工程", "registerFn": "inspectCurrentProject" },
           { "id": "pinbridge-pcb-copy", "title": "复制上游返工单", "registerFn": "copyRepairBrief" },
           { "id": "pinbridge-pcb-highlight", "title": "高亮冲突器件", "registerFn": "highlightConflictComponents" },
+          { "id": "pinbridge-pcb-drc", "title": "运行原生 DRC 复核", "registerFn": "runNativeDrcCheck" },
           { "id": "pinbridge-pcb-about", "title": "关于 PinBridge-EDA", "registerFn": "showAboutPinBridge" }
         ]
       }

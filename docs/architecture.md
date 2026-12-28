@@ -165,11 +165,11 @@ CLI、MCP 与工作台沿用原有 Python 导入路径。工作台由 `web/serve
 
 网表覆盖率、L4 硬件约束、目标 SDK 构建与实板验证分别记录。即使信号脚全部覆盖，启动脚电平等风险仍需人工复核。
 
-### 4.4 嘉立创 EDA 专业版扩展骨架
+### 4.4 嘉立创 EDA 专业版扩展
 
-[`extensions/easyeda-pro/`](../extensions/easyeda-pro/README.md) 的 `extension.json` 在首页、原理图和 PCB 注册菜单。`dist/index.js` 以经典脚本 IIFE 导出五个动作，12/28 新版 API 通过 [`options.hostAdapter`](../extensions/easyeda-pro/BRIDGE_CONTRACT.md) 按需绑定。入口只探测宿主是否存在，工作台请求限 HTTP 回环，分别调用 `/api/status`、`/api/analyze` 和 `/api/highlight`。复制只取 `repair_brief.prompt_markdown`，剪贴板不可用时返回 Markdown 供手动复制。
+[`extensions/easyeda-pro/`](../extensions/easyeda-pro/README.md) 的 `extension.json` 在首页、原理图和 PCB 注册菜单（`sch`/`pcb` 含 `runNativeDrcCheck` 原生 DRC 辅助复核）。`dist/index.js` 以经典脚本 IIFE 导出六个动作与 `createEasyEdaHostAdapter`：显式传入 `options.hostAdapter` 时优先使用，否则默认按官方公开 `eda.*` API 严格特性探测并安全降级（提示消息、信息弹窗、`/iframe/index.html` 内置零 CDN 悬浮交互面板、工程与文档上下文、画布高亮回退与原生 DRC）。工作台请求限 HTTP 回环，复制只取 `repair_brief.prompt_markdown`。
 
-`images/generate_logo.py` 从同一套几何参数生成 SVG 和 4×4 超采样 PNG。`pack_eext.py` 预检版本、菜单与导出、路径、图标和文本隐私，只将清单、入口、两份图标与两份说明按固定顺序和时间戳打成仓外 `.eext`。独立 ES Module 客户端与 MCP 模板继续单独分发。提审前仍需回填平台 UUID 并在客户端验证适配器和权限。
+`images/generate_logo.py` 默认生成 `512×512` 的 SVG 与 4×4 超采样 RGBA PNG。`pack_eext.py` 预检版本、菜单与导出、路径、≥500×500 图标、`iframe/index.html` 零 CDN 与 CSP 以及文本隐私，只将 7 项白名单文件按固定顺序和时间戳打成仓外 `.eext`。独立 ES Module 客户端与 MCP 模板继续单独分发。提审前仍需回填平台 UUID 并在客户端验证实机导入与权限。
 
 ## 5. GitHub Pages 静态展台
 
@@ -185,4 +185,4 @@ CLI、MCP 与工作台沿用原有 Python 导入路径。工作台由 `web/serve
 3. [`site/index.html`](../site/index.html) 内联 CSS、JavaScript 和 SVG。标签切换、局部图查看与复制均在浏览器内完成，无外部 CDN 或运行时 API 请求。页面只展示构建快照，不能分析访客工程。
 4. [CI](../.github/workflows/ci.yml) 使用 `--output`（等价于 `--output-dir`）指定临时目录，将新生成的 `index.html` 与仓库文件逐字节比较。样例或构建逻辑改变时需同步重建。CI 不负责发布。
 
-Pages 展台构建时从 README 速览表读取全量回归计数，并在页脚展示离线原理图 SVG 渲染能力。当前 37 个模块共 792 项单测，验收目标为 `792/792`。其中 `test_review_pack.py` 有 16 项，`test_extension_package.py` 有 24 项，`test_sch_render.py` 有 25 项，`test_polarity_lowside_drive.py` 有 12 项，`test_web_server.py` 有 48 项，`test_web_frontend_structure.py` 有 8 项，`test_pcb_deep_rules.py` 有 74 项，`test_sch_layout_rules.py` 有 19 项，`test_repair_brief.py` 有 28 项，`test_packaging_and_bridge_shell.py` 有 6 项，`test_pinout_preview.py` 有 20 项，`test_pages_demo.py` 有 22 项。实测结果见[验收表](acceptance_matrix.md)。编译、链接与实板验证的适用范围见[已知限制](KNOWN_LIMITATIONS.md)。
+Pages 展台构建时从 README 速览表读取全量回归计数，并在页脚展示离线原理图 SVG 渲染能力。当前 37 个模块共 806 项单测，验收目标为 `806/806`。其中 `test_review_pack.py` 有 16 项，`test_extension_package.py` 有 38 项，`test_sch_render.py` 有 25 项，`test_polarity_lowside_drive.py` 有 12 项，`test_web_server.py` 有 48 项，`test_web_frontend_structure.py` 有 8 项，`test_pcb_deep_rules.py` 有 74 项，`test_sch_layout_rules.py` 有 19 项，`test_repair_brief.py` 有 28 项，`test_packaging_and_bridge_shell.py` 有 6 项，`test_pinout_preview.py` 有 20 项，`test_pages_demo.py` 有 22 项。实测结果见[验收表](acceptance_matrix.md)。编译、链接与实板验证的适用范围见[已知限制](KNOWN_LIMITATIONS.md)。

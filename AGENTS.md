@@ -59,7 +59,7 @@
 
 ### 6.1 Python 运行环境与标准测试命令
 - **Python 运行环境**：零第三方依赖（见 [pyproject.toml](pyproject.toml)，`dependencies = []`、`requires-python >= 3.10`）；测试统一使用标准库 `unittest`（未依赖 `pytest`），直接通过 `python`（Linux/macOS 可用 `python3`）配合 `PYTHONPATH` 运行。
-- 在主仓库或 Worktree 根目录执行**全量单测**。当前 37 个模块共 792 项单测，验收要求 **`792/792`**。Pages 展台构建时从 README 速览表读取全量回归计数。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
+- 在主仓库或 Worktree 根目录执行**全量单测**。当前 37 个模块共 806 项单测，验收要求 **`806/806`**。Pages 展台构建时从 README 速览表读取全量回归计数。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
   ```powershell
   $env:PYTHONPATH = "$PWD\src"
   python -m unittest discover -s tests -p "test_*.py" -v
@@ -69,7 +69,7 @@
   - 公开样例与 Benchmark 回归：`python -m unittest discover -s tests -p "test_examples_and_benchmark.py" -v`
   - CLI 参数与输出契约回归：`python -m unittest discover -s tests -p "test_cli.py" -v`
   - 画板返工单三端与链接保护用 `python -m unittest discover -s tests -p "test_repair_brief.py" -v`（28 项），打包契约与桥接壳用 `test_packaging_and_bridge_shell.py`（6 项）。
-  - 扩展广场用 `python -m unittest discover -s tests -p "test_extension_package.py" -v`（24 项），覆盖扩展清单、图标、菜单导出、回环限制、宿主降级和离线打包。
+  - 扩展广场用 `python -m unittest discover -s tests -p "test_extension_package.py" -v`（38 项），覆盖扩展清单、512×512 图标、菜单导出、`createEasyEdaHostAdapter` 官方公开 API 适配、`/iframe/index.html` 零 CDN 面板、回环限制、高亮回退、原生 DRC 降级和 7 项白名单离线打包。
   - 晶体管低侧与高侧驱动用 `python -m unittest discover -s tests -p "test_polarity_lowside_drive.py" -v`（12 项），覆盖控制脚识别、端接冲突、LED 回归与 STC51 HAL 关断电平。
   - PCB 深度体检与返工单分级用 `python -m unittest discover -s tests -p "test_pcb_deep_rules.py" -v`（74 项）。
   - 原理图图面用 `python -m unittest discover -s tests -p "test_sch_layout_rules.py" -v`（19 项），覆盖图框解析、距离阈值、6 套公开样例、返工单与工作台定位。
@@ -111,7 +111,7 @@
 - **轻量化交付外壳**：
   - `python scripts/build_pages_demo.py` 从公开样例与脱敏账本重建零 CDN 展台 `site/index.html`（UTF-8、LF）。5 个标签页内可切换复制 02/04 返工单，查看 7 项 PCB 深度体检、2 项原理图图面检查和 16 块宽松许可开源大板的 17 行实测表。
   - `packaging/`：Windows 免安装便携包构建脚本（基于官方 Python Embeddable Package，含 `PinBridge_Workbench.bat`、`pinbridge-mcp.bat`、`smoke_test_portable.ps1` 与 `SHA256SUMS.txt`）
-  - `extensions/easyeda-pro/` 保留独立 ES Module 桥接与 MCP 模板。扩展广场骨架由 `extension.json`、`dist/index.js`、`images/` 和两份说明组成。通过 `options.hostAdapter` 注入已核实的宿主操作，禁止猜测私有 API。用 `python extensions/easyeda-pro/pack_eext.py --check-only --json` 离线预检，发行包用 `--out` 写到仓外，严禁提交 `.eext`。
+  - `extensions/easyeda-pro/` 保留独立 ES Module 桥接与 MCP 模板。扩展包由 `extension.json`、`dist/index.js`、`iframe/index.html`、`images/`（512×512 PNG 与 SVG）和两份说明组成（共 7 项白名单）。`createEasyEdaHostAdapter` 默认按官方公开 `eda.*` API 严格探测降级，显式 `options.hostAdapter` 优先，禁止猜测私有 API。用 `python extensions/easyeda-pro/pack_eext.py --check-only --json` 离线预检，发行包用 `--out` 写到仓外，严禁提交 `.eext`。
 - **报告 Schema 与契约定义位置**：
   - CLI 参数与输出字段契约：`src/pinbridge_eda/cli.py`（`build_parser`、`_cmd_*`、`_compact_analyze_payload`）
   - 原理图分析/诊断/通电审查字段结构：`src/pinbridge_eda/topology_engine.py`（`analyze_project`）

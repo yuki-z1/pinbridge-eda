@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import re
 import shutil
 import struct
 import subprocess
@@ -22,11 +23,12 @@ ROOT = Path(__file__).resolve().parents[1]
 EXT = ROOT / "extensions" / "easyeda-pro"
 PROJECT = ROOT / "pyproject.toml"
 ENTRY = EXT / "dist/index.js"
+PANEL = EXT / "iframe/index.html"
 PACKER = EXT / "pack_eext.py"
 FILES = ["BRIDGE_CONTRACT.md", "README.md", "dist/index.js", "extension.json",
-         "images/logo.png", "images/logo.svg"]
+         "iframe/index.html", "images/logo.png", "images/logo.svg"]
 ACTIONS = {"openLocalWorkbench", "inspectCurrentProject", "copyRepairBrief",
-           "highlightConflictComponents", "showAboutPinBridge"}
+           "highlightConflictComponents", "runNativeDrcCheck", "showAboutPinBridge"}
 
 spec = importlib.util.spec_from_file_location("pack_eext", PACKER)
 packer = importlib.util.module_from_spec(spec)
@@ -60,6 +62,38 @@ def node(test):
                          capture_output=True, encoding="utf-8", timeout=15)
     if run.returncode or run.stdout.strip() != "OK":
         raise AssertionError(run.stdout + run.stderr)
+
+
+def panel_node(test):
+    node(r"""
+      const vm = require("node:vm");
+      const html = require("node:fs").readFileSync("iframe/index.html", "utf8");
+      const script = html.match(/<script>([\s\S]+?)<\/script>/)[1];
+      const elements = {};
+      for (const [, id] of html.matchAll(/ id="([^"]+)"/g)) {
+        elements[id] = {
+          id, dataset: {}, value: "", focus() {}, select() { this.selected = true; },
+          addEventListener(name, callback) { this[name] = callback; },
+          set textContent(text) { this.text = String(text); if (id === "brief") this.value = this.text; },
+          get textContent() { return this.text; },
+        };
+      }
+      const document = {
+        getElementById: id => elements[id],
+        querySelectorAll: selector => selector === "#rules .count"
+          ? Object.values(elements).filter(node => /^(PCB|SCH)_/.test(node.id)) : []
+      };
+      elements.address.value = url;
+      const calls = [];
+      const window = { location: { protocol: "file:" } };
+      window.parent = window;
+      const sandbox = { window, document, navigator: {}, AbortController, setTimeout, clearTimeout,
+        fetch: async (...args) => { calls.push(args); return reply({ok:true}); } };
+      const load = async () => {
+        vm.runInNewContext(script, sandbox);
+        await new Promise(resolve => setImmediate(resolve));
+      };
+    """ + test)
 
 
 class TestExtension(unittest.TestCase):
@@ -103,8 +137,11 @@ class TestExtension(unittest.TestCase):
                 ids.add(item["id"])
             for item in items:
                 self.assertNotIn("menuItems", item)
-            expected = ACTIONS - {"highlightConflictComponents"} if context == "home" else ACTIONS
+            expected = ACTIONS - {"highlightConflictComponents", "runNativeDrcCheck"} if context == "home" else ACTIONS
             self.assertCountEqual([item["registerFn"] for item in items], expected)
+            if context != "home":
+                self.assertIn({"id": f"pinbridge-{context}-drc", "title": "运行原生 DRC 复核",
+                               "registerFn": "runNativeDrcCheck"}, items)
 
     def test_entry_syntax_and_exports(self):
         subprocess.run(["node", "--check", str(ENTRY)], check=True, timeout=15)
@@ -116,7 +153,8 @@ class TestExtension(unittest.TestCase):
           const m = require("./extension.json");
           const actions = new Set(Object.values(m.headerMenus).flat()
             .flatMap(parent => parent.menuItems.map(item => item.registerFn)));
-          const fns = [...actions, "activate", "assertLoopbackUrl", "detectHostCapabilities", "createBridgeClient"];
+          const fns = [...actions, "activate", "assertLoopbackUrl", "detectHostCapabilities", "createBridgeClient",
+                       "createEasyEdaHostAdapter"];
           assert.deepEqual(Object.keys(bridge).sort(), [...fns, "EXTENSION_METADATA"].sort());
           for (const name of fns) assert.equal(typeof bridge[name], "function");
           for (const key of ["name", "displayName", "version", "publisher", "license"])
@@ -236,14 +274,255 @@ class TestExtension(unittest.TestCase):
           degraded(await bridge.copyRepairBrief(opts), "BRIEF_MISSING");
         """)
 
+    def test_auto_host_binding_priority_and_throwing_properties(self):
+        node("""
+          const hostile = new Proxy({}, { get() { throw Error("unavailable"); } });
+          for (const host of [hostile, {}, null, {dmt_Project: hostile, sys_Message: hostile}])
+            assert.deepEqual(bridge.createEasyEdaHostAdapter(host), {});
+          globalThis.eda = { dmt_Project: {getCurrentProjectInfo: () => ({path: "auto"})} };
+          assert.equal(bridge.activate().ok, true);
+          degraded(bridge.activate({host: null}), "HOST_UNAVAILABLE");
+          degraded(bridge.activate({hostAdapter: {}}), "ADAPTER_REQUIRED");
+          degraded(bridge.activate({host: hostile}), "ADAPTER_REQUIRED");
+          const paths = [];
+          const fetchImpl = async (_, init) => {
+            paths.push(JSON.parse(init.body).project_path);
+            return reply({ok: true, analysis: {}});
+          };
+          await bridge.inspectCurrentProject({fetchImpl});
+          await bridge.inspectCurrentProject({fetchImpl, host: hostile,
+            hostAdapter: { getCurrentProjectPath: () => "chosen" }});
+          assert.deepEqual(paths, ["auto", "chosen"]);
+        """)
+
+    def test_public_toast_priority_and_legacy_receiver(self):
+        node("""
+          const calls = [];
+          const host = {
+            sys_Message: {id: 1, showToastMessage(...args) { calls.push([this.id, ...args]); }},
+            sys_ToastMessage: {id: 2, showMessage(...args) { calls.push([this.id, ...args]); }}
+          };
+          bridge.createEasyEdaHostAdapter(host).notify("A", "info");
+          host.sys_Message.showToastMessage = "unavailable";
+          bridge.createEasyEdaHostAdapter(host).notify("B", "warn");
+          assert.deepEqual(calls, [[1,"A","info"],[2,"B","warn"]]);
+          host.dmt_Project = {getCurrentProjectInfo: () => ({name:"demo"})};
+          degraded(await bridge.inspectCurrentProject({host}), "PROJECT_PATH_REQUIRED");
+          assert.match(calls[2][1], /打开本地工作台/);
+          assert.equal(calls[2][2], "warn");
+          host.sys_ToastMessage.showMessage = () => {throw Error();};
+          degraded(await bridge.inspectCurrentProject({host}), "PROJECT_PATH_REQUIRED");
+        """)
+
+    def test_public_about_dialog(self):
+        node("""
+          let text;
+          const host = {sys_Dialog: {showInformationMessage(content) { text = content; }}};
+          assert.equal((await bridge.showAboutPinBridge({host})).ok, true);
+          for (const term of ["PinBridge-EDA", "0.2.1", "MIT", "个人开源参赛作品", "非嘉立创", "ERC/DRC"])
+            assert.ok(text.includes(term));
+          host.sys_Dialog.showInformationMessage = () => false;
+          degraded(await bridge.showAboutPinBridge({host}), "ABOUT_FAILED");
+        """)
+
+    def test_open_bundled_panel_without_workbench(self):
+        node("""
+          let args;
+          const host = { sys_IFrame: {openIFrame(...values) { args = values; return true; }} };
+          assert.deepEqual(await bridge.openLocalWorkbench({host}),
+            {ok: true, mode: "iframe_panel", workbenchUrl: url});
+          assert.deepEqual(args, ["/iframe/index.html",920,680,"pinbridge-eda-panel",
+            {title:"PinBridge-EDA 硬件验收与返工单"}]);
+          for (const openPanel of [() => false, () => ({ok:false}), async () => { throw Error(); }])
+            degraded(await bridge.openLocalWorkbench({host, hostAdapter:{openPanel}}), "PANEL_OPEN_FAILED");
+        """)
+
+    def test_project_context_follows_focus_without_invented_paths(self):
+        node("""
+          let project = {friendlyName:"demo", uuid:"not-a-path", path: " "}, documentType = 1;
+          const host = { dmt_SelectControl: {getCurrentDocumentInfo: () => ({documentType})} };
+          assert.ok(!bridge.createEasyEdaHostAdapter(host).getProjectContext);
+          host.dmt_Project = {getCurrentProjectInfo: () => project};
+          const adapter = bridge.createEasyEdaHostAdapter(host);
+          assert.deepEqual(await adapter.getProjectContext(),
+            {projectName:"demo", projectPath:undefined, documentType:"sch"});
+          degraded(await bridge.inspectCurrentProject({host}), "PROJECT_PATH_REQUIRED");
+          project = {projectName:"next", projectPath: false, filePath: "board.epro2"};
+          assert.equal(await adapter.getCurrentProjectPath(), "board.epro2");
+          for (const [value, expected] of [[3,"pcb"], ["SCH","sch"], ["schematic_page","sch"],
+                                        [-1,"home"], [15,15], ["other","other"]]) {
+            documentType = value;
+            assert.equal((await adapter.getProjectContext()).documentType, expected);
+          }
+        """)
+
+    def test_cross_probe_only_after_unconfirmed_workbench(self):
+        node("""
+          const seen = [];
+          const host = {sch_SelectControl: {doCrossProbeSelect(...args) { seen.push(args); }}};
+          const opts = {host, kind:"sch", projectPath:"board", components:["U1"], pins:["U1_2"], nets:["OUT"]};
+          const call = fetchImpl => bridge.highlightConflictComponents({...opts, fetchImpl});
+          assert.equal((await call(async () => reply({ok:true}))).ok, true);
+          assert.equal(seen.length, 0);
+          for (const fn of [async () => { throw Error(); }, async () => reply({ok:true, skipped:true})]) {
+            assert.deepEqual(await call(fn), {ok:true, mode:"host_select",
+              hostController:"sch_SelectControl", workbenchUrl:url});
+          }
+          assert.equal(seen.length, 2);
+          assert.deepEqual(seen[0], [["U1"],["U1_2"],["OUT"],true,true]);
+        """)
+
+    def test_primitive_ids_and_failed_selection(self):
+        node("""
+          const seen = [];
+          const host = {pcb_SelectControl: {doSelectPrimitives(ids) { seen.push(ids); return {ok:true}; }},
+            dmt_SelectControl: { getCurrentDocumentInfo: () => ({documentType:3}) }};
+          const opts = {host, projectPath:"board", components:["U1"]};
+          degraded(await bridge.highlightConflictComponents(opts), "HOST_SELECT_FAILED");
+          assert.deepEqual(seen, []);
+          const result = await bridge.highlightConflictComponents({...opts, primitiveIds:["id-1"]});
+          assert.equal(result.hostController, "pcb_SelectControl");
+          assert.deepEqual(seen, [["id-1"]]);
+          for (const fail of [() => false, () => ({}), () => ({ok:false}), async () => {throw Error();}]) {
+            host.pcb_SelectControl = {doCrossProbeSelect:fail};
+            degraded(await bridge.highlightConflictComponents(opts), "HOST_SELECT_FAILED");
+            host.pcb_SelectControl = {doSelectPrimitives:fail};
+            degraded(await bridge.highlightConflictComponents({...opts, primitiveIds:["id"]}), "HOST_SELECT_FAILED");
+          }
+          degraded(await bridge.highlightConflictComponents({...opts, kind:"sch"}), "DOCUMENT_TYPE_MISMATCH");
+          degraded(await bridge.highlightConflictComponents({...opts, kind:"pcb", hostAdapter:{highlightInHost(){}}}),
+            "HOST_SELECT_FAILED");
+        """)
+
+    def test_native_drc_current_document_and_explicit_adapter(self):
+        node("""
+          const seen = [];
+          let documentType = 1;
+          const host = {dmt_SelectControl: {getCurrentDocumentInfo: () => ({documentType})},
+            sch_Drc: {check(...args) { seen.push(["sch",...args]); return [{issue:1}]; }},
+            pcb_Drc: {check(...args) { seen.push(["pcb",...args]); return []; }},
+            sys_Message: {showToastMessage() { seen.push("toast"); }}};
+          assert.deepEqual(await bridge.runNativeDrcCheck({host}),
+            {ok:true, kind:"sch", result:[{issue:1}], workbenchUrl:url, toast:true});
+          documentType = 3;
+          assert.equal((await bridge.runNativeDrcCheck({host, kind:"pcb"})).kind, "pcb");
+          const custom = await bridge.runNativeDrcCheck({host, kind:"sch",
+            hostAdapter: {runNativeDrc(kind) { seen.push(kind); return true; }}});
+          assert.equal(custom.toast, false);
+          assert.deepEqual(seen, [["sch",true,true,true],"toast",["pcb",true,true,true],"toast","sch"]);
+        """)
+
+    def test_native_drc_fails_closed(self):
+        node("""
+          const run = options => bridge.runNativeDrcCheck(options);
+          degraded(await run({host:null}), "HOST_UNAVAILABLE");
+          degraded(await run({host:{}}), "ADAPTER_REQUIRED");
+          let called = 0;
+          const host = {pcb_Drc:{check(){called++; return true;}}};
+          degraded(await run({host}), "DOCUMENT_TYPE_MISMATCH");
+          degraded(await run({host,kind:"sch"}), "ADAPTER_REQUIRED");
+          for (const documentType of [1, -1, 15, undefined]) {
+            host.dmt_SelectControl = {getCurrentDocumentInfo: () => ({documentType})};
+            degraded(await run({host,kind:"pcb"}), "DOCUMENT_TYPE_MISMATCH");
+          }
+          assert.equal(called, 0);
+          delete host.dmt_SelectControl;
+          for (const check of [() => false, () => ({ok:false}), () => ({success:false}), () => undefined,
+                               () => ({skipped:true}), () => ({degraded:true}), () => "unknown",
+                               async () => { throw Error(); }]) {
+            host.pcb_Drc.check = check;
+            degraded(await run({host,kind:"pcb"}), "NATIVE_DRC_FAILED");
+          }
+        """)
+
+    def test_panel_structure_csp_and_inline_script(self):
+        html = PANEL.read_text(encoding="utf-8")
+        self.assertIn(f'<meta http-equiv="Content-Security-Policy" content="{packer.PANEL_CSP}">', html)
+        for term in ("个人开源参赛作品（MIT）", "工具 0 报错 ≠ 可直接打样通电", "未连接 · 待探测",
+                     "pinbridge web", "PYTHONPATH=src python -m pinbridge_eda web", "PinBridge_Workbench.bat",
+                     "原生 DRC 复核", "一键体检", "一键复制返工单", "打开浏览器完整工作台", "v0.2.1"):
+            self.assertIn(term, html)
+        self.assertNotRegex(html, r"(?i)<link\b|<script[^>]*\bsrc=|@import|\burl\(|innerHTML")
+        self.assertEqual(len(re.findall(r'id="(?:PCB|SCH)_\w+"', html)), 9)
+        scripts = re.findall(r"<script>(.*?)</script>", html, re.S)
+        self.assertEqual(len(scripts), 1)
+        subprocess.run(["node", "--check", "-"], input=scripts[0], encoding="utf-8", check=True, timeout=15)
+
+    def test_panel_vm_standalone_no_fetch_and_origin_guard(self):
+        panel_node("""
+          await load();
+          assert.equal(calls.length, 0);
+          const guard = sandbox.assertLoopbackUrl;
+          assert.equal(guard(), url);
+          for (const value of [url, "http://localhost", "http://[::1]:65535"]) assert.equal(guard(value),value);
+          for (const value of ["http://127.1", "http://localhost.example", "http://[::1]:0", "http://localhost:",
+              "http://localhost:65536", "http://localhost:-1", "http://user@localhost", "https://localhost",
+              "http://2130706433", url+"/", url+"?x", url+"#x", url+"/api", " "+url]) assert.throws(()=>guard(value));
+          let opened;
+          window.open = (...args) => {opened = args;};
+          elements.address.value = "https://localhost";
+          await elements.open.click();
+          await elements.probe.click();
+          assert.equal(opened, undefined);
+          assert.equal(calls.length, 0);
+          elements.address.value = url;
+          await elements.open.click();
+          assert.deepEqual(opened,[url,"_blank","noopener,noreferrer"]);
+          await elements.probe.click();
+          assert.equal(calls[0][0], url + "/api/status");
+          assert.equal(calls[0][1].credentials,"omit");
+          assert.equal(calls[0][1].redirect,"error");
+        """)
+
+    def test_panel_vm_host_dashboard_and_copy(self):
+        panel_node("""
+          let checked = 0;
+          window.parent = {eda:{
+            dmt_Project:{getCurrentProjectInfo:()=>({name:"board", path:"local"})},
+            dmt_SelectControl:{getCurrentDocumentInfo:()=>({documentType:3})},
+            pcb_Drc:{check(){checked++;return [];}}
+          }};
+          await load();
+          assert.equal(calls.length,1);
+          assert.equal(elements.path.value,"local");
+          await elements.drc.click();
+          assert.equal(checked,1);
+          sandbox.fetch = async (target, init) => {
+            calls.push([target, JSON.parse(init.body)]);
+            return reply({ok:true, repair_brief:{p0_count:2,p1_count:1,status:"blocked",
+              ready_for_firmware:false,prompt_markdown:"<test>"},
+              layout_check:{deep_check:{enabled:true,counts:{drill_ring_risk:2}}},
+              analysis:{mcu:{name:"MCU",designator:"U1",footprint:"QFN"},
+                diagnostics:{issues:[{code:"SCH_OUT_OF_FRAME"}]}},
+              pinout_preview:{stats:{bus_count:4}}});
+          };
+          await elements.inspect.click();
+          assert.deepEqual(calls[1],[url+"/api/analyze",{project_path:"local",live:false}]);
+          assert.equal(elements.p0.text,"2");
+          assert.equal(elements.ready.text,"false");
+          assert.equal(elements.PCB_DRILL_RING_RISK.text,"2");
+          assert.equal(elements.SCH_OUT_OF_FRAME.text,"1");
+          assert.equal(elements.PCB_EDGE_CLEARANCE.text,"—");
+          assert.match(elements.pins.text,/总线 4/);
+          assert.equal(elements.chip.text,"U1 MCU");
+          await elements.copy.click();
+          assert.equal(elements.brief.selected,true);
+          let copied;
+          sandbox.navigator.clipboard = {writeText: async value => {copied=value;}};
+          await elements.copy.click();
+          assert.equal(copied,"<test>");
+          elements.path.input();
+          assert.equal(elements.brief.value,"");
+        """)
+
     def test_png_and_svg_are_self_contained(self):
         png = (EXT / "images/logo.png").read_bytes()
         self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
-        self.assertEqual(struct.unpack_from(">I4sIIBB", png, 8), (13, b"IHDR", 128, 128, 8, 6))
+        self.assertEqual(struct.unpack_from(">I4sIIBB", png, 8), (13, b"IHDR", 512, 512, 8, 6))
         self.assertLess(len(png), 5 * 1024**2)
         self.assertEqual(png[-12:], b"\0\0\0\0IEND\xaeB\x60\x82")
         self.assertEqual(png[37:41], b"IDAT")
-        self.assertEqual(len(zlib.decompress(png[41:-16])), 128 * (1 + 128 * 4))
+        self.assertEqual(len(zlib.decompress(png[41:-16])), 512 * (1 + 512 * 4))
         svg = (EXT / "images/logo.svg").read_text(encoding="utf-8")
         self.assertEqual(ET.fromstring(svg).get("viewBox"), "0 0 128 128")
         plain = svg.replace('xmlns="http://www.w3.org/2000/svg"', "")
@@ -255,8 +534,15 @@ class TestExtension(unittest.TestCase):
         self.assertEqual(list(EXT.rglob("*.eext")), [])
         for name in ("README.md", "BRIDGE_CONTRACT.md"):
             text = (EXT / name).read_text(encoding="utf-8")
-            for term in ("个人开源参赛作品，非嘉立创 / EasyEDA 官方出品", "hostAdapter", "--check-only", "--out"):
+            for term in ("个人开源参赛作品，非嘉立创 / EasyEDA 官方出品", "hostAdapter", "--check-only", "--out",
+                         "createEasyEdaHostAdapter", "/iframe/index.html", "零 CDN", "runNativeDrcCheck",
+                         "512×512", "7 项打包白名单", "真机导入", "3 步操作", "扩展广场提审 5 步检查清单"):
                 self.assertIn(term, text)
+            for phrase in ("零" + "幻觉", "绝对" + "安全", "一键" + "上电", "全球" + "首创"):
+                self.assertNotIn(phrase, text)
+        readme = (EXT / "README.md").read_text(encoding="utf-8")
+        self.assertEqual(len(re.findall(r"^\d\. ", readme, re.M)), 3)
+        self.assertEqual(readme.count("- [ ] "), 5)
 
 
 class TestPackage(unittest.TestCase):
@@ -265,8 +551,13 @@ class TestPackage(unittest.TestCase):
         self.temp = ROOT / ("tmp_eext_verify_" + uuid.uuid4().hex)
         self.temp.mkdir()
         self.addCleanup(shutil.rmtree, self.temp)
-        self.ext = self.temp / "extension"
+        # Simulate a checkout and an adjacent release directory entirely inside the fixture.
+        self.repo = self.temp / "checkout"
+        self.ext = self.repo / "extensions/easyeda-pro"
         shutil.copytree(EXT, self.ext, ignore=shutil.ignore_patterns("__pycache__"))
+        checkout = patch.object(packer, "REPO_ROOT", self.repo)
+        checkout.start()
+        self.addCleanup(checkout.stop)
 
     def save_manifest(self, data):
         (self.ext / "extension.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
@@ -356,16 +647,38 @@ class TestPackage(unittest.TestCase):
 
     def test_generator_reproduces_artwork(self):
         script = self.ext / "images/generate_logo.py"
-        subprocess.run([sys.executable, str(script)], check=True, timeout=30)
+        subprocess.run([sys.executable, str(script)], check=True, timeout=90)
         self.assertEqual((self.ext / "images/logo.svg").read_text(encoding="utf-8"),
                          (EXT / "images/logo.svg").read_text(encoding="utf-8"))
         # PNG compressors can differ between platforms. Compare uncompressed scanlines.
         def pixels(root):
             return zlib.decompress((root / "images/logo.png").read_bytes()[41:-16])
         self.assertEqual(pixels(self.ext), pixels(EXT))
-        subprocess.run([sys.executable, str(script), "--size", "64"], check=True, timeout=30)
-        self.assertEqual(struct.unpack_from(">II", (self.ext / "images/logo.png").read_bytes(), 16), (64, 64))
         packer.validate_extension_dir(self.ext)
+
+    def test_reject_real_small_logo(self):
+        script = self.ext / "images/generate_logo.py"
+        subprocess.run([sys.executable, str(script), "--size", "128"], check=True, timeout=30)
+        self.assertEqual(struct.unpack_from(">II", (self.ext / "images/logo.png").read_bytes(), 16), (128, 128))
+        with self.assertRaisesRegex(ValueError, "500×500"):
+            packer.validate_extension_dir(self.ext)
+
+    def test_reject_panel_links_scripts_and_local_markers(self):
+        source = PANEL.read_text(encoding="utf-8")
+        for bad in ('<link href="style.css">', '<script src="http://localhost"></script>',
+                    '<script>doSomething()</script>', '<SCRIPT SRC="https://cdn.invalid/a.js"></SCRIPT>',
+                    '@import "theme.css"', "url(//cdn.invalid/image)", "//cdn.invalid",
+                    "http://127.0.0.1.invalid", "http://localhost:90@invalid", "https://localhost",
+                    "http://localhost:99999", "&#47;&#47;cdn.invalid", "X:" + "\\sample",
+                    "api_" + "key=" + "x" * 16):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "iframe"):
+                packer._check_iframe_html(source + bad)
+        for term in ("default-src 'none'", "个人开源参赛作品", "assertLoopbackUrl", "</script>"):
+            with self.subTest(term=term), self.assertRaisesRegex(ValueError, "iframe"):
+                packer._check_iframe_html(source.replace(term, ""))
+        (self.ext / "iframe/index.html").write_text(source + "//cdn.invalid", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "iframe"):
+            packer.validate_extension_dir(self.ext)
 
     def test_privacy_scan_in_memory(self):
         # Synthetic markers only, never persist even the negative cases.
@@ -381,12 +694,16 @@ class TestPackage(unittest.TestCase):
                     packer.validate_extension_dir(self.ext)
 
     def test_outside_extension_and_suffix_required(self):
-        for out in (self.ext / "invalid.eext", self.ext / "nested/invalid.eext",
+        for out in (self.repo / "invalid.eext", self.ext / "invalid.eext", self.ext / "nested/invalid.eext",
                     self.temp / "invalid.zip", self.temp / "invalid.eext.zip"):
             with self.subTest(name=out.name), self.assertRaisesRegex(ValueError, "--out"):
                 packer.pack_extension(self.ext, out)
             self.assertFalse(out.exists())
         (self.ext / "dist/leftover.eext").touch()
+        with self.assertRaisesRegex(ValueError, "残留"):
+            packer.validate_extension_dir(self.ext)
+        (self.ext / "dist/leftover.eext").unlink()
+        (self.repo / "leftover.EEXT").touch()
         with self.assertRaisesRegex(ValueError, "残留"):
             packer.validate_extension_dir(self.ext)
 
@@ -404,6 +721,8 @@ class TestPackage(unittest.TestCase):
         with zipfile.ZipFile(out) as archive:
             self.assertIsNone(archive.testzip())
             self.assertEqual(archive.namelist(), FILES)
+            self.assertEqual(struct.unpack_from(">II", archive.read("images/logo.png"), 16), (512, 512))
+            self.assertEqual(archive.read("iframe/index.html").decode(), PANEL.read_text(encoding="utf-8"))
             for item in archive.infolist():
                 self.assertEqual(item.date_time, (2026, 1, 1, 0, 0, 0))
                 self.assertEqual(item.compress_type, zipfile.ZIP_DEFLATED)
@@ -417,7 +736,8 @@ class TestPackage(unittest.TestCase):
                 self.assertNotRegex(text, r"(?i)BEGIN .*PRIVATE KEY|sk-[\w-]{12,}|api_key\s*=")
 
     def test_cli_json_and_failures(self):
-        args = [sys.executable, str(PACKER), "--ext-dir", str(self.ext), "--pyproject", str(PROJECT), "--json"]
+        args = [sys.executable, str(self.ext / PACKER.name), "--ext-dir", str(self.ext),
+                "--pyproject", str(PROJECT), "--json"]
         for options, code in [(["--check-only"], 0), (["--out", str(self.temp / "cli.eext")], 0),
                               (["--out", str(self.ext / "forbidden.eext")], 1)]:
             run = subprocess.run(args + options, capture_output=True, timeout=15)
