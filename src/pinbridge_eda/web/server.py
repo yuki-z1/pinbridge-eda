@@ -71,16 +71,50 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _read_json_body(self) -> dict[str, Any]:
-        length_raw = self.headers.get("Content-Length") or "0"
-        try:
-            length = int(length_raw)
-        except ValueError:
-            raise ValueError("无效的 Content-Length 请求头")
-        if length > 2 * 1024 * 1024:
-            raise ValueError("请求体超过 2MB 上限")
-        if length <= 0:
-            return {}
-        raw = self.rfile.read(length).decode("utf-8", errors="replace")
+        encodings = [item.strip().lower() for item in (self.headers.get("Transfer-Encoding") or "").split(",")]
+        if "chunked" in encodings:
+            chunks = []
+            total = 0
+            while True:
+                line = self.rfile.readline(65537)
+                if len(line) > 65536 or not line.endswith(b"\r\n"):
+                    self.close_connection = True
+                    raise ValueError("请求体分块格式错误")
+                size_text = line[:-2].split(b";", 1)[0]
+                if not size_text or any(c not in b"0123456789abcdefABCDEF" for c in size_text):
+                    self.close_connection = True
+                    raise ValueError("请求体分块格式错误")
+                size = int(size_text, 16)
+                total += size
+                if total > 2 * 1024 * 1024:
+                    self.close_connection = True
+                    raise ValueError("请求体超过 2MB 上限")
+                if size == 0:
+                    while True:
+                        trailer = self.rfile.readline(65537)
+                        if not trailer or len(trailer) > 65536 or not trailer.endswith(b"\n"):
+                            self.close_connection = True
+                            raise ValueError("请求体分块格式错误")
+                        if trailer in (b"\r\n", b"\n"):
+                            break
+                    break
+                chunk = self.rfile.read(size)
+                if len(chunk) != size or self.rfile.read(2) != b"\r\n":
+                    self.close_connection = True
+                    raise ValueError("请求体分块格式错误")
+                chunks.append(chunk)
+            raw = b"".join(chunks).decode("utf-8", errors="replace")
+        else:
+            length_raw = self.headers.get("Content-Length") or "0"
+            try:
+                length = int(length_raw)
+            except ValueError:
+                raise ValueError("无效的 Content-Length 请求头")
+            if length > 2 * 1024 * 1024:
+                raise ValueError("请求体超过 2MB 上限")
+            if length <= 0:
+                return {}
+            raw = self.rfile.read(length).decode("utf-8", errors="replace")
         if not raw.strip():
             return {}
         try:

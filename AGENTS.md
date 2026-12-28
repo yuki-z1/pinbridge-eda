@@ -59,7 +59,7 @@
 
 ### 6.1 Python 运行环境与标准测试命令
 - **Python 运行环境**：零第三方依赖（见 [pyproject.toml](pyproject.toml)，`dependencies = []`、`requires-python >= 3.10`）；测试统一使用标准库 `unittest`（未依赖 `pytest`），直接通过 `python`（Linux/macOS 可用 `python3`）配合 `PYTHONPATH` 运行。
-- 在主仓库或 Worktree 根目录执行**全量单测**。当前 37 个模块共 806 项单测，验收要求 **`806/806`**。Pages 展台构建时从 README 速览表读取全量回归计数。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
+- 在主仓库或 Worktree 根目录执行**全量单测**。当前 37 个模块共 814 项单测，验收要求 **`814/814`**。Pages 展台构建时从 README 速览表读取全量回归计数。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
   ```powershell
   $env:PYTHONPATH = "$PWD\src"
   python -m unittest discover -s tests -p "test_*.py" -v
@@ -69,7 +69,7 @@
   - 公开样例与 Benchmark 回归：`python -m unittest discover -s tests -p "test_examples_and_benchmark.py" -v`
   - CLI 参数与输出契约回归：`python -m unittest discover -s tests -p "test_cli.py" -v`
   - 画板返工单三端与链接保护用 `python -m unittest discover -s tests -p "test_repair_brief.py" -v`（28 项），打包契约与桥接壳用 `test_packaging_and_bridge_shell.py`（6 项）。
-  - 扩展广场用 `python -m unittest discover -s tests -p "test_extension_package.py" -v`（38 项），覆盖扩展清单、512×512 图标、菜单导出、`createEasyEdaHostAdapter` 官方公开 API 适配、`/iframe/index.html` 零 CDN 面板、回环限制、高亮回退、原生 DRC 降级和 7 项白名单离线打包。
+  - 扩展广场用 `python -m unittest discover -s tests -p "test_extension_package.py" -v`（42 项），覆盖扩展清单、512×512 图标、菜单导出、`createEasyEdaHostAdapter` 官方公开 API 适配、`/iframe/index.html` 零 CDN 面板、回环限制、高亮回退、原生 DRC 降级和 7 项白名单离线打包。
   - 晶体管低侧与高侧驱动用 `python -m unittest discover -s tests -p "test_polarity_lowside_drive.py" -v`（12 项），覆盖控制脚识别、端接冲突、LED 回归与 STC51 HAL 关断电平。
   - PCB 深度体检与返工单分级用 `python -m unittest discover -s tests -p "test_pcb_deep_rules.py" -v`（74 项）。
   - 原理图图面用 `python -m unittest discover -s tests -p "test_sch_layout_rules.py" -v`（19 项），覆盖图框解析、距离阈值、6 套公开样例、返工单与工作台定位。
@@ -125,3 +125,8 @@
   - `cli.py` 已注册子命令、位置/可选参数及可恢复退出码语义（遵循第 1 节判断条件）；
   - `analyze --compact` / `--review` / `--json`、`pcb-view --json`、`sch-view --json`、`review-pack --json`、`verify --json`、`generate --json`、`diff --json` 的顶层输出键与 `UI_CONTRACT.md` 锁定的 `/api/*` 字段及前端 `id` / `data-role`。
 - 任何涉及 CLI、报告字段或网页接口的改动，合并前必须跑通 `test_cli.py`、`test_pcb_layout.py`、`test_web_server.py` 及全量 `unittest` 回归。
+
+
+## chunked 离线回归与真机边界
+
+工作台支持 HTTP/1.1 chunked 请求体，优先于 Content-Length，校验分块格式和 2MB 上限。面板对在线服务的 400/422 业务错误保持已连接并展示原因。离线用例覆盖多块中文、扩展、trailer、超限及损坏报文。当前为本地测试 UUID；新版 chunked 真机闭环待用户重启工作台后手工复测，离线回归不等于真机验收。

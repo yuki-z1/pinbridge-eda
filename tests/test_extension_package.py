@@ -73,13 +73,15 @@ def panel_node(test):
       for (const [, id] of html.matchAll(/ id="([^"]+)"/g)) {
         elements[id] = {
           id, dataset: {}, value: "", focus() {}, select() { this.selected = true; },
+        children: [], appendChild(child) { this.children.push(child); }, replaceChildren() { this.children = []; },
           addEventListener(name, callback) { this[name] = callback; },
           set textContent(text) { this.text = String(text); if (id === "brief") this.value = this.text; },
           get textContent() { return this.text; },
         };
       }
       const document = {
-        getElementById: id => elements[id],
+        createElement: tag => ({tag, children: [], appendChild(child) { this.children.push(child); }}),
+      getElementById: id => elements[id],
         querySelectorAll: selector => selector === "#rules .count"
           ? Object.values(elements).filter(node => /^(PCB|SCH)_/.test(node.id)) : []
       };
@@ -476,6 +478,22 @@ class TestExtension(unittest.TestCase):
           assert.equal(calls[0][1].redirect,"error");
         """)
 
+    def test_panel_business_4xx_stays_connected(self):
+        panel_node("""
+        await load();
+        elements.path.value = "sample";
+        for (const status of [400, 422]) {
+          sandbox.fetch = async () => ({ok:false, status, redirected:false, json:async () => ({ok:false, error:"示例报错"})});
+          await elements.inspect.click();
+          assert.equal(elements.connection.textContent, "已连接");
+          assert.equal(elements.connection.dataset.tone, "ok");
+          assert.match(elements.feedback.textContent, /示例报错/);
+        }
+        sandbox.fetch = async () => ({ok:false, status:400, json:async () => ({ok:false, error:"offline", offline:true})});
+        await elements.inspect.click();
+        assert.equal(elements.connection.dataset.tone, "warn");
+        """)
+
     def test_panel_vm_host_dashboard_and_copy(self):
         panel_node("""
           let checked = 0;
@@ -515,6 +533,52 @@ class TestExtension(unittest.TestCase):
           assert.equal(copied,"<test>");
           elements.path.input();
           assert.equal(elements.brief.value,"");
+        """)
+
+    def test_missing_path_opens_panel_without_analysis(self):
+        node("""
+          for (const run of [bridge.inspectCurrentProject, bridge.copyRepairBrief]) {
+            let opens = 0, requests = 0, notices = [];
+            const hostAdapter = {getCurrentProjectPath: () => undefined,
+              openPanel: () => { opens++; return true; }, notify: (...args) => notices.push(args)};
+            const opts = {hostAdapter, fetchImpl: () => { requests++; throw Error("unexpected"); }};
+            const result = await run(opts);
+            degraded(result, "PROJECT_PATH_REQUIRED");
+            assert.equal(result.panelOpened, true); assert.equal(opens, 1); assert.equal(requests, 0);
+            assert.ok(notices.length); assert.match(notices[0][0], /面板/);
+            hostAdapter.openPanel = () => { throw Error("no panel"); };
+            const failed = await run(opts); degraded(failed, "PROJECT_PATH_REQUIRED");
+            assert.notEqual(failed.panelOpened, true); assert.equal(requests, 0);
+            delete hostAdapter.openPanel;
+            degraded(await run(opts), "PROJECT_PATH_REQUIRED"); assert.equal(requests, 0);
+          }
+        """)
+
+    def test_panel_quick_select_and_picker(self):
+        panel_node("""
+          let data = {ok:true, recent_projects:[{name:"recent",path:"R"}],
+            examples:[{name:"sample",path:"S"},{name:"diff",path:"D",diff_only:true}]};
+          sandbox.fetch = async (target, init) => { calls.push([target, init]); return reply(data); };
+          await load(); await elements.probe.click();
+          assert.equal(calls[0][0], url + "/api/status");
+          assert.equal(elements.quick.hidden, false); assert.equal(elements.quick.children.length, 3);
+          assert.equal(elements.quick.children[1].children[0].value, "R");
+          assert.equal(elements.quick.children[2].children.length, 1);
+          assert.equal(elements.quick.children[2].children[0].value, "S");
+          assert.equal(elements.path.value, ""); elements.quick.value = "S"; elements.quick.change();
+          assert.equal(elements.path.value, "S"); assert.equal(calls.length, 1);
+          data = {ok:true, path:"DIR"}; await elements.pickDir.click();
+          assert.equal(calls[1][0], url + "/api/pick-project");
+          assert.equal(calls[1][1].method, "POST"); assert.deepEqual(JSON.parse(calls[1][1].body), {mode:"dir"});
+          assert.equal(elements.path.value, "DIR"); assert.match(elements.feedback.text, /已填入工程路径/);
+          data = {ok:true, path:"FILE"}; await elements.pickFile.click();
+          assert.deepEqual(JSON.parse(calls[2][1].body), {mode:"file"}); assert.equal(elements.path.value, "FILE");
+          data = {ok:false, cancelled:true}; await elements.pickDir.click();
+          assert.equal(elements.path.value, "FILE"); assert.match(elements.feedback.text, /已取消/);
+          data = {ok:true, path:""}; await elements.pickFile.click();
+          assert.equal(elements.path.value, "FILE"); assert.match(elements.feedback.text, /已取消/);
+          data = {ok:true, recent_projects:[], examples:[{path:"D",diff_only:true}]};
+          await elements.probe.click(); assert.equal(elements.quick.hidden, true);
         """)
 
     def test_png_and_svg_are_self_contained(self):

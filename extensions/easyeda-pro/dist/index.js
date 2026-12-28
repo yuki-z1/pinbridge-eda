@@ -390,6 +390,14 @@ var edaEsbuildExportName = (function () {
   async function menuAction(options, run, successMessage) {
     const hostAdapter = adapterFor(options);
     const result = await run({ ...options, hostAdapter });
+    if (!result.ok && result.code === "PROJECT_PATH_REQUIRED" && (run === inspect || run === copy) && method(hostAdapter, "openPanel")) {
+      const opened = await openWorkbench({ ...options, hostAdapter });
+      if (opened.ok && opened.mode === "iframe_panel") {
+        result.panelOpened = true;
+        result.messageZh = "宿主未提供本机路径，已打开内置面板。";
+        result.nextSteps = ["请选择工程后体检或复制返工单。"];
+      }
+    }
     if (!result.ok) {
       await notify(hostAdapter, result.messageZh + result.nextSteps[0], "warn");
     } else if (successMessage) {

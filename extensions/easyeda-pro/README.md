@@ -31,3 +31,8 @@ python extensions/easyeda-pro/pack_eext.py --out ../pinbridge-release/pinbridge-
 - [ ] 在目标版本按上方 3 步真机导入，记录客户端版本和菜单实测结果，复测拒绝授权、断开工作台、路径缺失与切换图页。
 - [ ] 在提审副本运行预检和打包，核对 SHA-256 及 7 项打包白名单。只分发 `extension.json`、`dist/index.js`、`iframe/index.html`、`images/logo.png`、`images/logo.svg`、`README.md`、`BRIDGE_CONTRACT.md`。
 - [ ] 按[扩展广场指南](https://prodocs.lceda.cn/cn/api/guide/extensions-marketplace.html)核对描述、权限说明与截图脱敏情况，确认实测记录和待上传文件一致。
+
+
+## chunked 离线回归与真机边界
+
+工作台支持 HTTP/1.1 chunked 请求体，优先于 Content-Length，校验分块格式和 2MB 上限。面板对在线服务的 400/422 业务错误保持已连接并展示原因。离线用例覆盖多块中文、扩展、trailer、超限及损坏报文。当前为本地测试 UUID；新版 chunked 真机闭环待用户重启工作台后手工复测，离线回归不等于真机验收。

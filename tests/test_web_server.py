@@ -59,6 +59,49 @@ class AnalysisServiceTest(unittest.TestCase):
 
 
 class WebServerTest(unittest.TestCase):
+
+    def _post_chunked(self, body):
+        import socket
+        import http.client
+        with socket.create_connection(("127.0.0.1", self.port), timeout=10) as sock:
+            headers = b"POST /api/analyze HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: identity, ChUnKeD\r\nContent-Length: 1\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
+            sock.sendall(headers + body)
+            sock.shutdown(socket.SHUT_WR)
+            response = http.client.HTTPResponse(sock)
+            response.begin()
+            return response.status, json.loads(response.read().decode("utf-8"))
+
+    def test_chunked_multiblock_unicode_and_content_length_priority(self):
+        payload = json.dumps({"project_path": "测试板"}, ensure_ascii=False).encode("utf-8")
+        cut = payload.index("测试".encode("utf-8")) + 1
+        parts = (payload[:cut], payload[cut:cut + 1], payload[cut + 1:])
+        wire = b"".join(("%X\r\n" % len(part)).encode("ascii") + part + b"\r\n" for part in parts) + b"0\r\n\r\n"
+        with patch("pinbridge_eda.web.server.service.run_analyze", return_value={"ok": True}) as analyze:
+            status, result = self._post_chunked(wire)
+        self.assertEqual(status, 200)
+        self.assertTrue(result["ok"])
+        self.assertEqual(analyze.call_args.args[0], "测试板")
+
+    def test_chunked_extension_and_trailer(self):
+        payload = json.dumps({"project_path": str(ROOT / "examples/01_normal_stm32_board")}).encode("utf-8")
+        wire = ("%X;ext=1\r\n" % len(payload)).encode("ascii") + payload + b"\r\n0\r\nX-Test: yes\r\n\r\n"
+        status, result = self._post_chunked(wire)
+        self.assertEqual(status, 200)
+        self.assertTrue(result["ok"])
+        self.assertEqual(len(result["analysis"]["layout_preview"]["components"]), 21)
+
+    def test_chunked_cumulative_over_limit(self):
+        wire = b"100000\r\n" + b"x" * (1024 * 1024) + b"\r\n100001\r\n"
+        status, result = self._post_chunked(wire)
+        self.assertEqual(status, 400)
+        self.assertEqual(result["error"], "请求体超过 2MB 上限")
+
+    def test_chunked_malformed_and_truncated(self):
+        for wire in (b"xyz\r\n", b"8\r\nabc", b"3\r\nabcXX", b"0\r\ntrailer"):
+            with self.subTest(wire=wire):
+                status, result = self._post_chunked(wire)
+                self.assertEqual(status, 400)
+                self.assertEqual(result["error"], "请求体分块格式错误")
     def test_live_analysis_requires_project_session_and_open_page(self):
         from pinbridge_eda.web import service
 

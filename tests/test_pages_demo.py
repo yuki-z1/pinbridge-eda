@@ -195,7 +195,7 @@ class PagesDemoTests(unittest.TestCase):
                       "topology/", "web/services/", "firmware/", "web/static/app*.js", "8 模块",
                       "37 个模块", "6 套公开样例", "离线原理图 SVG 渲染", "L4"):
             self.assertIn(token, footer)
-        self.assertIn("806 项单测", footer)
+        self.assertIn("814 项单测", footer)
         self.assertNotRegex(footer, r"\b(?:708|732|757)\b")
 
     def test_diff_summary_buckets(self):

@@ -56,3 +56,8 @@ python extensions/easyeda-pro/pack_eext.py --out ../pinbridge-release/pinbridge-
 7 项打包白名单包含 `extension.json`、`dist/index.js`、`iframe/index.html`、`images/logo.png`、`images/logo.svg`、`README.md`、`BRIDGE_CONTRACT.md`。打包器校验面板与 512×512 图标（最低 500×500），将文本统一为 LF，按文件名排序并固定 ZIP 时间戳。校验失败返回非零退出码。可用 `--ext-dir` 和 `--pyproject` 指定提审副本与版本来源。
 
 按 [README](README.md) 的真机导入 3 步操作和扩展广场提审 5 步检查清单复核。先启动本地工作台，在专业版 V3「高级 → 扩展管理器」导入并启用扩展，再用测试工程核对面板、复制与 DRC。提审前回填 32 位 `uuid`，检查清单与图标、权限与实测记录、包内文件与摘要、上架资料。离线预检不证明客户端可用或商店审核通过。
+
+
+## chunked 离线回归与真机边界
+
+工作台支持 HTTP/1.1 chunked 请求体，优先于 Content-Length，校验分块格式和 2MB 上限。面板对在线服务的 400/422 业务错误保持已连接并展示原因。离线用例覆盖多块中文、扩展、trailer、超限及损坏报文。当前为本地测试 UUID；新版 chunked 真机闭环待用户重启工作台后手工复测，离线回归不等于真机验收。

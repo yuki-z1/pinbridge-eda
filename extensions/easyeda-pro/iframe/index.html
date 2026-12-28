@@ -33,8 +33,8 @@ header, .row { justify-content: space-between }
 [data-tone=ok] { color: var(--mint) }
 [data-tone=warn] { color: var(--amber) }
 [data-tone=error] { color: var(--red) }
-button, input, textarea { font: inherit; border-radius: 6px; border: 1px solid #35495e; color: inherit }
-input, textarea { padding: 7px 10px; background: #0c1621 }
+button, input, select, textarea { font: inherit; border-radius: 6px; border: 1px solid #35495e; color: inherit }
+input, select, textarea { padding: 7px 10px; background: #0c1621 }
 input { flex: 1; height: 34px; font: 13px var(--mono) }
 #address { max-width: 233px; margin-left: auto }
 input::placeholder, textarea::placeholder { color: #899fb2; opacity: 1 }
@@ -88,6 +88,8 @@ footer strong { color: var(--amber) }
   .dashboard { grid-template-columns: 1fr }
   #open { margin-left: 0 }
 }
+.picker { display: flex; flex-wrap: wrap; gap: 8px }
+#quick { flex: 1 1 200px; min-width: 0; max-width: 100% }
 </style>
 </head>
 <body>
@@ -109,6 +111,11 @@ footer strong { color: var(--amber) }
 <section id="project">
   <div class="row"><h2>当前工程</h2><span id="context">独立预览 · 请手动填写工程路径</span></div>
   <div class="row"><label for="path">工程路径</label><input id="path" spellcheck="false" autocomplete="off" placeholder="本机工程目录（含 sch）或已导出的 .epro2 / .epru 文件"></div>
+  <div class="picker">
+    <select id="quick" aria-label="快捷选择工程" hidden></select>
+    <button id="pickDir" type="button">选择目录</button>
+    <button id="pickFile" type="button">选择文件</button>
+  </div>
   <div class="actions">
     <button class="primary" id="inspect">一键体检</button>
     <button id="copy">一键复制返工单</button>
@@ -240,14 +247,20 @@ async function request(endpoint, payload) {
       headers: payload ? { "Content-Type": "application/json" } : { Accept: "application/json" },
       body: payload ? JSON.stringify(payload) : undefined, signal: abort.signal,
     });
-    if (!response.ok || response.redirected) throw new Error();
+    if (response.redirected || (response.status >= 300 && response.status < 400) || response.status >= 500) throw new Error();
     const data = await response.json();
-    if (data?.ok !== true || data.offline || data.degraded || data.skipped || data.service_ready === false) {
-      throw new Error();
-    }
+    if (data?.offline || data?.degraded || data?.service_ready === false) throw new Error();
     connection("已连接", "ok");
+    if (endpoint === "/api/pick-project" && data?.cancelled === true) return data;
+    if (!response.ok || data?.ok !== true || data?.skipped) {
+      const message = (response.status === 400 || response.status === 422) && typeof data?.error === "string" && data.error.trim() ? "工作台提示：" + data.error : "工作台未确认请求。";
+      const error = new Error(message);
+      error.workbenchResponse = true;
+      throw error;
+    }
     return data;
-  } catch {
+  } catch (error) {
+    if (error?.workbenchResponse) throw error;
     connection("连接或请求失败", "warn");
     throw new Error("工作台未确认请求。请检查启动状态、地址、工程路径和外部交互权限，或在浏览器中打开完整工作台。");
   } finally { clearTimeout(timeout); }
@@ -338,15 +351,54 @@ function openWorkbench() {
   show("feedback", "若浏览器未打开，请手动复制地址 " + url, "warn");
 }
 
+function fillPath(value) {
+  path.value = value;
+  render();
+  show("feedback", "已填入工程路径，点击「一键体检」开始。", "ok");
+}
+
+function populateProjects(data) {
+  const quick = byId("quick");
+  quick.replaceChildren();
+  const placeholder = document.createElement("option");
+  placeholder.value = "";
+  placeholder.textContent = "快捷选择工程";
+  quick.appendChild(placeholder);
+  let total = 0;
+  for (const [label, items] of [["工作台最近工程", data.recent_projects], ["公开样例", data.examples]]) {
+    const group = document.createElement("optgroup");
+    group.label = label;
+    let count = 0;
+    for (const item of Array.isArray(items) ? items : []) {
+      if (!item || item.diff_only === true || typeof item.path !== "string" || !item.path.trim()) continue;
+      const option = document.createElement("option");
+      option.value = item.path;
+      option.textContent = typeof item.name === "string" && item.name.trim() ? item.name : item.path;
+      group.appendChild(option);
+      count++;
+    }
+    if (count) { quick.appendChild(group); total += count; }
+  }
+  quick.hidden = !total;
+}
+
+async function pickProject(mode) {
+  const data = await request("/api/pick-project", { mode });
+  if (data.cancelled || typeof data.path !== "string" || !data.path.trim()) {
+    show("feedback", "已取消选择。");
+    return;
+  }
+  fillPath(data.path);
+}
 async function probe() {
   assertLoopbackUrl(address.value);
   connection("探测中…");
-  await request("/api/status");
+  populateProjects(await request("/api/status"));
   show("feedback", "工作台已连接，请确认工程路径后体检。", "ok");
 }
 
 async function perform(action) {
-  const controls = document.querySelectorAll("button, input");
+  const controls = document.querySelectorAll("button, input, select");
   for (const node of controls) node.disabled = true;
   show("feedback", "处理中…");
   try { await action(); }
@@ -354,6 +406,9 @@ async function perform(action) {
   finally { for (const node of controls) node.disabled = false; }
 }
 
+byId("quick").addEventListener("change", () => { if (byId("quick").value) fillPath(byId("quick").value); });
+byId("pickDir").addEventListener("click", () => perform(() => pickProject("dir")));
+byId("pickFile").addEventListener("click", () => perform(() => pickProject("file")));
 for (const [id, action] of Object.entries({ probe, inspect, copy: copyBrief, drc: runNativeDrcCheck, open: openWorkbench })) {
   byId(id).addEventListener("click", () => perform(action));
 }
