@@ -276,6 +276,11 @@ _FAMILY_PROFILES: tuple[tuple[re.Pattern[str], _McuFamilyProfile], ...] = (
         dedicated_re=_pin_pattern(_NRST_OSC + r"|VCAP\d*"),
         pullup_check="原厂 PDF 中的 FT/TT/TT_a 容限、VDD 域",
     )),
+    (re.compile("STM32F1"), _McuFamilyProfile(
+        "stm32f1", "STM32F1 规则集（SWD/默认JTAG/备份域弱驱/BOOT0/BOOT1-PB2）",
+        swd_re=_PA13_PA14_RE, default_jtag=True, backup_drive_roles=_OUTPUT_ROLES,
+        boot_re=_BOOT01_PB2_RE, dedicated_re=_NRST_OSC_RE, pullup_check=_FT_CHECK,
+    )),
     (re.compile("STM32"), _McuFamilyProfile(
         "stm32_generic", "STM32 通用规则集（SWD/默认JTAG/备份域弱驱/BOOT0/专用脚）",
         swd_re=_PA13_PA14_RE, default_jtag=True, backup_drive_roles=frozenset({"LED", "PWM"}),

@@ -110,7 +110,7 @@ class ReviewPackTests(unittest.TestCase):
     def test_multi_sheet_crops(self):
         result = export_review_pack(self.project(), self.out)
         self.assertEqual(result["sheet_count"], 2)
-        self.assertEqual(result["summary"]["sch_issue_counts"], dict(total=2, overlap=1, out_of_frame=1))
+        self.assertEqual(result["summary"]["sch_issue_counts"], dict(total=2, overlap=1, out_of_frame=1, title_block=0))
         paths = {item["path"] for item in result["files"]}
         for name in ("sch_overview_p1", "sch_overview_p2", "crop_sch_1_overlap", "crop_sch_2_frame"):
             path = f"sch/{name}.svg"

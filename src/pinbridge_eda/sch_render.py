@@ -19,7 +19,12 @@ from .epro2_loader import is_epro2_path, is_legacy_epro_path, open_epro2_as_eprj
 from .firmware.storage_and_gate import _atomic_write_text, _guard_output_path
 from .llm_client import resolve_model_vision_capability
 from .pcb_layout import _Grid, _arc, _box, _corners, _documents, _expand, _paths, _records, _size, _union
-from .sch_layout_rules import SCH_SYMBOL_OVERLAP_CODE, check_schematic_layout, resolve_sheet_frame_bounds
+from .sch_layout_rules import (
+    SCH_IN_TITLE_BLOCK_CODE, SCH_OUT_OF_FRAME_CODE, SCH_SYMBOL_OVERLAP_CODE,
+    check_schematic_layout, resolve_sheet_frame_bounds,
+)
+
+_CROP_TAGS = {SCH_SYMBOL_OVERLAP_CODE: "overlap", SCH_OUT_OF_FRAME_CODE: "frame", SCH_IN_TITLE_BLOCK_CODE: "title"}
 from .topology.netlist_builder import _point_to_segment_dist, transform_pin_tip
 
 BLUE, GREEN, POWER = "#1d4ed8", "#15803d", "#ea580c"
@@ -334,7 +339,7 @@ def inspect_and_render_schematic(project_path, out_dir=None, *, board=None, max_
         names = [f"sch_overview_p{i+1}.svg" for i in range(len(pages))]
         crop_names = {}
         for i, issue in enumerate(issues, 1):
-            tag = "overlap" if issue["code"] == SCH_SYMBOL_OVERLAP_CODE else "frame"
+            tag = _CROP_TAGS[issue["code"]]
             markers[issue["sheet_index"]].append((i, issue, tag))
             if i <= max_crops:
                 crop_names[i] = f"crop_sch_{i}_{tag}.svg"
@@ -374,14 +379,15 @@ def inspect_and_render_schematic(project_path, out_dir=None, *, board=None, max_
                 page.save(Path(sheet["overview_svg"]), sheet, _expand(bounds, max(24, .02*max(_size(bounds)))))
                 for crop in crops[first_crop:]:
                     page.save(Path(crop["path"]), sheet, crop["view_bbox"], f"   #{crop['index']}")
-    overlap = sum(i["code"] == SCH_SYMBOL_OVERLAP_CODE for i in issues)
+    counts = Counter(i["code"] for i in issues)
     review = resolve_model_vision_capability(provider_id, model, explicit_supports_vision)
     status = "not_executed" if sheets else "skipped"
     notice = "仅完成原理图坐标初筛，未执行 AI 实图视觉复核。" if sheets else "无有效原理图，已跳过视觉复核。"
     review.update(visual_review_status=status, notice_zh=notice, multimodal_notice_zh=notice)
     return dict(ok=True, has_schematics=bool(sheets), sheet_count=len(sheets), sheets=sheets,
                 overview_svg=sheets[0]["overview_svg"] if sheets else None, issues=issues,
-                issue_counts=dict(total=len(issues), overlap=overlap, out_of_frame=len(issues)-overlap),
+                issue_counts=dict(total=len(issues), overlap=counts[SCH_SYMBOL_OVERLAP_CODE],
+                                  out_of_frame=counts[SCH_OUT_OF_FRAME_CODE], title_block=counts[SCH_IN_TITLE_BLOCK_CODE]),
                 crops=crops, cropped_count=len(crops), total_issue_count=len(issues), warnings=warnings,
                 visual_review=review, visual_review_executed=False, visual_review_status=status)
 
@@ -423,7 +429,7 @@ def attach_sch_crop_urls(items: list[dict[str, Any]], sch_view: dict[str, Any] |
         if code and isinstance(url, str) and url.strip():
             urls.setdefault(code, url)
     for item in items:
-        if item.get("id") in ("sch_overlap", "sch_out_of_frame"):
+        if item.get("id") in ("sch_overlap", "sch_out_of_frame", "sch_title_block"):
             url = urls.get(item.get("rule"))
             if url:
                 item["crop_image_url"] = url

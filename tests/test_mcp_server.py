@@ -153,7 +153,7 @@ class TestMcpServer(unittest.TestCase):
 
             analyze_out = json.loads(by_id[7]["result"]["content"][0]["text"])
             self.assertIn("l4_constraints", analyze_out)
-            self.assertEqual(analyze_out["l4_constraints"]["profile_id"], "stm32_generic")
+            self.assertEqual(analyze_out["l4_constraints"]["profile_id"], "stm32f1")
             self.assertEqual(analyze_out["l4_summary"]["total_hits"], 0)
             self.assertEqual(analyze_out["l4_summary"]["rules"], [])
 

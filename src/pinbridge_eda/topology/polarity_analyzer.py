@@ -84,9 +84,15 @@ def _classify_transistor_switch(comp: dict[str, Any]) -> tuple[str, str, dict[st
     if roles.keys() not in (set("BCE"), set("GDS")):
         return None
     attrs = comp.get("attributes") or {}
-    fields = ("Manufacturer Part", "Value", "LCSC Part Name", "DeviceName", "Comment", "Description")
-    text = "\n".join(str(v or "") for v in [*(attrs.get(k) for k in fields), comp.get("name")])
-    matches = [(kind, m[0]) for kind, pattern in _SWITCH_PATTERNS.items() if (m := pattern.search(text))]
+    # 物料描述可能列出互补对管。仅在主标识无匹配时查描述，同级冲突仍拒绝推断。
+    def match_models(*values):
+        text = "\n".join(str(v or "") for v in values)
+        return [(kind, m[0]) for kind, pattern in _SWITCH_PATTERNS.items() if (m := pattern.search(text))]
+
+    primary = ("Manufacturer Part", "Value", "Comment", "DeviceName")
+    matches = match_models(*(attrs.get(k) for k in primary), comp.get("name"))
+    if not matches:
+        matches = match_models(attrs.get("LCSC Part Name"), attrs.get("Description"))
     if len(matches) != 1:
         return None
     kind, model = matches[0]

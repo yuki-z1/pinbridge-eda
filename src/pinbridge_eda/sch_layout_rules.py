@@ -9,6 +9,7 @@ from typing import Any
 
 SCH_SYMBOL_OVERLAP_CODE = "SCH_SYMBOL_OVERLAP"
 SCH_OUT_OF_FRAME_CODE = "SCH_OUT_OF_FRAME"
+SCH_IN_TITLE_BLOCK_CODE = "SCH_IN_TITLE_BLOCK"
 STANDARD_FRAME_SIZES = {
     "A4": (1170.0, 825.0), "A3": (1655.0, 1170.0), "A2": (2340.0, 1655.0),
     "A1": (3310.0, 2340.0), "A0": (4680.0, 3310.0),
@@ -72,7 +73,7 @@ def _objects(sch):
                 yield dict(kind=kind, name=name, x=x, y=y)
 
 
-def resolve_sheet_frame_bounds(sch: dict[str, Any]) -> dict[str, Any] | None:
+def _resolve_sheet_frame(sch):
     """取首个尺寸有效的显式图框。模板名优先，避免虚高的属性掩盖越界。"""
     for frame in sch.get("drawing_frames") or _legacy_frames(sch):
         template = _paper(frame.get("device_name"), frame.get("symbol_title"))
@@ -94,9 +95,34 @@ def resolve_sheet_frame_bounds(sch: dict[str, Any]) -> dict[str, Any] | None:
         ys = (_number(obj.get("y")) for key in ("components", "net_flag_nodes") for obj in sch.get(key) or [])
         highest = max((value for value in ys if value is not None), default=None)
         low, high = (y - h, y) if highest is not None and highest < y - 1.0 else (y, y + h)
-        return dict(label=template or size or "自定义", min_x=x, max_x=x + w, min_y=low, max_y=high,
-                    width=w, height=h)
-    return None
+        bounds = dict(label=template or size or "自定义", min_x=x, max_x=x + w, min_y=low, max_y=high,
+                      width=w, height=h)
+        return bounds, frame
+    return None, None
+
+
+def resolve_sheet_frame_bounds(sch: dict[str, Any]) -> dict[str, Any] | None:
+    return _resolve_sheet_frame(sch)[0]
+
+
+def _title_block_bounds(frame, bounds):
+    """仅采信未旋转、未镜像图框中靠右下的小矩形，排除整页 PART.BBOX。"""
+    bbox = frame.get("part_bbox")
+    if (frame.get("is_mirror") or _number(frame.get("rotation", 0)) != 0
+            or not isinstance(bbox, (list, tuple)) or len(bbox) != 4
+            or any(type(v) not in (int, float) or _number(v) is None for v in bbox)):
+        return None
+    x1, y1, x2, y2 = map(float, bbox)
+    left, right = sorted((x1, x2))
+    bottom, top = sorted((y1, y2))
+    w, h = bounds["width"], bounds["height"]
+    # A4 标题栏横跨中线，按中心和靠近右下角的两条边判断。
+    if not (0 < left < right < w and 0 < bottom < top <= h / 2
+            and left + right > w and right > .75 * w and bottom < .25 * h
+            and (right - left) * (top - bottom) <= .35 * w * h):
+        return None
+    x, y = bounds["min_x"], bounds["min_y"]
+    return x + left, y + bottom, x + right, y + top
 
 
 def _near_pairs(objects):
@@ -127,8 +153,16 @@ def _location(obj):
     return f"{obj['name']} ({obj['x']}, {obj['y']})"
 
 
+def _frame_hits(objects):
+    components = sum(obj["kind"] == "component" for obj in objects)
+    first = objects[0]
+    return dict(component_count=components, net_flag_count=len(objects) - components, samples=objects[:6],
+                targets=list(dict.fromkeys(obj["name"] for obj in objects))[:6],
+                coords=dict(x=first["x"], y=first["y"]))
+
+
 def check_schematic_layout(parsed_project: dict[str, Any]) -> list[dict[str, Any]]:
-    """每对重叠单独告警，每页越界汇总一次。图页序号用于定位同名页。"""
+    """每对重叠单独告警，越界与侵入标题栏分别逐页汇总。图页序号用于定位同名页。"""
     issues = []
     for index, sch in enumerate(parsed_project.get("schematics") or []):
         sheet = sch.get("title") or sch.get("schematic") or "Sheet1"
@@ -145,25 +179,36 @@ def check_schematic_layout(parsed_project: dict[str, Any]) -> list[dict[str, Any
                 fix_hint_zh=f"拉开两个{label}的位置，核对网名、位号及导线端点，避免误读或误连。",
             ))
 
-        frame = resolve_sheet_frame_bounds(sch)
+        frame, source = _resolve_sheet_frame(sch)
         if not frame:
             continue
         left, right = frame["min_x"], frame["max_x"]
         bottom, top = frame["min_y"], frame["max_y"]
         outside = [obj for obj in objects if not (left - 2 <= obj["x"] <= right + 2
                                                   and bottom - 2 <= obj["y"] <= top + 2)]
-        if not outside:
+        if outside:
+            hits = _frame_hits(outside)
+            issues.append(dict(
+                **common, **hits, code=SCH_OUT_OF_FRAME_CODE, frame=frame, out_of_frame_count=len(outside),
+                message=(f"图页 {sheet} 的 {frame['label']} 图框（{frame['width']:g} × {frame['height']:g}）"
+                         f"范围为 X [{left}, {right}]、Y [{bottom}, {top}]，"
+                         f"{hits['component_count']} 个器件、{hits['net_flag_count']} 个端口越界，"
+                         f"例如 {_location(outside[0])}。"),
+                fix_hint_zh="将对象移回图框或换用更大图框，检查整页打印与导出预览是否完整。",
+            ))
+
+        block = _title_block_bounds(source, frame)
+        if not block:
             continue
-        components = sum(obj["kind"] == "component" for obj in outside)
-        flags = len(outside) - components
-        first = outside[0]
-        issues.append(dict(
-            **common, code=SCH_OUT_OF_FRAME_CODE, frame=frame, out_of_frame_count=len(outside),
-            component_count=components, net_flag_count=flags, samples=outside[:6],
-            targets=list(dict.fromkeys(obj["name"] for obj in outside))[:6], coords=dict(x=first["x"], y=first["y"]),
-            message=(f"图页 {sheet} 的 {frame['label']} 图框（{frame['width']:g} × {frame['height']:g}）"
-                     f"范围为 X [{left}, {right}]、Y [{bottom}, {top}]，"
-                     f"{components} 个器件、{flags} 个端口越界，例如 {_location(first)}。"),
-            fix_hint_zh="将对象移回图框或换用更大图框，检查整页打印与导出预览是否完整。",
-        ))
+        left, bottom, right, top = block
+        inside = [obj for obj in objects if left < obj["x"] < right and bottom < obj["y"] < top]
+        if inside:
+            hits = _frame_hits(inside)
+            issues.append(dict(
+                **common, **hits, code=SCH_IN_TITLE_BLOCK_CODE, frame=frame, title_block_count=len(inside),
+                title_block=dict(min_x=left, min_y=bottom, max_x=right, max_y=top),
+                message=(f"图页 {sheet} 的 {hits['component_count']} 个器件、{hits['net_flag_count']} 个端口"
+                         f"侵入标题栏 X [{left}, {right}]、Y [{bottom}, {top}]，例如 {_location(inside[0])}。"),
+                fix_hint_zh="将对象移到标题栏外的图框空白区域，核对连线及打印预览。",
+            ))
     return issues

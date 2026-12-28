@@ -344,7 +344,7 @@ class TestRevisionAccuracy(unittest.TestCase):
         (self.new / self.page).write_text(self.original + rail, "utf8")
         mcu = _load_snapshot(self.new)["analysis"]["mcu"]
         warning, = evaluate_l4_pin_constraints(mcu)["warnings"]
-        self.assertEqual(warning["rule_id"], "L4_STM32_I2C_5V_PULLUP")
+        self.assertEqual(warning["rule_id"], "L4_STM32F1_I2C_5V_PULLUP")
         self.assertEqual(warning["net"], "I2C_SCL")
 
     def test_synced_batch_changes_with_motion(self):

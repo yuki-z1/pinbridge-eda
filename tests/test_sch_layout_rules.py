@@ -8,6 +8,7 @@ from pinbridge_eda.eprj3_parser import parse_eprj3_project, parse_log_document
 from pinbridge_eda.firmware_gen import translate_drc_violations
 from pinbridge_eda.repair_brief import build_repair_brief
 from pinbridge_eda.sch_layout_rules import (
+    SCH_IN_TITLE_BLOCK_CODE as TITLE,
     SCH_OUT_OF_FRAME_CODE as OUTSIDE,
     SCH_SYMBOL_OVERLAP_CODE as OVERLAP,
     check_schematic_layout,
@@ -19,6 +20,7 @@ from pinbridge_eda.web.services.analysis_pcb import _enrich_diagnostics, run_lay
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 A4 = {"device_name": "Drawing-Symbol_A4", "size": "A3", "width": 1675, "height": 865}
+TITLE_BBOX = [459.5, 190.5, 1160.5, 7]
 
 
 def sheet(ports=(), parts=(), frame=None):
@@ -34,7 +36,7 @@ def issues(*pages):
     return check_schematic_layout({"schematics": list(pages)})
 
 
-def write_page(path, bbox=(10, 10, 1160.5, 815), width="1675", height=865):
+def write_page(path, bbox=(10, 10, 1160.5, 815), width="1675", height=865, ports=()):
     rows = []
 
     def record(kind, ident, **data):
@@ -51,7 +53,7 @@ def write_page(path, bbox=(10, 10, 1160.5, 815), width="1675", height=865):
     for key, value in (("Width", width), ("Height", height), ("Size", "A3"), ("Page Size", "A3")):
         record("ATTR", key, parentId="border", key=key, value=value)
     record("COMPONENT", "r", x=1520, y=450, designator="R1", name="1k", attrs={"Footprint": "R0603"})
-    for name, x, y in (("RST", 385, 570), ("KEY_UP", 390, 568), ("OUT", 1615, 540)):
+    for name, x, y in (("RST", 385, 570), ("KEY_UP", 390, 568), ("OUT", 1615, 540), *ports):
         record("COMPONENT", name, x=x, y=y, attrs={"Global Net Name": name})
     path.write_text("\n".join(rows) + "\n", encoding="utf-8")
 
@@ -141,6 +143,40 @@ class SchematicGeometryTests(unittest.TestCase):
         self.assertEqual(hit["targets"], ["GND", "N0", "N1", "N2", "N3", "N4"])
         self.assertEqual(hit["samples"][0], dict(kind="net_flag", name="GND", x=1200, y=20))
 
+    def test_title_block_components_and_power_flags(self):
+        page = sheet([("GND", 460, 190), ("VCC", 1160, 8)], [("U1", 800, 80)],
+                     dict(A4, part_bbox=TITLE_BBOX))
+        hit, = issues(page)
+        self.assertEqual((hit["code"], hit["severity"], hit["title_block_count"]), (TITLE, "warning", 3))
+        self.assertEqual((hit["component_count"], hit["net_flag_count"]), (1, 2))
+        self.assertEqual(hit["targets"], ["U1", "GND", "VCC"])
+        self.assertEqual(hit["coords"], dict(x=800, y=80))
+        self.assertEqual(hit["title_block"], dict(min_x=459.5, min_y=7, max_x=1160.5, max_y=190.5))
+
+    def test_title_block_has_no_outward_tolerance(self):
+        for x, y in ((459.49, 50), (1160.51, 50), (850, 6.99), (850, 190.51), (459.5, 50), (900, 190.5)):
+            with self.subTest(x=x, y=y):
+                self.assertFalse(issues(sheet([("GND", x, y)], frame=dict(A4, part_bbox=TITLE_BBOX))))
+
+    def test_title_block_rejects_whole_sheet_invalid_and_misplaced_boxes(self):
+        for bbox in ([10, 815, 1160, 10], [100, 410, 1160, 5], [500, 500, 1100, 380],
+                     [20, 190, 600, 7], [459, 190, 1170, 7], [459, 190, 1160, 0],
+                     [459, 7, 1160, 7], [459, 190, 1160], [False, 190, 1160, 7],
+                     [459, float("inf"), 1160, 7], ["459", 190, 1160, 7]):
+            with self.subTest(bbox=bbox):
+                page = sheet([("GND", 550, 100), ("VCC", 800, 400)], frame=dict(A4, part_bbox=bbox))
+                self.assertFalse(issues(page))
+
+    def test_title_block_uses_matching_frame_and_local_origin(self):
+        frame = dict(A4, x=100, y=50, part_bbox=TITLE_BBOX)
+        page = sheet(parts=[("R1", 500, 90), ("R2", 1200, 200)], frame=frame)
+        page["drawing_frames"].insert(0, {"width": -1})
+        hit, = issues(page)
+        self.assertEqual(hit["targets"], ["R2"])
+        for transform in (dict(rotation=90), dict(is_mirror=True)):
+            page["drawing_frames"] = [dict(frame, **transform)]
+            self.assertFalse(issues(page))
+
     def test_public_samples_no_layout_warnings(self):
         paths = sorted(EXAMPLES.glob("0[12456]_*")) + sorted((EXAMPLES / "03_revision_v1_v2").glob("v[12]"))
         self.assertEqual(len(paths), 7)
@@ -210,6 +246,22 @@ class SchematicIntegrationTests(unittest.TestCase):
             card, = [c for c in cards if c["code"] == rule]
             self.assertNotEqual(card["title"], card["why"])
             self.assertEqual(card["why"], issue["message"])
+
+    def test_title_block_p1_and_independent_render_and_web_counts(self):
+        write_page(self.page, TITLE_BBOX, ports=[("GND", 500, 100), ("VCC", 900, 100)])
+        brief = build_repair_brief(analyze_project(self.root))
+        self.assertTrue(brief["ready_for_firmware"])
+        item, = [i for i in brief["p1_warnings"] if i["code"] == TITLE]
+        self.assertEqual(item["sheet"], "接口")
+        self.assertIn("标题栏", item["fix_hint_zh"])
+        result = run_layout_check(str(self.root), kind="sch")
+        self.assertEqual(result["sch_view"]["issue_counts"], dict(total=3, overlap=1, out_of_frame=1, title_block=1))
+        cards = {i["id"]: i for i in result["items"]}
+        self.assertEqual(cards["sch_out_of_frame"]["hits"], 2)
+        card = cards["sch_title_block"]
+        self.assertEqual((card["rule"], card["hits"], card["target_type"]), (TITLE, 2, "net"))
+        self.assertEqual(card["crop_region"]["marker"], dict(label="GND", x=500, y=100))
+        self.assertTrue(card["crop_image_url"].endswith("_title.svg"))
 
     def test_web_layout_hits_and_crop_markers(self):
         result = run_layout_check(str(self.root), kind="sch")

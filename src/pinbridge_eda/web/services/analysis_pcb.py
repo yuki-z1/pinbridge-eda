@@ -31,7 +31,9 @@ from pinbridge_eda.topology_engine import analyze_project
 from pinbridge_eda.pin_overrides import apply_pin_overrides_to_analysis, build_pin_review_rows, normalize_project_key
 from pinbridge_eda.pinout_preview import build_pinout_preview
 from pinbridge_eda.repair_brief import build_repair_brief
-from pinbridge_eda.sch_layout_rules import SCH_OUT_OF_FRAME_CODE, SCH_SYMBOL_OVERLAP_CODE, check_schematic_layout
+from pinbridge_eda.sch_layout_rules import (
+    SCH_IN_TITLE_BLOCK_CODE, SCH_OUT_OF_FRAME_CODE, SCH_SYMBOL_OVERLAP_CODE, check_schematic_layout,
+)
 from pinbridge_eda.sch_render import attach_sch_crop_urls, render_sch_for_web_session
 from pinbridge_eda.web.storage import load_models_store, load_pin_overrides, record_recent_project
 
@@ -73,17 +75,18 @@ def _build_smt_summary(analysis: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _split_diag_title_and_why(
-    code: str,
-    summary_zh: str,
-    targets: list[str],
-) -> tuple[str, str]:
+_SCH_CARDS = {
+    SCH_SYMBOL_OVERLAP_CODE: ("sch_overlap", "原理图符号疑似重叠", None),
+    SCH_OUT_OF_FRAME_CODE: ("sch_out_of_frame", "原理图对象越出图框", "out_of_frame_count"),
+    SCH_IN_TITLE_BLOCK_CODE: ("sch_title_block", "原理图对象侵入标题栏", "title_block_count"),
+}
+
+
+def _split_diag_title_and_why(code: str, summary_zh: str, targets: list[str]) -> tuple[str, str]:
     """将诊断条目拆分为简洁短标题与通俗危害原因，彻底消除标题与正文复读。"""
+    if code in _SCH_CARDS:
+        return _SCH_CARDS[code][1], summary_zh
     joined = ", ".join(targets[:3])
-    if code == SCH_SYMBOL_OVERLAP_CODE:
-        return "原理图符号疑似重叠", summary_zh
-    if code == SCH_OUT_OF_FRAME_CODE:
-        return "原理图对象越出图框", summary_zh
     if code == "NET_CASE_MISMATCH":
         title = f"网络名大小写不一致：{joined}" if joined else "网络名大小写不一致（高危假连接）"
         why = (
@@ -626,10 +629,7 @@ def run_layout_check(project_path: str, kind: str = "sch", *, clearance_mil: flo
             }
         )
     findings = check_schematic_layout(parsed)
-    for rule, key, name in (
-        (SCH_SYMBOL_OVERLAP_CODE, "sch_overlap", "原理图符号疑似重叠"),
-        (SCH_OUT_OF_FRAME_CODE, "sch_out_of_frame", "原理图对象越出图框"),
-    ):
+    for rule, (key, name, count_field) in _SCH_CARDS.items():
         matches = [issue for issue in findings if issue["code"] == rule]
         if not matches:
             continue
@@ -640,7 +640,7 @@ def run_layout_check(project_path: str, kind: str = "sch", *, clearance_mil: flo
         ref = first["targets"][0]
         items.append(dict(
             id=key, name=name, severity="warn", rule=rule, what=first["message"], fix=first["fix_hint_zh"],
-            hits=sum(issue.get("out_of_frame_count", 1) for issue in matches),
+            hits=sum(issue[count_field] for issue in matches) if count_field else len(matches),
             crop_image_url=None, crop_svg=None, crop_region=crop_region(target_sch, cx, cy, ref),
             crop_coord=f"({cx}, {cy})", crop_layer=f"原理图 · {first['sheet']}",
             target_ref=ref, target_type="net" if target_kind == "net_flag" else "component",

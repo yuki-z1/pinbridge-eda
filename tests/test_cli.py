@@ -369,7 +369,7 @@ class TestUnifiedCli(unittest.TestCase):
     def test_analyze_l4_summary_matches_mcp_in_all_modes(self) -> None:
         examples = Path(__file__).resolve().parents[1] / "examples"
         for name, profile, checked, warnings in (
-            ("01_normal_stm32_board", "stm32_generic", 14, 0),
+            ("01_normal_stm32_board", "stm32f1", 14, 0),
             ("06_esp32_strapping_demo", "esp32_classic", 8, 3),
         ):
             argv = ["analyze", str(examples / name), "--json"]
@@ -390,7 +390,7 @@ class TestUnifiedCli(unittest.TestCase):
                     slim = json.loads(output)
                     self.assertNotIn("l4_constraints", slim)
                     self.assertEqual(slim.pop("l4_summary"), expected)
-                    if mode == "--compact" and profile == "stm32_generic":
+                    if mode == "--compact" and profile == "stm32f1":
                         size = len(output.strip().encode("utf-8"))
                         # 同路径、同序列化参数，仅扣除新增字段，避免绝对路径长度影响增量。
                         previous = json.dumps(slim, ensure_ascii=False, separators=(",", ":"))

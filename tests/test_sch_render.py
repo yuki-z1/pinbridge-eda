@@ -283,7 +283,7 @@ class SchematicRenderTests(unittest.TestCase):
         self.part(x=1200, y=400)
         result, root = self.render()
         self.assertEqual(result["sheets"][0]["frame_bounds"]["label"], "A4")
-        self.assertEqual(result["issue_counts"], {"total": 1, "overlap": 0, "out_of_frame": 1})
+        self.assertEqual(result["issue_counts"], {"total": 1, "overlap": 0, "out_of_frame": 1, "title_block": 0})
         self.assertIn("Y=0", set(root.itertext()))
         self.assertIn("FRAME: A4", " ".join(root.itertext()))
         frame = root.find(f".//{SVG}rect[@stroke='#dc2626']")

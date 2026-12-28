@@ -351,22 +351,23 @@ def deep_panel(deep):
 
 def schematic_panel():
     sheet = dict(title="接口页", drawing_frames=[dict(device_name="Drawing-Symbol_A4", size="A3",
-                                                       width=1675, height=865)],
-                 components=[dict(designator="R1", x=1520, y=450)],
+                                                       width=1675, height=865, part_bbox=[459.5, 190.5, 1160.5, 7])],
+                 components=[dict(designator="R1", x=1520, y=450), dict(designator="C1", x=800, y=100)],
                  net_flag_nodes=[dict(net="RST", x=385, y=570), dict(net="KEY_UP", x=390, y=568),
                                  dict(net="OUT", x=1615, y=540)])
-    overlap, outside = check_schematic_layout({"schematics": [sheet]})
+    overlap, outside, in_title = check_schematic_layout({"schematics": [sheet]})
     cards = []
     for name, issue, explanation in (
         ("端口 / 器件重叠", overlap, "异网端口中心间距小于 8.5 或不同位号器件中心间距小于 5 时提醒。"),
         ("越出显式图框", outside, "模板名为 A4。即使属性写成 A3，仍按 A4 范围加 2 个单位的容差检查。"),
+        ("侵入标题栏", in_title, "器件或端口中心落在右下角标题栏内时提醒。整页外框不作为标题栏。"),
     ):
         cards.append(f'''<div class="inset"><span class="tag P1">P1</span><b>{name}</b>
 <p><samp>{escape(issue["code"])}</samp></p>{escape(issue["message"])}
 <p>{explanation}</p></div>''')
-    return f'''<article>{title("2 项原理图图面检查", "<small>合成图页 · 原图坐标单位</small>")}
-<div class="split">{"".join(cards)}</div>
-<p>两项均为 P1，不阻断固件草稿生成。公开样例 01–06（含 03 两版）均为 0 误报。无显式图框时跳过越界检查。</p></article>'''
+    return f'''<article>{title("3 项原理图图面检查", "<small>合成图页 · 原图坐标单位</small>")}
+<div class="split sch-rules">{"".join(cards)}</div>
+<p>三项均为 P1，不阻断固件草稿生成。公开样例 01–06（含 03 两版）均为 0 误报。无显式图框时仅检查重叠。</p></article>'''
 
 
 def layout(pcb):
@@ -544,6 +545,7 @@ button:hover,a:hover{color:white;background-color:#203548}
 article{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:24px;min-width:0}
 section,.split,.proofs{display:grid;gap:18px;grid-template-columns:minmax(0,1fr)}
 .split{grid-template-columns:repeat(2,minmax(0,1fr))}
+.sch-rules{grid-template-columns:repeat(3,minmax(0,1fr))}
 .hero{background:linear-gradient(115deg,#112334,#0d1826 56%,#101f2f);border-color:#2c4052;align-items:center;padding:28px 34px}
 .eyebrow{font:600 14px var(--mono)}
 .eyebrow span,small,p,.stats,.not_executed,.matrix td:last-child{color:var(--muted)}

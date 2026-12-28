@@ -23,7 +23,8 @@ class TestL4Profiles(unittest.TestCase):
         samples = {
             "esp32_classic": ("ESP32",), "esp32_s3": ("ESP32-S3",), "esp32_c3": ("ESP8685",),
             "esp32_c6": ("ESP32-C6",), "esp32_p4": ("ESP32-P4",),
-            "stm32_generic": ("STM32", "STM32F103C8T6"), "ch32v": ("CH32V", "CH32V203C8T6", "CH32V306"),
+            "stm32_generic": ("STM32", "STM32L431", "STM32F030"), "stm32f1": ("STM32F103C8T6",),
+            "ch32v": ("CH32V", "CH32V203C8T6", "CH32V306"),
             "rp2040_rp2350": ("RP2040", "RP2350"), "stc89c52_8051": ("8051", "STC89C52RC"),
             "nrf52": ("nRF52840",),
             "gd32f30x": ("GD32F30x", "GD32F303"), "gd32f4xx": ("GD32F4xx", "GD32F470", "GD32F450"),
@@ -38,9 +39,9 @@ class TestL4Profiles(unittest.TestCase):
             "avr_atmega328p": ("ATmega328", "ATmega328P-AU"),
         }
         profiles = list_supported_l4_profiles()
-        self.assertEqual(len(profiles), 24)
+        self.assertEqual(len(profiles), 25)
         ids = [p["profile_id"] for p in profiles]
-        self.assertEqual(len(set(ids)), 24)
+        self.assertEqual(len(set(ids)), 25)
         self.assertNotIn("generic_pin_name_only", ids)
         self.assertCountEqual(ids, samples.keys())
         for profile in profiles:
@@ -425,6 +426,21 @@ class TestElectricalReview(unittest.TestCase):
     def clean(self, chip, name, **fields):
         result = self.check_pin(chip, name, **fields)
         self.assertEqual(result["status"], "pass", result)
+
+    def test_stm32f1_backup_boot1_and_default_jtag(self):
+        chip = "STM32F103C8T6"
+        for pin, role, code, suffix in (
+            ("PC13", "OUTPUT", "WEAK_DRIVE_BACKUP_DOMAIN_PIN", "BACKUP_WEAK_DRIVE"),
+            ("PB2", "BUTTON", "BOOT_PIN_REPURPOSED", "BOOT1_REPURPOSED"),
+            ("PB3", "SPI", "JTAG_DEFAULT_PIN_REMAP_REQUIRED", "JTAG_DEFAULT_PB3_PB4"),
+        ):
+            with self.subTest(pin=pin):
+                hit = self.warning(chip, pin, code, role=role)
+                self.assertEqual(hit["rule_id"], f"L4_STM32F1_{suffix}")
+        self.clean(chip, "PC13", role="BUTTON")
+        self.clean(chip, "PB2/BOOT1", role="RESET_BOOT")
+        self.clean(chip, "PB3", role="DEBUG")
+        self.clean("STM32L431", "PB2", role="BUTTON")
 
     def test_swd_jtag_and_backup_matrix(self):
         for chip in ("GD32F303", "GD32F470", "GD32F450", "STM32F407", "STM32H743", "AT32F435",

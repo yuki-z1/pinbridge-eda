@@ -63,6 +63,21 @@ class TransistorDriveTests(unittest.TestCase):
     def test_npn_buzzer(self):
         self.assertIn("发射极直接接地", self._low_side("S8050", "BCE", "BZ_NEG", "BZ1", "Buzzer"))
 
+    def test_lcsc_complementary_part_does_not_override_s8050(self):
+        attrs = {"Manufacturer Part": "S8050-TO-92", "LCSC Part Name": "S8050 NPN 三极管，与 S8550 互补"}
+        summary = self._check(
+            "ACTIVE_HIGH", _res("R1", "1k", "BUZZER_CTRL", "BIAS"),
+            _q("S8050-TO-92", "BIAS", "BZ_NEG", "GND", **attrs),
+            _component("BZ1", "Buzzer", [("+", "VCC"), ("-", "BZ_NEG")]), signal="BUZZER_CTRL",
+        )
+        self.assertIn("低侧", summary)
+
+    def test_same_tier_polarity_conflicts_remain_unknown(self):
+        for attrs in ({"Value": "S8050", "Comment": "S8550", "Description": "NPN"},
+                      {"LCSC Part Name": "S8050", "Description": "与 S8550 互补"}):
+            with self.subTest(attrs=attrs):
+                self._check("UNKNOWN", _q("Q", "CTRL", "LOAD", "GND", **attrs))
+
     def test_nmos_fan(self):
         self.assertIn("源极直接接地", self._low_side("IRL540N", "GDS", "FAN_NEG", "FAN1", "Fan"))
 

@@ -59,7 +59,7 @@
 
 ### 6.1 Python 运行环境与标准测试命令
 - **Python 运行环境**：零第三方依赖（见 [pyproject.toml](pyproject.toml)，`dependencies = []`、`requires-python >= 3.10`）；测试统一使用标准库 `unittest`（未依赖 `pytest`），直接通过 `python`（Linux/macOS 可用 `python3`）配合 `PYTHONPATH` 运行。
-- 在主仓库或 Worktree 根目录执行**全量单测**。当前 37 个模块共 814 项单测，验收要求 **`814/814`**。Pages 展台构建时从 README 速览表读取全量回归计数。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
+- 在主仓库或 Worktree 根目录执行**全量单测**。当前 37 个模块共 822 项单测，验收要求 **`822/822`**。Pages 展台构建时从 README 速览表读取全量回归计数。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
   ```powershell
   $env:PYTHONPATH = "$PWD\src"
   python -m unittest discover -s tests -p "test_*.py" -v
@@ -70,9 +70,9 @@
   - CLI 参数与输出契约回归：`python -m unittest discover -s tests -p "test_cli.py" -v`
   - 画板返工单三端与链接保护用 `python -m unittest discover -s tests -p "test_repair_brief.py" -v`（28 项），打包契约与桥接壳用 `test_packaging_and_bridge_shell.py`（6 项）。
   - 扩展广场用 `python -m unittest discover -s tests -p "test_extension_package.py" -v`（42 项），覆盖扩展清单、512×512 图标、菜单导出、`createEasyEdaHostAdapter` 官方公开 API 适配、`/iframe/index.html` 零 CDN 面板、回环限制、高亮回退、原生 DRC 降级和 7 项白名单离线打包。
-  - 晶体管低侧与高侧驱动用 `python -m unittest discover -s tests -p "test_polarity_lowside_drive.py" -v`（12 项），覆盖控制脚识别、端接冲突、LED 回归与 STC51 HAL 关断电平。
+  - 晶体管低侧与高侧驱动用 `python -m unittest discover -s tests -p "test_polarity_lowside_drive.py" -v`（14 项），覆盖互补对管描述、控制脚识别、端接冲突、LED 回归与 STC51 HAL 关断电平。
   - PCB 深度体检与返工单分级用 `python -m unittest discover -s tests -p "test_pcb_deep_rules.py" -v`（74 项）。
-  - 原理图图面用 `python -m unittest discover -s tests -p "test_sch_layout_rules.py" -v`（19 项），覆盖图框解析、距离阈值、6 套公开样例、返工单与工作台定位。
+  - 原理图图面用 `python -m unittest discover -s tests -p "test_sch_layout_rules.py" -v`（24 项），覆盖图框解析、标题栏守卫、距离阈值、6 套公开样例、返工单与工作台定位。
   - 原理图 SVG 用 `python -m unittest discover -s tests -p "test_sch_render.py" -v`（25 项），覆盖图元与变换、多页与归档、疑点裁剪、安全守卫和三端契约。
   - 一键多模态双图审板包用 `python -m unittest discover -s tests -p "test_review_pack.py" -v`（16 项），覆盖导出清单 SHA-256、脱敏、写保护、CLI、MCP `sch_view_dir: null` 与 Pages 多层目录创建。
   - PCB 布局检查与 SVG 渲染回归：`python -m unittest discover -s tests -p "test_pcb_layout.py" -v`
@@ -86,13 +86,13 @@
   - `src/pinbridge_eda/epro2_loader.py`：`.epro2` / `.epru` 压缩包安全解包与格式校验
 - **拓扑、固件、校验与桥接**：
   - `src/pinbridge_eda/repair_brief.py` 汇总工程健康、解析告警、原理图诊断、L4 及可选 PCB 检查，输出脱敏 P0/P1 清单。使用压缩前的原始引脚数据，不修改输入。
-  - `src/pinbridge_eda/sch_layout_rules.py` 供诊断与工作台共用。2 项原理图图面检查分别为同页符号重叠 `SCH_SYMBOL_OVERLAP` 和越出显式图框 `SCH_OUT_OF_FRAME`。无图框时只跳过越界检查。两项均为 warning，返工单归 P1，不改变固件门禁。
+  - `src/pinbridge_eda/sch_layout_rules.py` 供诊断与工作台共用。3 项原理图图面检查分别为同页符号重叠 `SCH_SYMBOL_OVERLAP`、越出显式图框 `SCH_OUT_OF_FRAME` 和侵入标题栏 `SCH_IN_TITLE_BLOCK`。无图框时只检查重叠。三项均为 warning，返工单归 P1，不改变固件门禁。
   - `src/pinbridge_eda/sch_render.py` 离线生成每页总览和疑点局部 SVG。用 `sch-view "<工程路径>" --out-dir outputs/sch --json`，或在 `analyze` 中追加 `--sch-view-dir outputs/sch`。MCP 复用 `pinbridge_analyze` 的 `sch_view_dir` 参数，工作台「图面体检 → 原理图」已接入 `sch_view` 多页切换、50%–300% 缩放、视觉提示横幅与局部裁剪图（`crop_image_url` 优先、无图回退 `crop_region`）。生成 SVG 后仍需人工复核。
   - `src/pinbridge_eda/review_pack.py` 提供 `pinbridge review-pack` 一键导出脱敏双图审板包（`compact.json`、`repair_brief.md`/`.json`、`sch/`、`pcb/`、`pinout_preview.svg`、`REVIEW_PROMPT.md` 与含 SHA-256 的 `manifest.json`），零本机绝对路径并隔离原工程写入。
   - `src/pinbridge_eda/topology_engine.py`（兼容门面）与 `src/pinbridge_eda/topology/`（Wave 1 模块化子包：`netlist_builder.py` / `signal_rules.py` / `mcu_classifier.py` / `polarity_analyzer.py` / `diagnostics_rules.py` / `project_analysis.py`）：原理图网表拓扑恢复、MCU 引脚角色识别、假连接与通电前体检（`analyze_project`）
   - `src/pinbridge_eda/firmware_gen.py`（兼容门面）与 `src/pinbridge_eda/firmware/`（Wave 2 模块化子包：`storage_and_gate.py` / `topology_plan.py` / `renderers.py` / `pipeline.py` / `_facade_deps.py`）：`board_pins.h` / `bringup_test.c` / `report.md` 生成、7 行分项验证矩阵与人话 DRC 转译
   - `src/pinbridge_eda/hal_adapters.py`：独立 HAL 适配层（5 套后端：`generic` / `stm32` / `stc51` / `esp32` / `ch32`，含端口时钟使能、ESP-IDF v5 `i2c_master.h` 条件编译、`Makefile.ch32.example`、`Makefile.stm32.example`、`CMakeLists.txt.esp32.example`、I2C 探测绑定与 `.new` 防覆盖保护）
-  - `src/pinbridge_eda/l4_pin_constraints.py`：L4 确定性硬件引脚约束初筛（**24 个具名家族**声明式规则表：经典 ESP32 / S2 / S3 / C3 / C6 / H2 / P4、STM32 通用 / G0 / F4 / H7、GD32F30x / F4xx、AT32F4xx、TI MSPM0、CH32V 通用 / V00x / V103 / V30x、STC89 / 8051、STC8H / G / A 与 STC32G、ATmega328、RP2040 / 2350、nRF52，外加 `generic_pin_name_only` 回退）
+  - `src/pinbridge_eda/l4_pin_constraints.py`：L4 确定性硬件引脚约束初筛（**25 个具名家族**声明式规则表：经典 ESP32 / S2 / S3 / C3 / C6 / H2 / P4、STM32 通用 / G0 / F1 / F4 / H7、GD32F30x / F4xx、AT32F4xx、TI MSPM0、CH32V 通用 / V00x / V103 / V30x、STC89 / 8051、STC8H / G / A 与 STC32G、ATmega328、RP2040 / 2350、nRF52，外加 `generic_pin_name_only` 回退）
   - `src/pinbridge_eda/mcp_server.py`：零依赖标准 stdio MCP Server（JSON-RPC 2.0，兼容 NDJSON 与 `Content-Length` 双帧，6 工具 + 3 Prompt + 原工程只读隔离守卫）
   - `src/pinbridge_eda/pin_overrides.py`：工程外五元组引脚确认持久化（改版变化自动失效重提示）
   - `src/pinbridge_eda/pinout_preview.py` 从已连接的非电源脚、极性、同网器件和 L4 / 原理图诊断生成逐脚说明及 SVG。工作台 `/api/analyze` 的 `pinout_preview` 应用有效确认记录并保留原始 `analysis`，展台复用样例 01、06。SVG 禁用 ID、脚本和外部引用。逻辑连接预演不替代人工上电核验。
@@ -109,7 +109,7 @@
   - `src/pinbridge_eda/web/`：`server.py`、`service.py`（兼容门面）、`services/`（Wave 1 模块化工作台服务子包：`environment.py` / `models_store.py` / `analysis_pcb.py` / `firmware_pipeline.py` / `export_diff_bridge.py` / `_facade_deps.py`）、`storage.py` 及 `static/` 零依赖本地网页工作台
   - 工作台前端零构建，`web/static/` 下的经典脚本平铺存放，每个文件少于 1,000 行。`index.html` 依次加载 `app_core.js`、`app_svg.js`、`app_check.js`、`app_code.js`、`app_diff_layout.js`、`app_models.js`、`app_actions.js` 和启动入口 `app.js`。各脚本用独立 IIFE 封装，通过 `window.PinBridgeUI`（`PB`）共享状态和函数。
 - **轻量化交付外壳**：
-  - `python scripts/build_pages_demo.py` 从公开样例与脱敏账本重建零 CDN 展台 `site/index.html`（UTF-8、LF）。5 个标签页内可切换复制 02/04 返工单，查看 7 项 PCB 深度体检、2 项原理图图面检查和 16 块宽松许可开源大板的 17 行实测表。
+  - `python scripts/build_pages_demo.py` 从公开样例与脱敏账本重建零 CDN 展台 `site/index.html`（UTF-8、LF）。5 个标签页内可切换复制 02/04 返工单，查看 7 项 PCB 深度体检、3 项原理图图面检查和 16 块宽松许可开源大板的 17 行实测表。
   - `packaging/`：Windows 免安装便携包构建脚本（基于官方 Python Embeddable Package，含 `PinBridge_Workbench.bat`、`pinbridge-mcp.bat`、`smoke_test_portable.ps1` 与 `SHA256SUMS.txt`）
   - `extensions/easyeda-pro/` 保留独立 ES Module 桥接与 MCP 模板。扩展包由 `extension.json`、`dist/index.js`、`iframe/index.html`、`images/`（512×512 PNG 与 SVG）和两份说明组成（共 7 项白名单）。`createEasyEdaHostAdapter` 默认按官方公开 `eda.*` API 严格探测降级，显式 `options.hostAdapter` 优先，禁止猜测私有 API。用 `python extensions/easyeda-pro/pack_eext.py --check-only --json` 离线预检，发行包用 `--out` 写到仓外，严禁提交 `.eext`。
 - **报告 Schema 与契约定义位置**：
