@@ -10,6 +10,7 @@ from typing import Any
 
 from .convergence import _clean, _guard_destination, _parameters, _project, _workspace
 from .firmware.storage_and_gate import _atomic_write_text, translate_drc_violations
+from .check_status import CHECK_LABELS, summary_zh
 from .l4_pin_constraints import build_l4_summary, evaluate_l4_pin_constraints
 from .pcb_deep_rules import DEFAULT_CLEARANCE_MIL, DEFAULT_MIN_POWER_MIL
 from .pcb_layout import inspect_and_render_pcb_layout
@@ -33,6 +34,12 @@ header,section,aside{margin:0 0 22px;padding:clamp(15px,3vw,32px);border:1px sol
 header{border-top:3px solid var(--blue)}
 h1,h2,h3,p,figure{margin:0 0 12px}h1{font-size:clamp(24px,4vw,42px);line-height:1.25}
 h2{font-size:21px}h3{font-size:16px}p,figcaption,small{color:var(--muted)}
+.checks{display:flex;gap:8px;flex-wrap:wrap}
+.checks .PASS{background:#dcfce7;color:#14532d}
+.checks .FAIL{background:#fee2e2;color:#991b1b}
+.checks .SKIPPED{background:#e2e8f0;color:#334155}
+.checks .UNAVAILABLE{background:#fef3c7;color:#92400e}
+.checks .UNKNOWN{background:#ede9fe;color:#5b21b6}
 code,.eyebrow,.badge,b{font-family:ui-monospace,monospace}
 .eyebrow{letter-spacing:.13em;font-weight:bold;color:var(--blue)}
 .bar{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px}
@@ -233,12 +240,15 @@ def _header(analysis, brief, l4, params, name, sheet_count):
     cards = "".join(f'<div><small>{title}</small><b class="{css}">{_h(v)}</b></div>' for title, v, css in metrics)
     limits = " · ".join(f"{key} {value:g} mil" if value is not None else f"{key} 关闭"
                         for key, value in params.items())
+    badges = "".join(f'<span class="badge {state_name}">{CHECK_LABELS[key]} · {state_name}</span>'
+                     for key, state_name in brief["check_statuses"].items())
     return f"""<header>
 <div class="bar"><span class="eyebrow">PINBRIDGE / 离线硬件签核报告</span>
 <button id="print">打印 / 导出 PDF</button></div>
 <h1>{_h(name)}</h1>
 <div class="bar"><span>主控 · {_h(controller)}</span>
 <span class="badge {state[0]}">{state[1]} · {brief["status"]}</span></div>
+<p><strong>{_h(summary_zh(brief))}</strong></p><div class="checks">{badges}</div>
 <div class="metrics">{cards}</div>
 <p>固件草稿 · ready_for_firmware = {str(brief["ready_for_firmware"]).lower()}　/　L4 规则
 {_h(l4["profile_id"]) or '无匹配'} · 已查 {l4["checked_pins"]} 脚 · 错误 {l4["error_count"]} · 告警 {l4["warning_count"]}</p>
@@ -285,6 +295,8 @@ def build_html_report(project_path, *, board=None, mcu_designator=None,
                 has_pcb=analysis["has_pcb"], sheet_count=sch["sheet_count"],
                 p0_count=brief["p0_count"], p1_count=brief["p1_count"], status=brief["status"],
                 component_count=analysis["component_count"], net_count=analysis["net_count"],
+                check_statuses=brief["check_statuses"],
+                all_requested_checks_passed=brief["all_requested_checks_passed"],
                 disclaimer_zh=_DISCLAIMER, visual_review_executed=False)
 
 

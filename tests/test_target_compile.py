@@ -42,7 +42,8 @@ class TargetCompileTests(unittest.TestCase):
             header.write_text("", encoding="utf8")
             source.write_text("int probe(void) { return PINBRIDGE_ERR_NOT_IMPLEMENTED; }", encoding="utf8")
             stack.enter_context(patch.object(cli, "analyze_project", return_value={"mcu": {"name": "STM32F103"}}))
-            stack.enter_context(patch.object(cli, "verify_generated_header", return_value=dict(ok=True)))
+            stack.enter_context(patch.object(cli, "verify_generated_header", return_value=dict(
+                ok=True, errors=[], gpio_mapping=dict(errors=0))))
             stack.enter_context(patch.object(cli, "check_c_syntax", return_value=dict(ok=True, errors=[])))
             stack.enter_context(patch.object(v.shutil, "which", return_value=tool))
             proc = subprocess.CompletedProcess([], int(bool(error)), "", error)
@@ -63,14 +64,36 @@ class TargetCompileTests(unittest.TestCase):
                     self.assertEqual(data["hal_verification"]["target_compile"], data["target_compile"])
             return data
 
+    def test_cli_malformed_target_result(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            header = Path(tmp) / "board.h"
+            header.write_text("", encoding="utf-8")
+            for invalid in (None, [], {}, {"status": "invalid"}):
+                with (patch.object(cli, "analyze_project", return_value={}),
+                      patch.object(cli, "verify_generated_header", return_value=dict(
+                          ok=True, errors=[], gpio_mapping=dict(errors=0))),
+                      patch.object(cli, "check_c_syntax", return_value=dict(ok=True, errors=[])),
+                      patch.object(cli, "run_target_cross_compile", return_value=invalid),
+                      contextlib.redirect_stdout(io.StringIO()) as out):
+                    self.assertEqual(cli.main(["verify", tmp, "--header", str(header),
+                                               "--target-compile", "--json"]), 0)
+                data = json.loads(out.getvalue())
+                self.assertEqual(data["check_statuses"]["target_compile"], "UNKNOWN")
+                self.assertFalse(data["all_requested_checks_passed"])
+
     def test_cli_default(self):
-        self.assertNotIn("target_compile", self.verify(enabled=False))
+        data = self.verify(enabled=False)
+        self.assertNotIn("target_compile", data)
+        self.assertEqual(data["check_statuses"]["target_compile"], "SKIPPED")
+        self.assertTrue(data["all_requested_checks_passed"])
 
     def test_missing(self):
         for hal in (True, False):
             data = self.verify(hal=hal)
             self.assertTrue(data["ok"], data)
             self.assertEqual(data["target_compile"]["status"], "toolchain_missing")
+            self.assertEqual(data["check_statuses"]["target_compile"], "UNAVAILABLE")
+            self.assertFalse(data["all_requested_checks_passed"])
             self.assertIn("未完成目标芯片交叉编译", data["target_compile"]["message"])
 
     def test_sdk_missing(self):
@@ -78,11 +101,15 @@ class TargetCompileTests(unittest.TestCase):
             data = self.verify("gcc", f"fatal error: {header}: No such file or directory", hal=True)
             self.assertTrue(data["ok"], data)
             self.assertEqual(data["target_compile"]["status"], "sdk_headers_missing")
+            self.assertEqual(data["check_statuses"]["target_compile"], "UNAVAILABLE")
+            self.assertFalse(data["all_requested_checks_passed"])
 
     def test_success(self):
         data = self.verify("arm-none-eabi-gcc")
         self.assertTrue(data["ok"])
         self.assertEqual(data["target_compile"]["status"], "compiled")
+        self.assertEqual(data["check_statuses"]["target_compile"], "PASS")
+        self.assertTrue(data["all_requested_checks_passed"])
 
     def test_failure(self):
         for hal in (False, True):
@@ -91,4 +118,6 @@ class TargetCompileTests(unittest.TestCase):
                 self.assertFalse(data["ok"])
                 self.assertEqual(data["verification_level"], "failed")
                 self.assertEqual(data["target_compile"]["status"], "compile_failed")
+                self.assertEqual(data["check_statuses"]["target_compile"], "FAIL")
+                self.assertFalse(data["all_requested_checks_passed"])
                 self.assertIn("TARGET_COMPILE_FAILED", str(data))

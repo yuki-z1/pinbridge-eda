@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 from .firmware.storage_and_gate import translate_drc_violations
+from .check_status import analysis_checks
 from .l4_pin_constraints import evaluate_l4_pin_constraints
 from .sch_layout_rules import (
     SCH_IN_TITLE_BLOCK_CODE, SCH_LABEL_OVERLAP_CODE, SCH_OUT_OF_FRAME_CODE, SCH_SYMBOL_OVERLAP_CODE,
@@ -32,6 +33,7 @@ _PCB_DEEP_HINTS = {
     "PCB_DECOUPLING_TOO_FAR": "确认电容服务的器件，将主控去耦电容靠近对应电源脚，缩短供电与回流环路。",
     "PCB_CRYSTAL_TOO_FAR": "将晶振与负载电容靠近主控时钟脚，缩短走线并避开干扰源。",
     "PCB_UNROUTED_NET": "核对断路网络的飞线端点与铺铜隔离，补全走线、过孔或热焊盘桥接，并在原生编辑器重跑飞线/连通性检查。",
+    "PCB_NPTH_COPPER_INTRUSION": "移开走线、焊盘或过孔，按板厂要求复核 NPTH 孔边到铜的净距及紧固件接触风险。",
     "PCB_DRILL_RING_RISK": "按板厂最小钻孔与焊环工艺核对过孔和金属化通孔尺寸，扩大外径或缩小孔径，避免破环与钻偏废板。",
 }
 _L4_HINTS = {
@@ -176,7 +178,9 @@ def build_repair_brief(
     ref = _text(mcu.get("designator"))
     p0 = _project_blockers(analysis, health)
     p1 = []
-    issues = (analysis.get("diagnostics") or {}).get("issues") or []
+    diagnostics = analysis.get("diagnostics")
+    issues = diagnostics.get("issues") if isinstance(diagnostics, dict) else None
+    issues = [i for i in issues if isinstance(i, dict)] if isinstance(issues, list) else []
     for level, dest in (("error", p0), ("warning", p1)):
         dest.extend(_diagnostic_items([i for i in issues if i.get("severity") == level], "diagnostics"))
 
@@ -184,9 +188,11 @@ def build_repair_brief(
     if not isinstance(l4, dict):
         l4 = evaluate_l4_pin_constraints(analysis.get("mcu"))
     for key, dest in (("errors", p0), ("warnings", p1)):
-        dest.extend(_pin_item(hit, ref) for hit in l4.get(key) or [])
+        hits = l4.get(key)
+        if isinstance(hits, list):
+            dest.extend(_pin_item(hit, ref) for hit in hits if isinstance(hit, dict))
 
-    if layout_check and layout_check.get("has_pcb") and not layout_check.get("pcb_skipped"):
+    if isinstance(layout_check, dict) and layout_check.get("has_pcb") and not layout_check.get("pcb_skipped"):
         if layout_check.get("render_failed"):
             p1.append({
                 "source": "pcb_layout", "code": "PCB_RENDER_FAILED",
@@ -194,7 +200,11 @@ def build_repair_brief(
                 "fix_hint_zh": "检查板图文件，重新渲染并在原生编辑器中复核。",
             })
         p1.extend(_diagnostic_items(layout_check.get("issues") or [], "pcb_layout"))
-        for issue in (layout_check.get("deep_check") or {}).get("issues") or []:
+        deep = layout_check.get("deep_check")
+        findings = deep.get("issues") if isinstance(deep, dict) else None
+        for issue in findings if isinstance(findings, list) else []:
+            if not isinstance(issue, dict):
+                continue
             dest = {"error": p0, "warning": p1}.get(issue.get("severity"))
             if dest is None:
                 continue
@@ -224,6 +234,7 @@ def build_repair_brief(
     ready = (not p0 and health.get("has_schematics") is not False
              and (analysis.get("component_count") or 0) > 0)
     return {
+        **analysis_checks({"l4_constraints": l4, **analysis}, layout_check),
         "status": "blocked" if p0 else "warning_only" if p1 else "pass",
         "ready_for_firmware": ready,
         "p0_count": len(p0), "p1_count": len(p1),

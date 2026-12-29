@@ -26,6 +26,9 @@
       summary.textContent = "最近 " + result.snapshot_count + " 轮 · P0 " + stats.initial_p0 + " → " +
         stats.final_p0 + " · P1 " + stats.initial_p1 + " → " + stats.final_p1 +
         " · 新增 " + stats.total_introduced + " 项 · 已解决 " + stats.total_resolved + " 项。静态检查不代表通电放行。";
+      if ((result.transitions || []).some(function (step) { return step.has_functional_regression; })) {
+        summary.textContent += " 检测到功能变化，请核对器件和网络连接（不计入 P0/P1）。";
+      }
       // Only the server-rendered chart, with escaped labels, is inserted here.
       box.innerHTML = result.svg;
     }).catch(function (error) {

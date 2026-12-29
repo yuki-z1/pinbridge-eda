@@ -313,7 +313,8 @@
 
   function pcbIssueCard(issue) {
     var active = S.pcbSelectedIssueIdx === issue.index;
-    var label = issue.code === "PCB_COMPONENT_OVERLAP_SUSPECT" ? "器件疑似重叠" :
+    var label = issue.code === "PCB_NPTH_COPPER_INTRUSION" ? "NPTH 孔边侵铜" :
+      issue.code === "PCB_COMPONENT_OVERLAP_SUSPECT" ? "器件疑似重叠" :
       (issue.code === "PCB_SILKSCREEN_ON_PAD" ? "丝印压焊盘" :
       (issue.code === "PCB_SILKSCREEN_OVERLAP" ? "丝印文字互叠" : issue.code));
     var targets = (issue.components || []).length ? issue.components : issue.targets;

@@ -36,6 +36,89 @@ class ConvergenceTests(unittest.TestCase):
         return self.save(name, dict(project_name="样机", repair_brief=dict(
             p0_blockers=p0, p1_warnings=p1, ready_for_firmware=not p0)))
 
+    def circuit(self, label, net="LED_R", refs=("U1", "R1", "D1"), peers=("R1", "D1"), **extra):
+        pin = dict(pin_num="7", pin_name="PA0", net=net, role="GPIO")
+        pins = [dict(pin, designator="U1")] + [dict(designator=r, pin_num="1") for r in peers]
+        data = dict(mcu=dict(designator="U1", name="MCU", pins=[pin]),
+                    components=[dict(designator=r, x=len(label)) for r in refs],
+                    nets={net: dict(pins=pins)}, diagnostics=dict(issues=[]), component_count=len(refs))
+        return self.save(label, dict(data, **extra))
+
+    def test_replaced_component_and_mcu_with_unchanged_totals(self):
+        a = self.circuit("old")
+        b = self.circuit("new", refs=("U1", "R2", "D1"), peers=("R2", "D1"),
+                         mcu=dict(designator="U2", name="OTHER"))
+        report = analyze_convergence([a, b])
+        step, = report["transitions"]
+        self.assertTrue(step["has_functional_regression"])
+        self.assertFalse(step["has_regression"])
+        self.assertEqual((step["p0_delta"], step["p1_delta"]), (0, 0))
+        changes = {c["kind"]: c for c in step["functional_changes"]}
+        self.assertEqual(changes["removed_components"]["items"], ["R1"])
+        self.assertIn("mcu_changed", changes)
+
+    def test_nc_and_disconnected_pin(self):
+        for net in ("NC", "DNC", "NC_TEST", "TEST_NC", ""):
+            r = analyze_convergence([self.circuit("a"), self.circuit("b", net=net)])
+            step, = r["transitions"]
+            self.assertTrue(step["has_functional_regression"])
+            changes = {c["kind"]: c for c in step["functional_changes"]}
+            self.assertEqual(changes["disconnected_mcu_pins"]["items"], ["7"])
+            self.assertIn("signal_count_decreased", changes)
+
+    def test_peripheral_loss_with_mcu_still_connected(self):
+        for net in ("RENAME", "LED_R"):
+            r = analyze_convergence([self.circuit("old"), self.circuit("new", net, peers=("R1",))])
+            step, = r["transitions"]
+            self.assertTrue(step["has_functional_regression"])
+            change, = step["functional_changes"]
+            self.assertEqual(change["kind"], "net_endpoint_lost")
+            self.assertEqual(change["endpoints"], ["D1.1", "R1.1", "U1.7"])
+            self.assertTrue(r["converged"])
+        out = self.root / "artifacts"
+        write_convergence_artifacts(r, out)
+        for filename in ("convergence.md", "convergence.svg"):
+            text = (out / filename).read_text("utf-8")
+            self.assertIn("功能变化", text)
+            self.assertNotRegex(text, "NaN|Infinity")
+        ET.parse(out / "convergence.svg")
+
+    def test_rename_protection_and_layout_only(self):
+        paths = [self.circuit("a"), self.circuit("move", traces=[1], clearance_mil=8),
+                 self.circuit("rename", "RENAMED"),
+                 self.circuit("add", "NEW", refs=("U1", "D1", "R1", "C1"), peers=("D1", "C1", "R1")),
+                 self.empty]
+        for step in analyze_convergence(paths)["transitions"]:
+            self.assertFalse(step["has_functional_regression"])
+            self.assertEqual(step["functional_changes"], [])
+
+    def test_saved_summary_redaction_and_split_net(self):
+        def saved(label, nets):
+            return self.save(label, dict(diagnostics=dict(issues=[]), topology_summary=dict(
+                mcu_name=str(self.private), net_endpoints=nets)))
+        a = saved("a", {"A": ["U1.7", "D1.1"]})
+        b = saved("b", {"B": ["D1.1"], "C": ["U1.7"]})
+        r = analyze_convergence([a, b])
+        self.assertNotIn(str(self.private), str(r["snapshots"][0]["topology_summary"]))
+        self.assertEqual(r["transitions"][0]["functional_changes"][0]["kind"], "net_endpoint_lost")
+
+    def test_compact_peers(self):
+        def saved(label, peers):
+            pin = dict(pin_num=7, net="LED", peers=peers)
+            return self.save(label, dict(compact=dict(mcu=dict(designator="U1", pins=[pin]),
+                                                      diagnostics=dict(issues=[]))))
+        r = analyze_convergence([saved("a", ["R1(4.7k).1:A"]), saved("b", [])])
+        change, = r["transitions"][0]["functional_changes"]
+        self.assertEqual(change["endpoints"], ["R1.1", "U1.7"])
+
+    def test_project_keeps_non_mcu_endpoints(self):
+        p = EXAMPLES / "01_normal_stm32_board"
+        r = analyze_convergence([p, p])
+        summary = r["snapshots"][0]["topology_summary"]
+        self.assertEqual(len(summary["component_designators"]), 21)
+        self.assertGreaterEqual(len(summary["net_endpoints"]["LED_KATHODE"]), 2)
+        self.assertFalse(r["transitions"][0]["has_functional_regression"])
+
     def test_invalid_inputs(self):
         for paths in ([], [self.empty], None, str(self.empty), [self.empty, 3],
                       [self.empty, self.root / "missing"]):

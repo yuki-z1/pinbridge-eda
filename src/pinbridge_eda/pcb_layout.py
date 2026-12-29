@@ -781,8 +781,11 @@ def _geometry(layout, records, comp=None):
                     continue
                 hw = num(hole.get("width", d.get("holeDiameter")))
                 hh = num(hole.get("height")) or hw
-                w = num(pad.get("width", d.get("viaDiameter"))) or hw
-                h = num(pad.get("height")) or w
+                # No separate HOLE record schema in the supported fixtures.
+                raw_w = num(pad.get("width", d.get("viaDiameter")))
+                raw_h = num(pad.get("height"))
+                w = raw_w or hw
+                h = raw_h or w
                 points = _path(pad.get("points"))
                 if points and (not all(_safe_coord(v) for p in points for v in p) or not _has_area(points)):
                     continue
@@ -793,7 +796,13 @@ def _geometry(layout, records, comp=None):
                 if shape in ("CIRCLE", "ELLIPSE", "ROUND"):
                     a, b = _rotate(1, 0, angle)
                     bbox = _expand(_box([(x,y)]), math.hypot(a*w,b*h)/2, math.hypot(b*w,a*h)/2)
+                for flag in ("plated", "isPlated"):
+                    if flag in d or flag in pad:
+                        g[flag] = d.get(flag, pad.get(flag))
+                if str(d.get("padType") or "").upper() == "NPTH":
+                    shape = "NPTH"
                 g.update(cx=x, cy=y, width=w, height=h, angle=angle, bbox=bbox,
+                         raw_pad_width=raw_w, raw_pad_height=raw_h,
                          net=str(d.get("netName") or d.get("padNet") or d.get("net") or "").strip(),
                          num=str(d.get("num", "")), padType=shape, points=points,
                          radius=num(pad.get("radius")), hole=hole, hole_width=hw, hole_height=hh,
@@ -1433,7 +1442,8 @@ def inspect_and_render_pcb_layout(
         opens = [item for item in deep["issues"] if item["code"] == "PCB_UNROUTED_NET"]
         ratsnest = [wire for issue in opens for wire in _ratsnest_wires(issue)]
         if layout["has_pcb"]:
-            for tag, issues in (("clearance", risks), ("unrouted", opens)):
+            holes = [item for item in deep["issues"] if item["code"] == "PCB_NPTH_COPPER_INTRUSION"]
+            for tag, issues in (("clearance", risks), ("unrouted", opens), ("npth", holes)):
                 for idx, issue in enumerate(issues[:4], 1):
                     path = Path(out_dir) / f"crop_deep_{idx}_{tag}.svg"
                     _guard_output_path(path)
