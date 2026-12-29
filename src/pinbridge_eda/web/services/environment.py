@@ -14,7 +14,12 @@ from typing import Any
 
 from pinbridge_eda.cli_probe import find_lceda_cli, run_cli_command
 from pinbridge_eda.eda_bridge import LcedaBridgeError, find_matching_session, list_sessions
-from pinbridge_eda.epro2_loader import Epro2FormatError, MAX_EPRO2_ARCHIVE_BYTES, is_epro2_path
+from pinbridge_eda.epro2_loader import (
+    Epro2FormatError,
+    MAX_EPRO2_ARCHIVE_BYTES,
+    is_epro2_path,
+    raise_if_legacy_project_path,
+)
 from pinbridge_eda.firmware.storage_and_gate import _path_is_link_or_junction
 from pinbridge_eda.llm_client import MULTIMODAL_NOT_EXECUTED_NOTICE_ZH, NON_MULTIMODAL_NOTICE_ZH
 from pinbridge_eda.verifier import _detect_c_compiler
@@ -51,6 +56,9 @@ def validate_project_path(path_str: str) -> Path:
         raise ValueError("工程路径不能是符号链接或目录联接")
     if not target.exists():
         raise FileNotFoundError(f"工程路径不存在: {target}")
+
+    if target.is_file():
+        raise_if_legacy_project_path(target)
 
     if target.is_file() and service_function(is_epro2_path)(target):
         file_size = target.stat().st_size

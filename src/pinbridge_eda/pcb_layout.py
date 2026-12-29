@@ -14,7 +14,14 @@ from .eprj3_parser import (
     _rank_active_boards, _parse_log_pages,
     _strip_inner_line, _to_float as num,
 )
-from .epro2_loader import _footprint_uuid, _load_json, is_epro2_path, is_legacy_epro_path, open_epro2_as_eprj3_dir
+from .epro2_loader import (
+    _footprint_uuid,
+    _load_json,
+    is_epro2_path,
+    is_legacy_epro_path,
+    open_epro2_as_eprj3_dir,
+    raise_if_legacy_project_path,
+)
 from .llm_client import resolve_model_vision_capability
 from .firmware.storage_and_gate import _guard_output_path
 
@@ -579,6 +586,7 @@ def _board_filter(profile, board, root: Path) -> set[str] | None:
 
 
 def extract_pcb_layout(project_path: str | Path, board: str | None = None) -> dict[str, Any]:
+    raise_if_legacy_project_path(project_path)
     if is_epro2_path(project_path) or is_legacy_epro_path(project_path):
         with open_epro2_as_eprj3_dir(project_path) as directory:
             return extract_pcb_layout(directory, board)

@@ -2805,6 +2805,122 @@ class TestTopologyEngine(unittest.TestCase):
         self.assertTrue(_is_esp_chip_enable_pin("EN", "ESP32-S3"))
         self.assertTrue(_is_esp_chip_enable_pin("EN/CHIP_PU", "ESP32-S3"))
 
+    def test_stc12_part_id_recovery_and_buzzer_not_crystal(self):
+        """端到端合成板：空 name 回退 partId 命中增强型 STC L4，蜂鸣器不误判 CRYSTAL，真晶振保持 CRYSTAL。"""
+        import json
+        import tempfile
+        from pathlib import Path
+        from pinbridge_eda.l4_pin_constraints import evaluate_l4_pin_constraints
+        from pinbridge_eda.topology_engine import analyze_project
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "stc12_buzzer_demo"
+            (proj / "sch" / "Main").mkdir(parents=True, exist_ok=True)
+            (proj / "Stc12Buzzer.eprj3").write_text(json.dumps({"name": "Stc12Buzzer"}), encoding="utf-8")
+            lines = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_mcu"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"title":"MCU","docType":2}|',
+                '{"type":"PIN","ticket":3,"id":"mp1"}||{"x":0,"y":0}|',
+                '{"type":"ATTR","ticket":4,"id":"ma1"}||{"parentId":"mp1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":5,"id":"ma2"}||{"parentId":"mp1","key":"Pin Name","value":"P1.0"}|',
+                '{"type":"PIN","ticket":6,"id":"mp2"}||{"x":0,"y":10}|',
+                '{"type":"ATTR","ticket":7,"id":"ma3"}||{"parentId":"mp2","key":"Pin Number","value":"2"}|',
+                '{"type":"ATTR","ticket":8,"id":"ma4"}||{"parentId":"mp2","key":"Pin Name","value":"P1.1"}|',
+                '{"type":"PIN","ticket":9,"id":"mp3"}||{"x":0,"y":20}|',
+                '{"type":"ATTR","ticket":10,"id":"ma5"}||{"parentId":"mp3","key":"Pin Number","value":"3"}|',
+                '{"type":"ATTR","ticket":11,"id":"ma6"}||{"parentId":"mp3","key":"Pin Name","value":"P1.2"}|',
+                '{"type":"PIN","ticket":12,"id":"mp4"}||{"x":0,"y":30}|',
+                '{"type":"ATTR","ticket":13,"id":"ma7"}||{"parentId":"mp4","key":"Pin Number","value":"4"}|',
+                '{"type":"ATTR","ticket":14,"id":"ma8"}||{"parentId":"mp4","key":"Pin Name","value":"P1.3"}|',
+                '{"type":"PIN","ticket":15,"id":"mp5"}||{"x":0,"y":40}|',
+                '{"type":"ATTR","ticket":16,"id":"ma9"}||{"parentId":"mp5","key":"Pin Number","value":"5"}|',
+                '{"type":"ATTR","ticket":17,"id":"ma10"}||{"parentId":"mp5","key":"Pin Name","value":"P3.0"}|',
+                '{"type":"PIN","ticket":18,"id":"mp6"}||{"x":0,"y":50}|',
+                '{"type":"ATTR","ticket":19,"id":"ma11"}||{"parentId":"mp6","key":"Pin Number","value":"6"}|',
+                '{"type":"ATTR","ticket":20,"id":"ma12"}||{"parentId":"mp6","key":"Pin Name","value":"P3.1"}|',
+                '{"type":"PIN","ticket":21,"id":"mp7"}||{"x":0,"y":60}|',
+                '{"type":"ATTR","ticket":22,"id":"ma13"}||{"parentId":"mp7","key":"Pin Number","value":"7"}|',
+                '{"type":"ATTR","ticket":23,"id":"ma14"}||{"parentId":"mp7","key":"Pin Name","value":"P5.4"}|',
+                '{"type":"PIN","ticket":24,"id":"mp8"}||{"x":0,"y":70}|',
+                '{"type":"ATTR","ticket":25,"id":"ma15"}||{"parentId":"mp8","key":"Pin Number","value":"8"}|',
+                '{"type":"ATTR","ticket":26,"id":"ma16"}||{"parentId":"mp8","key":"Pin Name","value":"P1.4"}|',
+                '{"type":"DOCHEAD","ticket":27}||{"docType":"SYMBOL","uuid":"sym_2pin"}|',
+                '{"type":"META","ticket":28,"id":"META"}||{"title":"2PIN","docType":2}|',
+                '{"type":"PIN","ticket":29,"id":"tp1"}||{"x":0,"y":0}|',
+                '{"type":"ATTR","ticket":30,"id":"ta1"}||{"parentId":"tp1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":31,"id":"ta2"}||{"parentId":"tp1","key":"Pin Name","value":"1"}|',
+                '{"type":"PIN","ticket":32,"id":"tp2"}||{"x":10,"y":0}|',
+                '{"type":"ATTR","ticket":33,"id":"ta3"}||{"parentId":"tp2","key":"Pin Number","value":"2"}|',
+                '{"type":"ATTR","ticket":34,"id":"ta4"}||{"parentId":"tp2","key":"Pin Name","value":"2"}|',
+                '{"type":"DOCHEAD","ticket":35}||{"docType":"SCH_PAGE"}|',
+                '{"type":"META","ticket":36,"id":"META"}||{"title":"P1"}|',
+                # 主控 Name / DeviceName 均为空，partId 携带 STC12C5A60S2-35I-PDIP40.1
+                '{"type":"COMPONENT","ticket":40,"id":"u1"}||{"x":100,"y":100,"partId":"STC12C5A60S2-35I-PDIP40.1"}|',
+                '{"type":"ATTR","ticket":41,"id":"u1d"}||{"parentId":"u1","key":"Designator","value":"U1"}|',
+                '{"type":"ATTR","ticket":42,"id":"u1n"}||{"parentId":"u1","key":"Name","value":""}|',
+                '{"type":"ATTR","ticket":43,"id":"u1dn"}||{"parentId":"u1","key":"DeviceName","value":"{\\"name\\":\\"\\"}"}|',
+                '{"type":"ATTR","ticket":44,"id":"u1s"}||{"parentId":"u1","key":"Symbol","value":"sym_mcu"}|',
+                # BZ1 有源蜂鸣器 2.6kHz
+                '{"type":"COMPONENT","ticket":50,"id":"bz1"}||{"x":300,"y":100}|',
+                '{"type":"ATTR","ticket":51,"id":"bz1d"}||{"parentId":"bz1","key":"Designator","value":"BZ1"}|',
+                '{"type":"ATTR","ticket":52,"id":"bz1n"}||{"parentId":"bz1","key":"Name","value":"2.6kHz"}|',
+                '{"type":"ATTR","ticket":53,"id":"bz1s"}||{"parentId":"bz1","key":"Symbol","value":"sym_2pin"}|',
+                # LS1 有源蜂鸣器 2.7kHz
+                '{"type":"COMPONENT","ticket":55,"id":"ls1"}||{"x":300,"y":110}|',
+                '{"type":"ATTR","ticket":56,"id":"ls1d"}||{"parentId":"ls1","key":"Designator","value":"LS1"}|',
+                '{"type":"ATTR","ticket":57,"id":"ls1n"}||{"parentId":"ls1","key":"Name","value":"有源蜂鸣器 2.7kHz"}|',
+                '{"type":"ATTR","ticket":58,"id":"ls1s"}||{"parentId":"ls1","key":"Symbol","value":"sym_2pin"}|',
+                # Y1 32.768kHz 真晶振
+                '{"type":"COMPONENT","ticket":60,"id":"y1"}||{"x":300,"y":120}|',
+                '{"type":"ATTR","ticket":61,"id":"y1d"}||{"parentId":"y1","key":"Designator","value":"Y1"}|',
+                '{"type":"ATTR","ticket":62,"id":"y1n"}||{"parentId":"y1","key":"Name","value":"32.768kHz"}|',
+                '{"type":"ATTR","ticket":63,"id":"y1s"}||{"parentId":"y1","key":"Symbol","value":"sym_2pin"}|',
+                # Y2 11.0592MHz 真晶振
+                '{"type":"COMPONENT","ticket":65,"id":"y2"}||{"x":300,"y":130}|',
+                '{"type":"ATTR","ticket":66,"id":"y2d"}||{"parentId":"y2","key":"Designator","value":"Y2"}|',
+                '{"type":"ATTR","ticket":67,"id":"y2n"}||{"parentId":"y2","key":"Name","value":"11.0592MHz"}|',
+                '{"type":"ATTR","ticket":68,"id":"y2s"}||{"parentId":"y2","key":"Symbol","value":"sym_2pin"}|',
+                # 导线：P1.0->BZ1, P1.1->LS1, P1.2->Y1, P1.3->Y2
+                '{"type":"WIRE","ticket":70,"id":"w1"}||{}|',
+                '{"type":"LINE","ticket":71,"id":"l1"}||{"lineGroup":"w1","startX":100,"startY":100,"endX":300,"endY":100}|',
+                '{"type":"ATTR","ticket":72,"id":"wa1"}||{"parentId":"w1","key":"NET","value":"BEEP_A"}|',
+                '{"type":"WIRE","ticket":73,"id":"w2"}||{}|',
+                '{"type":"LINE","ticket":74,"id":"l2"}||{"lineGroup":"w2","startX":100,"startY":110,"endX":300,"endY":110}|',
+                '{"type":"ATTR","ticket":75,"id":"wa2"}||{"parentId":"w2","key":"NET","value":"BEEP_B"}|',
+                '{"type":"WIRE","ticket":76,"id":"w3"}||{}|',
+                '{"type":"LINE","ticket":77,"id":"l3"}||{"lineGroup":"w3","startX":100,"startY":120,"endX":300,"endY":120}|',
+                '{"type":"ATTR","ticket":78,"id":"wa3"}||{"parentId":"w3","key":"NET","value":"RTC_A"}|',
+                '{"type":"WIRE","ticket":79,"id":"w4"}||{}|',
+                '{"type":"LINE","ticket":80,"id":"l4"}||{"lineGroup":"w4","startX":100,"startY":130,"endX":300,"endY":130}|',
+                '{"type":"ATTR","ticket":81,"id":"wa4"}||{"parentId":"w4","key":"NET","value":"XTAL_A"}|',
+                '{"type":"WIRE","ticket":82,"id":"w5"}||{}|',
+                '{"type":"LINE","ticket":83,"id":"l5"}||{"lineGroup":"w5","startX":100,"startY":140,"endX":150,"endY":140}|',
+                '{"type":"ATTR","ticket":84,"id":"wa5"}||{"parentId":"w5","key":"NET","value":"IO_P30"}|',
+            ]
+            (proj / "sch" / "Main" / "P1.esch2").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            res = analyze_project(proj, include_layout_preview=False, include_review_summary=True)
+            mcu = res["mcu"]
+            self.assertIsNotNone(mcu)
+            self.assertEqual(mcu["name"], "STC12C5A60S2-35I-PDIP40")
+            l4 = evaluate_l4_pin_constraints(mcu)
+            self.assertEqual(l4["profile_id"], "stc8h_stc32g")
+            self.assertIn("ISP_PIN_REPURPOSED", {w["code"] for w in l4["warnings"]})
+
+            cats = {item["designator"]: item["category"] for item in res["key_components"]}
+            self.assertEqual(cats.get("BZ1"), "BUZZER")
+            self.assertEqual(cats.get("LS1"), "BUZZER")
+            self.assertEqual(cats.get("Y1"), "CRYSTAL")
+            self.assertEqual(cats.get("Y2"), "CRYSTAL")
+
+            pins_by_name = {p["pin_name"]: p for p in mcu["pins"]}
+            for bz_pin in ("P1.0", "P1.1"):
+                self.assertEqual(pins_by_name[bz_pin]["role"], "GPIO")
+                self.assertTrue(pins_by_name[bz_pin]["software_gpio"])
+            for xtal_pin in ("P1.2", "P1.3"):
+                self.assertEqual(pins_by_name[xtal_pin]["role"], "CLOCK")
+                self.assertFalse(pins_by_name[xtal_pin]["software_gpio"])
+
 
 if __name__ == "__main__":
     unittest.main()

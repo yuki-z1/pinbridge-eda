@@ -12,9 +12,9 @@
 
 样例 01 当前 V3 强门禁按量评测从原始 `.esch2` 到紧凑模型 Prompt 为 `77,437 → 3,742 chars`，缩减 `95.2%`（2026-12-12 历史基线 `2,784 chars / 96.4%` 已归档至 [benchmarks/results/archive_20261212_pre_v3_report.md](../benchmarks/results/archive_20261212_pre_v3_report.md)）。CLI `--compact --json` 含元信息，须另按相同单位比较字符数或字节数。
 
-38 个模块共 839 项单测，全量验收目标为 **`839/839`**（0 failure / 0 error）。Pages 展台页脚与 README 同步显示全量计数。
+38 个模块共 844 项单测，全量验收目标为 **`844/844`**（0 failure / 0 error）。Pages 展台页脚与 README 同步显示全量计数。
 
-套件覆盖固件生成与校验 57 项及结构守卫 4 项、核心层红队回归 53 项（棒 7：`test_v3_redteam_regressions.py`）、拓扑引擎 46 项及结构守卫 1 项、跨芯片校验边界 39 项、接口与服务层红队回归 37 项（棒 9：`test_v3_redteam_surface_regressions.py`）、L4 硬件引脚约束 38 项、网页工作台 52 项、服务结构 4 项与前端结构 8 项、PCB 布局、真实边界与深度体检 26+14+77 项、对抗与 V3 Fuzz 回归 21+9 项、CLI 与 `doctor` 21+2 项、目标编译 8 项（`test_target_compile.py`）、语义 Diff 20 项、`.eprj3` 解析 19 项、独立 HAL 适配 16 项、连接预演 20 项、原理图图面 24 项、离线原理图 SVG 渲染 25 项（`test_sch_render.py`）、晶体管开关极性与 STC51 关断电平 14 项（`test_polarity_lowside_drive.py`）、Pages 展台 22 项、引脚确认持久化 12 项、客户端桥接与探针 11+11 项、样例与评测 11 项、真实开源大板离线合成回归 10 项（棒 11：`test_real_board_regressions.py`）、MCP 8 项、跨芯片样例 3 项、画板返工单与链接保护 28 项、一键多模态双图审板包 16 项（`test_review_pack.py`）、打包与桥接壳 6 项及扩展广场适配器、内置面板与离线打包 46 项。
+套件覆盖固件生成与校验 57 项及结构守卫 4 项、核心层红队回归 53 项（棒 7：`test_v3_redteam_regressions.py`）、拓扑引擎 47 项及结构守卫 1 项、跨芯片校验边界 39 项、接口与服务层红队回归 37 项（棒 9：`test_v3_redteam_surface_regressions.py`）、L4 硬件引脚约束 38 项、网页工作台 53 项、服务结构 4 项与前端结构 8 项、PCB 布局、真实边界与深度体检 26+14+77 项、对抗与 V3 Fuzz 回归 21+9 项、CLI 与 `doctor` 21+2 项、目标编译 8 项（`test_target_compile.py`）、语义 Diff 20 项、`.eprj3` 解析 21 项、独立 HAL 适配 16 项、连接预演 20 项、原理图图面 24 项、离线原理图 SVG 渲染 25 项（`test_sch_render.py`）、晶体管开关极性与 STC51 关断电平 14 项（`test_polarity_lowside_drive.py`）、Pages 展台 22 项、引脚确认持久化 12 项、客户端桥接与探针 11+11 项、样例与评测 11 项、真实开源大板离线合成回归 10 项（棒 11：`test_real_board_regressions.py`）、MCP 9 项、跨芯片样例 3 项、画板返工单与链接保护 28 项、一键多模态双图审板包 16 项（`test_review_pack.py`）、打包与桥接壳 6 项及扩展广场适配器、内置面板与离线打包 46 项。
 
 工作台前端由 7 个平铺功能脚本和最后加载的 `app.js` 组成。`test_web_frontend_structure.py` 检查脚本顺序、文件行数、DOM 钩子、`window.PinBridgeUI` 导出和打包范围。CI 对每个脚本执行 `node --check`，发布流程逐项核对 wheel 与安装目录中的静态资源。
 
@@ -214,7 +214,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -p "test_*.py" -v
 
 只读差异探针以 `lceda-pro 4.1.128` 的 **16 条帮助记录（含 15 条命令/子命令与 `--mcp` 全局选项帮助，全局选项共 3 个：`--help`、`--search`、`--mcp`）** 为历史基准。`pinbridge-probe --snapshot-cli` 采集帮助快照，`pinbridge-probe --diff-snapshot OLD` 对比当前 CLI，追加 `--new-snapshot NEW` 可离线对比两份快照。探针不预设通信协议。
 
-CLI 与 Web 双入口已验证 `.epro2` / `.epru` 原包直读、Zip Slip 路径穿越防护与异常处理。加密包返回 `EPRO2_ENCRYPTED`，损坏包返回 `EPRO2_CORRUPTED`，旧版 V2 `.epro` 返回 `LEGACY_EPRO_UNSUPPORTED`。
+CLI 与 Web 双入口已验证 `.epro2` / `.epru` 原包直读、Zip Slip 路径穿越防护与异常处理。加密包返回 `EPRO2_ENCRYPTED`，损坏包返回 `EPRO2_CORRUPTED`，旧版 V2 `.epro` 返回 `LEGACY_EPRO_UNSUPPORTED`，旧版 V2 本地单文件 `.eprj2` 返回 `LEGACY_EPRJ2_UNSUPPORTED`（CLI / MCP / Web 三端透出导出 `.epro2` 指引）。
 
 `pcb-view` 离线渲染 PCB 2D SVG 实图，按坐标初筛同面重叠与丝印压焊盘。Web 工作台可查看整板与局部异常裁剪图。模型支持看图但本轮未执行 AI 实图复核时显示 `info` 横幅，不支持或能力未知时显示 `warn`。生成 SVG 不代表 AI 已视觉复核，几何初筛后仍需原生 DRC 与人工图面复核。
 

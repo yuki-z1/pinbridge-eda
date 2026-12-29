@@ -31,7 +31,7 @@ class TestL4Profiles(unittest.TestCase):
             "stm32g0": ("STM32G030", "STM32G031", "STM32G070", "STM32G071", "STM32G0B1"),
             "stm32f4": ("STM32F407",), "stm32h7": ("STM32H743",),
             "ti_mspm0": ("MSPM0G3507", "MSPM0L1306"), "at32f4xx": ("AT32F435",),
-            "stc8h_stc32g": ("STC8H 8051", "STC32G", "STC8G", "STC8A"),
+            "stc8h_stc32g": ("STC8H 8051", "STC12C5A60S2", "STC15W4K32S4", "STC32G", "STC8G", "STC8A"),
             "ch32v00x": tuple(f"CH32V00{n}" for n in range(2, 8)),
             "ch32v103": ("CH32V103C8T6",), "ch32v30x": ("CH32V303", "CH32V305", "CH32V307", "CH32V308"),
             "esp32_s2": ("ESP32-S2", "ESP32_S2", "ESP32 S2", "ESP32S2"),
@@ -540,7 +540,9 @@ class TestElectricalReview(unittest.TestCase):
                 self.clean(chip, pin, software_gpio=True)
 
     def test_stc_isp_reset_and_no_legacy_p0_rule(self):
-        for chip in ("STC8H", "STC32G", "STC8A", "STC8G"):
+        self.assertEqual(len(list_supported_l4_profiles()), 25)
+        for chip in ("STC8H", "STC12C5A60S2", "STC15W4K32S4", "STC32G", "STC8A", "STC8G"):
+            self.assertEqual(detect_mcu_constraint_profile(chip)["profile_id"], "stc8h_stc32g", chip)
             for pin in ("P3.0/RXD", "P3.1"):
                 hit = self.warning(chip, pin, "ISP_PIN_REPURPOSED")
                 self.assertIn("隔离", hit["message_zh"])

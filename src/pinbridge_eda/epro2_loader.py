@@ -47,9 +47,32 @@ def is_epro2_path(path: str | Path) -> bool:
     return Path(path).suffix.lower() in {".epro2", ".epru"}
 
 
+LEGACY_EPRO_MESSAGE = (
+    "检测到旧版嘉立创专业版 V2 .epro 文件，当前仅支持 V3/V4 .eprj3 文件夹与 .epro2 工程包，"
+    "请在嘉立创 EDA 专业版中另存为 .epro2 或 .eprj3 后重试。"
+)
+LEGACY_EPRJ2_MESSAGE = (
+    "检测到嘉立创专业版本地单文件 .eprj2（SQLite 格式），当前仅支持 .eprj3 工程文件夹与 .epro2/.epru 归档包；"
+    "请在嘉立创 EDA 专业版中执行“文件 → 导出 → 嘉立创EDA(专业版)工程（.epro2）”后重试。"
+)
+
+
 def is_legacy_epro_path(path: str | Path) -> bool:
     """判断路径后缀是否为旧版 V2 单文件 .epro（不区分大小写）。"""
     return Path(path).suffix.lower() == ".epro"
+
+
+def is_legacy_eprj2_path(path: str | Path) -> bool:
+    """判断路径后缀是否为旧版 V2 本地 SQLite 单文件 .eprj2（不区分大小写）。"""
+    return Path(path).suffix.lower() == ".eprj2"
+
+
+def raise_if_legacy_project_path(path: str | Path) -> None:
+    """拦截不支持的旧版 .epro / .eprj2 单文件并抛出带人话指引的结构化异常。"""
+    if is_legacy_epro_path(path):
+        raise Epro2FormatError(LEGACY_EPRO_MESSAGE, code="LEGACY_EPRO_UNSUPPORTED")
+    if is_legacy_eprj2_path(path):
+        raise Epro2FormatError(LEGACY_EPRJ2_MESSAGE, code="LEGACY_EPRJ2_UNSUPPORTED")
 
 
 def _load_json(text: str) -> Any:
@@ -762,6 +785,7 @@ def unpack_epru_text_to_eprj3_dir(
 def open_epro2_as_eprj3_dir(archive_path: str | Path) -> Iterator[Path]:
     """在系统临时目录安全展开 .epro2 / .epru 工程并托管自动清理。"""
     target = Path(archive_path)
+    raise_if_legacy_project_path(target)
     if not target.is_file():
         raise FileNotFoundError(f"工程文件不存在: {target}")
 

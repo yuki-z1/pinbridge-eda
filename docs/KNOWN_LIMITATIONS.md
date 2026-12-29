@@ -9,6 +9,7 @@
 | `.eprj3` 文件夹或索引 | 需要同目录的 `sch/` 和原理图页。孤立索引无法恢复完整网表。 |
 | `.epro2` / `.epru` | 离线解包可读的工程归档。加密或损坏时请重新导出无密码工程。 |
 | 旧版 `.epro1` / `.epro` | 不解析、不转换。遇到阻断提示请用原编辑器另存为支持的格式。专用错误码 `LEGACY_EPRO_UNSUPPORTED` 仅匹配 `.epro`。 |
+| 旧版 `.eprj2`（SQLite 单文件） | 不解析、不转换。CLI / MCP / Web 统一返回 `LEGACY_EPRJ2_UNSUPPORTED` 并提示导出 `.epro2` 后重试。 |
 | 加密数据、未公开的私有二进制格式 | 不支持。改扩展名无法转换内容。 |
 
 ## 五套 HAL 的验证范围
@@ -39,14 +40,14 @@
 | STM32 通用、G0、F1、F4、H7 | 核对调试口、启动选项与专用脚。F1 重点核对 PC13–PC15 弱驱动、PB2/BOOT1 和默认 JTAG。G0 的 PA14 合并提示 SWCLK 和 BOOT0 风险。 |
 | GD32F30x、GD32F4xx、AT32F4xx、TI MSPM0 | 分别核对调试与启动脚。MSPM0 需确认 BSL 调用配置。 |
 | CH32V 通用、V00x、V103、V30x | V00x 重点核对 PD1/SWIO 和复位通路，V203 沿用通用规则。 |
-| STC89/8051、STC8H/G/A 与 STC32G、ATmega328 系列 | 核对 ISP 下载负载、复位配置或熔丝。传统 8051 的 P0 上拉提醒不套用于 STC8 或 STC32G。 |
+| STC89/8051、STC8H/G/A、STC12/15 与 STC32G、ATmega328 系列 | 核对 ISP 下载负载、复位配置或熔丝。`STC12`/`STC15` 并入 `stc8h_stc32g` 规则集（保持 25 个具名家族），传统 8051 的 P0 上拉提醒不套用于 STC8、STC12/15 或 STC32G。 |
 | RP2040/RP2350、nRF52 | 分别核对 QSPI/ADC 和 NFC/复位脚复用。 |
 
 ESP32-H2 的 GPIO2 在[旧版 ESP-IDF 文档](https://docs.espressif.com/projects/esp-idf/en/v5.1/esp32h2/api-reference/peripherals/gpio.html)中列为 Strapping 脚，[系列数据手册](https://documentation.espressif.com/esp32-h2_datasheet_en.pdf)的启动配置表仅列 GPIO8、GPIO9、GPIO25。GPIO2 保留浮空偏置核查提醒，请按芯片版本确认。
 
 STM32、GD32、AT32、CH32V、MSPM0 的 5 V 外部上拉提醒依赖 `drive_hints`。请按封装、供电域和工作模式核对耐压标记及掉电倒灌风险，尤其注意 STM32H7 的 FT/TT/TT_a 与 VDD 域。没有告警也不能推定耐压。
 
-当前[全量回归](acceptance_matrix.md)共 839 项单测，具体料号和实板验证范围仍以上述记录为准。
+当前[全量回归](acceptance_matrix.md)共 844 项单测，具体料号和实板验证范围仍以上述记录为准。
 
 ## 多模型评测如何计数
 

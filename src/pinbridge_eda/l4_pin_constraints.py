@@ -317,8 +317,8 @@ _FAMILY_PROFILES: tuple[tuple[re.Pattern[str], _McuFamilyProfile], ...] = (
         "ch32v", "CH32V RISC-V 通用规则集（SWD/BOOT0）",
         swd_re=_PA13_PA14_RE, boot_re=_BOOT0_PIN_RE, pullup_check=_FT_CHECK,
     )),
-    (re.compile("STC(?:8[HGA]|32G)"), _McuFamilyProfile(
-        "stc8h_stc32g", "STC8H/G/A 与 STC32G 规则集（串口 ISP / P5.4 复位复用）",
+    (re.compile("STC(?:8[HGA]|12|15|32G)"), _McuFamilyProfile(
+        "stc8h_stc32g", "STC8H/G/A、STC12/15 与 STC32G 规则集（串口 ISP / P5.4 复位复用）",
         dedicated_re=_pin_pattern("N?RST"), port_alias_re=_pin_pattern(r"P[0-7][._][0-7]"),
         mux_rules=(
             _MuxRule(_pin_pattern(r"P3[._][01]"), ("UART",), "ISP_PIN_REPURPOSED",

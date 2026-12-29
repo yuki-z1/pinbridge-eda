@@ -400,10 +400,25 @@ def _is_esp_chip_enable_pin(pin_name: str, mcu_name: str = "") -> bool:
     return False
 
 
+_BUZZER_DES_RE = re.compile(r"^(?:BZ|BUZ|BUZZER|LS|SPK|SPEAKER)(?:\d|_|$)", re.IGNORECASE)
+_BUZZER_TEXT_KEYWORDS = ("BUZZER", "SPEAKER", "蜂鸣器", "扬声器")
+
+
+def _is_buzzer_or_speaker(designator: str, name: str = "", extra_text: str = "") -> bool:
+    """判断器件是否为蜂鸣器/扬声器，防止带频率标注（如 2.6kHz）误归类为晶振。"""
+    des_u = str(designator or "").strip().upper()
+    if des_u and _BUZZER_DES_RE.match(des_u):
+        return True
+    combined = f"{name or ''} {extra_text or ''}".upper()
+    return any(kw in combined for kw in _BUZZER_TEXT_KEYWORDS)
+
+
 def _is_crystal_peer(peer: dict[str, Any], net_name: str = "") -> bool:
     des = str(peer.get("designator") or "").strip().upper()
     name = str(peer.get("name") or "").strip().upper()
     pname = str(peer.get("pin_name") or "").strip().upper()
+    if _is_buzzer_or_speaker(des, name):
+        return False
     if des.startswith(("Y", "XTAL")):
         return True
     # X 也常用于连接器。明确的串行时钟网络上仍保留晶振型号和专用脚证据。

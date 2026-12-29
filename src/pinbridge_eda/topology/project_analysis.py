@@ -14,7 +14,7 @@ from .diagnostics_rules import _is_mechanical_mounting_hole, run_schematic_diagn
 from .mcu_classifier import extract_mcu_pinmap, list_mcu_candidates
 from .netlist_builder import build_project_topology
 from .polarity_analyzer import _classify_component_kind, _is_ignored_reserved_component
-from .signal_rules import _is_ground_net, _is_power_rail_net, _pin_number_key
+from .signal_rules import _is_buzzer_or_speaker, _is_ground_net, _is_power_rail_net, _pin_number_key
 
 PCB_MISMATCH_DISPLAY_LIMIT = 10
 
@@ -496,6 +496,10 @@ def _build_review_summaries(
         des = str(comp.get("designator") or "").strip()
         if not des:
             continue
+        attrs = comp.get("attributes") or {}
+        extra_desc = " ".join(
+            str(attrs.get(k) or "").strip() for k in ("Description", "LCSC Part Name") if attrs.get(k)
+        )
         entry = grouped.get(des)
         if entry is None:
             grouped[des] = {
@@ -507,12 +511,15 @@ def _build_review_summaries(
                 "sheet": str(comp.get("sheet") or "").strip(),
                 "kind": _classify_component_kind(comp),
                 "reserved": _is_ignored_reserved_component(comp, ""),
+                "extra_desc": extra_desc,
                 "pins": list(comp.get("pins") or []),
             }
         else:
             for field in ("name", "footprint", "lcsc_id", "part_class", "sheet"):
                 if not entry[field] and comp.get(field):
                     entry[field] = str(comp.get(field) or "").strip()
+            if extra_desc and extra_desc not in entry["extra_desc"]:
+                entry["extra_desc"] = f"{entry['extra_desc']} {extra_desc}".strip()
             entry["pins"].extend(comp.get("pins") or [])
 
     mcu_des = str((mcu or {}).get("designator") or "").strip().upper()
@@ -559,7 +566,10 @@ def _build_review_summaries(
             (des_u.startswith(("F", "PTC")) and not des_u.startswith("FB"))
             or _FUSE_NAME_RE.search(name_u) is not None
         )
-        is_crystal = des_u.startswith(("Y", "X", "XTAL")) or any(k in name_u for k in ("MHZ", "KHZ", "XTAL", "CRYSTAL"))
+        is_buzzer = _is_buzzer_or_speaker(des, comp["name"], grouped[des].get("extra_desc", ""))
+        is_crystal = (not is_buzzer) and (
+            des_u.startswith(("Y", "X", "XTAL")) or any(k in name_u for k in ("MHZ", "KHZ", "XTAL", "CRYSTAL"))
+        )
         is_transistor = des_u.startswith(("Q", "VT", "MOS"))
         is_power_ic = kind == "IC" and (
             _POWER_IC_NAME_RE.search(name_u) is not None or (len(rails) >= 2 and des_u != mcu_des)
@@ -577,6 +587,8 @@ def _build_review_summaries(
             category = "POWER_REGULATOR"
         elif is_fuse:
             category = "FUSE_PROTECTION"
+        elif is_buzzer:
+            category = "BUZZER"
         elif kind == "IC":
             category = "IC"
         elif kind == "CONNECTOR":
