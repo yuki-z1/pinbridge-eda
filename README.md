@@ -1,14 +1,14 @@
 # PinBridge-EDA
 
 [![CI](https://github.com/yuki-z1/pinbridge-eda/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yuki-z1/pinbridge-eda/actions/workflows/ci.yml)
-[**免安装在线交互展台**](https://yuki-z1.github.io/pinbridge-eda/) · [B 站 v0.3.0 实机演示 · BV1Cu2KzWENK](https://www.bilibili.com/video/BV1Cu2KzWENK/) · [v0.2.0 演示留档 · BV1zkSjzpEHZ](https://www.bilibili.com/video/BV1zkSjzpEHZ/) · [嘉立创扩展广场 · PinBridge-EDA](https://jlc-ext.com/item/eda_wlpvltbk/pinbridge-eda-bridge) · [v0.2.1 Release](https://github.com/yuki-z1/pinbridge-eda/releases/tag/v0.2.1)
+[**免安装在线交互展台**](https://yuki-z1.github.io/pinbridge-eda/) · [B 站 v0.3.0 实机演示 · BV1Cu2KzWENK](https://www.bilibili.com/video/BV1Cu2KzWENK/) · [v0.2.0 演示留档 · BV1zkSjzpEHZ](https://www.bilibili.com/video/BV1zkSjzpEHZ/) · [嘉立创扩展广场 · PinBridge-EDA](https://jlc-ext.com/item/eda_wlpvltbk/pinbridge-eda-bridge) · [v0.3.0 Release](https://github.com/yuki-z1/pinbridge-eda/releases/tag/v0.3.0)
 
 | 维度 | 核心指标速览 |
 | :--- | :--- |
-| **零依赖 MIT + 双系统 CI** | 全量回归含 41 个模块、932 项单测，覆盖拓扑、工作台、固件、画板返工单、一键多模态双图审板包（`review-pack`）、7 项 PCB 深度体检、同面丝印文字互叠（`PCB_SILKSCREEN_OVERLAP`）、4 项原理图图面检查与离线 SVG 渲染（含工作台多页/缩放/局部裁剪预览）、主控引脚连接预演、嘉立创专业版扩展与真实大板。Pages 展台页脚同步显示全量计数。 |
+| **零依赖 MIT + 双系统 CI** | 全量回归含 42 个模块、958 项单测，覆盖拓扑、工作台、固件、画板返工单、一键多模态双图审板包（`review-pack`）、8 项 PCB 深度体检、同面丝印文字互叠（`PCB_SILKSCREEN_OVERLAP`）、4 项原理图图面检查与离线 SVG 渲染（含工作台多页/缩放/局部裁剪预览）、主控引脚连接预演、嘉立创专业版扩展与真实大板。Pages 展台页脚同步显示全量计数。 |
 | **跨芯片覆盖** | 25 个具名 MCU 家族（覆盖 STM32F1、立创梁山派 GD32、地猛星 STM32G0、天猛星 MSPM0、ESP32 全系、CH32V、STC8H/12/15/32G 等）、6 套公开样例、5 套独立 HAL 分级真编/实板存证 |
 | **精度与可靠性** | 33 板网表压缩 99.66%、47 页参考板 PCB 疑似重叠误报下降 84.6%、改版 Diff 6 类分级 + 255 组红队对抗 & 10/10 变异全杀 |
-| **多模型双轨实测（严格分账）** | 路径 A（6 厂商 9/9 按量 API 首轮 100% + SDCC 通过）+ 路径 B（8 款编程宿主模型独立目录闭卷留证全员首轮 0 返工 + SDCC 通过，双轨合计覆盖 11 家主流模型厂商） |
+| **多模型双轨实测（严格分账）** | 路径 A（6 厂商 9/9 按量 API 首轮 100% + SDCC 通过）+ 路径 B（8 款编程宿主模型独立目录闭卷留证全员首轮 0 返工 + SDCC 通过，内置适配模板覆盖 11 家，CLI 列出 12 个提供方 ID） |
 | **零门槛交付** | 零 CDN 在线交互展台 + 11.3 MB Windows 免装零弹窗便携包 + 零依赖双帧 stdio MCP + `pinbridge doctor` 一键体检 |
 
 #嘉立创EDA AI生态热身赛
@@ -33,11 +33,11 @@
 | G2 · 真实网表、假连接与中文 DRC | `analyze`、编辑器桥接、接口审计 | 样例 02 定位标签大小写与重复位号，在线网表及 DRC 有存证 | [客户端记录](docs/cli_verification.json)及下表 02 |
 | G3 · 引脚与自检代码 | `generate`、`verify` | 01 覆盖 14/14 信号脚，02 阻断生成。编译级别见 `verification_level` | 下方「方式三」的生成与校验命令 |
 | G4 · 改版差异与编辑器高亮 | `diff`、固件补丁、画布定位 | 03 检出高危换脚和料号失配，过滤纯位移 | 下表 03 与[联动记录](docs/cli_verification.json) |
-| G5 · 多厂商评测与 CLI、Skill 交付 | [评测报告](benchmarks/results/benchmark_report.md)、[Skill](skills/pinbridge-eda/SKILL.md) | 路径 A 为 6 家厂商、9/9 首轮通过。路径 B 的 8 款宿主模型单列，11 家为双轨去重覆盖数 | [验收范围与证据](docs/acceptance_matrix.md) |
+| G5 · 多厂商评测与 CLI、Skill 交付 | [评测报告](benchmarks/results/benchmark_report.md)、[Skill](skills/pinbridge-eda/SKILL.md) | 路径 A 为 6 家厂商、9/9 首轮通过。路径 B 的 8 款宿主模型单列，11 家指内置适配模板覆盖范围 | [验收范围与证据](docs/acceptance_matrix.md) |
 
 ## 4 套核心公开样例运行命令与预期结果对照表
 
-`pip install pinbridge-eda` 仅安装运行包体，不含 `examples/`。复现下表或体验 v0.3.0 开发版，请先 `git clone https://github.com/yuki-z1/pinbridge-eda.git`，进入 `pinbridge-eda` 根目录。PowerShell 运行 `$env:PYTHONPATH = "$PWD\src"`，Bash 运行 `export PYTHONPATH="$PWD/src"`。使用 Python 3.10+，无需另装依赖。
+`pip install pinbridge-eda` 仅安装运行包体，不含 `examples/`。复现下表或体验 v0.3.0，请先 `git clone https://github.com/yuki-z1/pinbridge-eda.git`，进入 `pinbridge-eda` 根目录。PowerShell 运行 `$env:PYTHONPATH = "$PWD\src"`，Bash 运行 `export PYTHONPATH="$PWD/src"`。使用 Python 3.10+，无需另装依赖。
 
 | 样例 | 在仓库根目录运行 | 预期结果 |
 | --- | --- | --- |
@@ -48,7 +48,7 @@
 
 原理图诊断与返工单分开计数。05、06 原理图均为 0 条诊断，06 另有 3 条 L4 提醒。
 
-## v0.3.0 开发版 · 从接口审计到返工签核
+## v0.3.0 · 从接口审计到返工签核
 
 `analyze` 自动初筛四类接口。Type-C 端接（`USBC_CC_RESISTOR_ISSUE`）、I²C 上拉（`I2C_PULLUP_MISSING`）、晶振负载（`XTAL_LOAD_CAP_ISSUE`）与稳压器去耦（`REGULATOR_DECOUPLING_MISSING`）均列为 P1，附定位目标与修复建议。
 
@@ -61,13 +61,39 @@ python -m pinbridge_eda report examples/04_pcb_layout_demo --out outputs/signoff
 
 工作台「电路体检」页可点击「导出 HTML 签核报告」，也可在「多轮收敛追踪」查看同一工程最近 12 次体检。重启工作台会清空会话，跨版本归档请用 CLI。静态问题清零后仍需核对手册、原生 ERC/DRC 与实板条件。
 
+## v0.3.0 如何解读检查结果
+
+- **孔边铜距**。第 8 项 PCB 深度体检 `PCB_NPTH_COPPER_INTRUSION` 测量走线、铜焊盘和过孔到显式 NPTH 圆孔或旋转槽孔边的最小距离。距离 `<= 0` 记 P0，正距离 `< clearance_mil` 记 P1。无网 PTH 仍是金属化孔。检查不覆盖铺铜区域轮廓（`pours`）、独立未知 `HOLE` 图元及螺丝头、垫圈、外壳的三维干涉。
+  30 个入口只读校准结果为 `8 SKIPPED + 22 PASS`，识别 135 个显式 NPTH，样本内 0 误报。抽查最小孔边铜距 `>= 9.92 mil`，默认阈值仍为 `4.5 mil`。
+- **检查执行状态**。`verify`、`analyze`、`repair_brief` 和 `html_report` 保留原字段，顶层新增 `check_statuses` 与 `all_requested_checks_passed`。报告顶部用五态徽章区分 `PASS / FAIL / SKIPPED / UNAVAILABLE / UNKNOWN`（通过、失败、跳过、不可用、未知）。`ok=true` 表示命令正常完成。仅当已请求的检查均执行且通过时，`all_requested_checks_passed=true`。未请求项可跳过。只要有非 `PASS` 项，就逐项说明，不能笼统写“全部检查通过”。
+- **最小功能保持**。`convergence.py` 比较脱敏拓扑摘要，提示主控变更、器件位号增删（含总数不变的替换）、主控已连脚断连或改标 NC、固件有效信号数减少。比较完整网络端点集合可区分纯改名与改名时外设掉线。`convergence.md`、`convergence.svg` 和 Web 收敛面板突出显示提醒，不阻断，也不计入 P0/P1。
+- **色标与拼写**。`NET_TYPO_SUSPECT` 仅在 `_`、`-` 等分隔边界上恰有一段不同、该段两侧均为 `{R, G, B, W, Y}` 中的单字母且两网各连至少 2 脚时豁免色标变体。保留 `LED_CTRL`/`LED_CRTL`、`LED_RED`/`LED_RDE`、`LED_ON`/`LED_NO` 和单脚悬空的 `LED_R`/`LED_G` 告警。
+
+**验证范围**。宿主机基线为 42 个模块共 958 项单测（`958/958`）。路径 A 按量 API 实测 6 家，首轮 9/9。路径 B 的 Agent 宿主实测 8 款独立留证，不并入路径 A。内置适配模板覆盖 11 家，CLI `bench --list-providers` 列出 12 个提供方 ID。
+
+四端零门槛交付（GitHub / PyPI / 零 CDN 在线展台 / 嘉立创扩展广场）+ Windows 免装便携包 + 演示视频。
+
+## 已知故障与反例验收对照表
+
+| 操作或对照场景 | 预期结果 |
+| --- | --- |
+| 断开 MCU 核心电源脚，或让电源脚悬空 | 检查 `IC_POWER_PIN_UNCONNECTED`。有板级供电依据的 MCU 核心电源断开报错，证据不足时核查警告。 |
+| 将电源与地接到同一网络 | `POWER_GND_SHORT` 报错，阻断固件生成。 |
+| 走线或铜焊盘穿过、贴近显式 NPTH 圆孔或旋转槽孔 | `PCB_NPTH_COPPER_INTRUSION` 在相切或侵入时报 P0，正间距低于阈值时报 P1。无网 PTH 不作为 NPTH 孔判定。 |
+| 删除器件，或删旧增新保持总数不变 | 收敛报告列出消失的位号，新增位号不能抵消。 |
+| 网络改名，同时移除外设端点，或把已连 GPIO 标为 NC | 提醒端点丢失或脚位断连。仅改名且完整端点集合不变时不报掉线。提醒不增加 P0/P1。 |
+| 请求 `--target-compile`，移除工具链或 SDK 头文件 | 目标编译为 `UNAVAILABLE`，`all_requested_checks_passed=false`。宿主校验可单独通过。 |
+| 未请求视觉复核 | `visual_review=SKIPPED`，生成 SVG 不代表看过图。 |
+| `LED_R`、`LED_G`、`LED_B` 两两比较，每网至少 2 脚 | 正常色标不触发 `NET_TYPO_SUSPECT`。 |
+| `LED_CTRL` ↔ `LED_CRTL`、`LED_RED` ↔ `LED_RDE`、`LED_ON` ↔ `LED_NO`，或 `LED_R` ↔ `LED_G` 中一网仅接一脚 | 保留 `NET_TYPO_SUSPECT`，逐网核对端点。 |
+
 ## 嘉立创扩展广场
 
 [嘉立创扩展广场 · PinBridge-EDA](https://jlc-ext.com/item/eda_wlpvltbk/pinbridge-eda-bridge) · [桥接面板与本地工作台使用说明](extensions/easyeda-pro/README.md)。新版分块请求的客户端联调仍需单独复测。
 
 ## 3 分钟体验 · 4 种打开方式
 
-离线体验只需 Python 3.10+，免 Key、免硬件，无需安装第三方依赖或嘉立创客户端；也可在 `v0.2.1` 发布上线后通过 `pip install pinbridge-eda`（零第三方依赖）直接安装命令行与工作台。
+离线体验只需 Python 3.10+，免 Key、免硬件，无需安装第三方依赖或嘉立创客户端；也可在 `v0.3.0` 发布上线后通过 `pip install pinbridge-eda`（零第三方依赖）直接安装命令行与工作台。
 
 ### 方式一 · 直接和 AI 对话用（主力推荐）
 
@@ -85,7 +111,7 @@ python -m pinbridge_eda report examples/04_pcb_layout_demo --out outputs/signoff
 
 ### 方式三 · 命令行极速验货（给评委与开发者）
 
-随 `v0.2.1` 发布上线后，可通过 `pip install pinbridge-eda`（零第三方依赖）安装并直接执行 `pinbridge` 命令（标准包仅含运行包体、不含仓库 `examples/`）。如需直接体验内置样例，在仓库根目录任选一组命令。01 生成并校验固件草稿，04 输出带异常标记的板图。
+随 `v0.3.0` 发布上线后，可通过 `pip install pinbridge-eda`（零第三方依赖）安装并直接执行 `pinbridge` 命令（标准包仅含运行包体、不含仓库 `examples/`）。如需直接体验内置样例，在仓库根目录任选一组命令。01 生成并校验固件草稿，04 输出带异常标记的板图。
 
 **PowerShell**
 
@@ -117,7 +143,7 @@ python3 -m pinbridge_eda pcb-view examples/04_pcb_layout_demo --out-dir outputs/
 
 **把体检结果交回画板工具**。在当前源码版运行 `python -m pinbridge_eda analyze examples/02_faulty_diagnostics_board --repair-brief`，可直接复制中文 Markdown。加 `--json` 会在原响应顶层附加 `repair_brief`，加 `--pcb-view-dir outputs/pcb_demo` 可纳入 PCB 初筛。MCP 的 `pinbridge_analyze` 接受布尔参数 `include_repair_brief`。CLI 和 MCP 默认均关闭。工作台「电路体检」页可点「复制画板返工单」。
 
-`pcb-view` 和 MCP `pinbridge_pcb_view` 在 `deep_check` 中默认单列 **7 项**离线 PCB 深度体检：同层异网间距（支持 `clearance_mil` 参数化，默认 `4.5 mil`，P0）、同网断路/未布通飞线（`PCB_UNROUTED_NET`，含多环铺铜孤岛/内孔与热焊盘辐条连通及总览洋红虚线飞线，P0）、钻孔与焊环红线（`PCB_DRILL_RING_RISK`：破环 P0、小孔/窄焊环 P1，自动跳过 NPTH 与 `SLOT` 槽孔对齐假破环）、板边距离与电源线宽（P1），以及在 `analyze --pcb-view-dir` 或工作台体检传入原理图后加查的主控去耦电容与晶振距离（P1）。CLI（`--clearance-mil`）、MCP（`clearance_mil`）与 Web（`/api/analyze`、`/api/layout-check`、`/api/pcb/view`）均已透传。样例 04 的 `NRST` 走线与 `C3.1`（`GND`）间距为 `-3.0 mil`，可查看 `crop_deep_1_clearance.svg`，返工单为 `blocked`（含 1 项 P0 和原布局的 2 项 P1，断路与钻孔均为 0）。
+`pcb-view` 和 MCP `pinbridge_pcb_view` 在 `deep_check` 中默认单列 **8 项**离线 PCB 深度体检：同层异网间距（支持 `clearance_mil` 参数化，默认 `4.5 mil`，P0）、同网断路/未布通飞线（`PCB_UNROUTED_NET`，含多环铺铜孤岛/内孔与热焊盘辐条连通及总览洋红虚线飞线，P0）、钻孔与焊环红线（`PCB_DRILL_RING_RISK`：破环 P0、小孔/窄焊环 P1，自动跳过 NPTH 与 `SLOT` 槽孔对齐假破环）、显式 NPTH 孔边铜距（P0/P1）、板边距离与电源线宽（P1），以及在 `analyze --pcb-view-dir` 或工作台体检传入原理图后加查的主控去耦电容与晶振距离（P1）。CLI（`--clearance-mil`）、MCP（`clearance_mil`）与 Web（`/api/analyze`、`/api/layout-check`、`/api/pcb/view`）均已透传。样例 04 的 `NRST` 走线与 `C3.1`（`GND`）间距为 `-3.0 mil`，可查看 `crop_deep_1_clearance.svg`，返工单为 `blocked`（含 1 项 P0 和原布局的 2 项 P1，断路与钻孔均为 0）。
 
 `analyze` 和工作台共用 [sch_layout_rules.py](src/pinbridge_eda/sch_layout_rules.py) 做 **4 项原理图图面检查**。同页异网端口中心间距小于 8.5 或不同位号器件中心间距小于 5 时，`SCH_SYMBOL_OVERLAP` 列出双方坐标。`SCH_LABEL_OVERLAP` 结合标签旋转、对齐、可选字号与 Y 轴方向估算保守文字展开矩形（字高严格小于标准 `10` 网格引脚间距），检出锚点过近、文字矩形互叠（≥3 个连环压字自动合并为团簇）及压穿器件核心本体（引脚端点朝外侧背离展开自动放行）并报 P1。对象中心越出显式图框超过 2 个原图单位时，`SCH_OUT_OF_FRAME` 按页汇总器件数和端口数。器件或端口中心落入右下角标题栏时，`SCH_IN_TITLE_BLOCK` 按页汇总。没有显式图框时只检查重叠与标签。四项都是 P1，可在工作台查看局部位置，单独出现时不阻断固件草稿生成。
 
@@ -132,7 +158,7 @@ P0 是必须先修复的问题，P1 由设计者或上游画板 Agent 决定是�
 ### 方式四 · 标准 MCP Server 接入 & Windows 免安装便携包
 
 - **标准 stdio MCP Server**：运行 `python -m pinbridge_eda mcp`（零第三方依赖，JSON-RPC 2.0，自动兼容 NDJSON 与 `Content-Length` 双帧），或直接点击工作台顶栏 **「复制 MCP」** 按钮一键获取脱敏 JSON 配置（参考模板见 [extensions/easyeda-pro/mcp_config.template.json](extensions/easyeda-pro/mcp_config.template.json)）。内置 6 个只读优先工具（`pinbridge_probe` / `pinbridge_analyze` / `pinbridge_verify` / `pinbridge_diff` / `pinbridge_pcb_view` / `pinbridge_generate_draft`）与 3 个 Prompt 模板，硬拦截写入原工程目录。
-- **Windows 免安装便携包（`v0.2.1`）**：前往 [GitHub `v0.2.1` Release](https://github.com/yuki-z1/pinbridge-eda/releases/tag/v0.2.1) 下载解压即可使用（构建说明见 [packaging/README.md](packaging/README.md)，通过 `packaging/build_windows_portable.ps1` 基于官方 Python Embeddable Package 组装独立便携目录；双击 `PinBridge_Workbench.bat` 优先以系统 Edge `--app` 模式弹出无地址栏独立桌面应用窗，另附零横幅 `pinbridge-mcp.bat`、`smoke_test_portable.ps1` 与 `SHA256SUMS.txt`）。
+- **Windows 免安装便携包（`v0.3.0`）**：发布后前往 [GitHub `v0.3.0` Release](https://github.com/yuki-z1/pinbridge-eda/releases/tag/v0.3.0) 下载解压即可使用（构建说明见 [packaging/README.md](packaging/README.md)，通过 `packaging/build_windows_portable.ps1` 基于官方 Python Embeddable Package 组装独立便携目录；双击 `PinBridge_Workbench.bat` 优先以系统 Edge `--app` 模式弹出无地址栏独立桌面应用窗，另附零横幅 `pinbridge-mcp.bat`、`smoke_test_portable.ps1` 与 `SHA256SUMS.txt`）。
 - **嘉立创 EDA 专业版扩展**：[默认公开 API 适配器、内置 `/iframe/index.html` 零 CDN 悬浮面板、512×512 图标与离线打包说明](extensions/easyeda-pro/README.md)。运行 `python extensions/easyeda-pro/pack_eext.py --check-only --json` 预检，用 `--out` 指定仓外 `.eext` 路径打包。公开页见[扩展广场](#嘉立创扩展广场)，离线预检不覆盖客户端真机联调。
 
 ---
@@ -179,7 +205,7 @@ P0 是必须先修复的问题，P1 由设计者或上游画板 Agent 决定是�
 | **2. 上电前电气风险核查** | 结合电平域与供电器件拓扑，排查 5V I²C 接 3.3V 引脚耐压、上下拉/去耦缺失、LDO 与保险丝隔离及专用硬件脚保护清单（标注仅供参考，通电与打样前需人工复核） |
 | **3. 外设驱动参考草稿** | 依据传感器/外设真实型号、总线极性与 `board_pins.h` 宏输出寄存器级初始化草稿。提示词禁止对 `BOOT0`/`NRST`/`SWD`/USB 等专用硬件脚做 GPIO 操作，导出后须逐脚检查模板 |
 | **4. BOM 贴片省费与改版排查** | 统计嘉立创基础库/扩展库占比并给出阻容合并与替代建议；在 V1→V2 改版中精准抓出主控换脚、换封装忘改立创 C 码（`FOOTPRINT_LCSC_MISMATCH`）并产出 `board_pins.patch` |
-| **5. 模型预设** | 12 家提供方 ID，示例评测矩阵 17 项（部分厂商提供双档对照） |
+| **5. 模型预设** | 12 个提供方 ID，示例评测矩阵 17 项（部分厂商提供双档对照） |
 | **6. PCB 图面检查** | `pcb-view` 离线渲染 PCB 2D SVG 实图，按坐标初筛同面重叠、丝印压焊盘与同面丝印文字互叠（`PCB_SILKSCREEN_OVERLAP`）。Web 工作台可查看整板与局部异常裁剪图。模型支持看图但本轮未执行 AI 实图复核时显示 `info` 横幅，不支持或能力未知时显示 `warn`。生成 SVG 不代表 AI 已视觉复核，几何初筛后仍需原生 DRC 与人工图面复核。 |
 | **7. 主控引脚-外设连接预演** | 在工作台体检页点击引脚，或用 Tab 聚焦后按回车、空格，查看网络、极性、同网器件、宏提示与需复核的接线。点击「画布定位」可在本地预览中高亮对应器件。 |
 
@@ -525,12 +551,12 @@ SYNTAX_FALLBACK: {"ok": true, "compiler": null, "compiler_checked": false, "comp
 
 ---
 
-## 单元测试与 v0.3.0 开发进展
+## v0.3.0 单元测试与验证范围
 
 | 回归范围 | 结果 |
 | --- | --- |
-| 当前回归套件（41 个模块） | 932 项单测，验收目标 `932/932` |
-| 板级接口与签核 | 接口审计 35 项、收敛账本 16 项、离线 HTML 报告 10 项 |
+| 当前回归套件（42 个模块） | 958 项单测，验收目标 `958/958` |
+| 板级接口与签核 | 接口审计 35 项、收敛账本 23 项、离线 HTML 报告 11 项 |
 | 原理图渲染与驱动极性 | 离线原理图 SVG 渲染 25 项、晶体管开关极性与 STC51 关断电平 14 项 |
 | 本地工作台 | Web 接口与交互 58 项、服务结构 4 项、前端结构 8 项 |
 | 画板返工单与打包 | 三端返工单及链接写入保护 30 项，打包与桥接壳 6 项 |
@@ -541,7 +567,7 @@ SYNTAX_FALLBACK: {"ok": true, "compiler": null, "compiler_checked": false, "comp
 
 - **原理图标题栏**。仅检查器件和端口中心。图框缺失、旋转、镜像或标题栏包围盒不可信时跳过。仍需人工确认器件轮廓、导线和文字是否遮挡标题栏。
 - **PCB 几何**。隔离 `.epcb2` 图页，改进板框拼接与稀疏封装的凸包判断。47 页参考板的本体疑似重叠误报减少 84.6%，剩余 12 条仍需原厂 DRC 终审。
-- **[零 CDN 在线交互展台](https://yuki-z1.github.io/pinbridge-eda/)** 支持切换并复制样例 02、04 的脱敏返工单。「PCB 定位」展示整板、局部图、7 项 PCB 深度体检和 4 项原理图图面检查。「实证评测」列出 [16 块宽松许可开源大板](docs/open_hardware_validation.md) 的 17 个检查入口。按账本汇总，间距阈值从 4.5 调至 4.0 mil 时风险提示由 318 条降至 61 条。
+- **[零 CDN 在线交互展台](https://yuki-z1.github.io/pinbridge-eda/)** 支持切换并复制样例 02、04 的脱敏返工单。「PCB 定位」展示整板、局部图、8 项 PCB 深度体检和 4 项原理图图面检查。「实证评测」列出 [16 块宽松许可开源大板](docs/open_hardware_validation.md) 的 17 个检查入口。按账本汇总，间距阈值从 4.5 调至 4.0 mil 时风险提示由 318 条降至 61 条。
 - 工作台前端在 `web/static/` 平铺 8 个功能脚本和启动入口 `app.js`。`index.html` 先加载 `app_core.js`，各模块通过 `window.PinBridgeUI` 共享状态，最后由入口绑定事件。无需安装前端依赖或运行构建工具。
 - **核心模块**。Wave 1 与 Wave 2 将拓扑分析、工作台服务和固件生成分别拆到 `topology/`、`web/services/` 和 `firmware/`，保留原有导入入口。详见[系统架构](docs/architecture.md)。
 - **L4 引脚约束**覆盖 [25 个 MCU 家族/子系](docs/KNOWN_LIMITATIONS.md#l4-引脚约束)，包括立创生态中的 GD32F470、STM32F1、STM32G0、MSPM0 及 CH32V、AT32、STC（`stc8h_stc32g` 已并入 `STC12/15`）等。启动、调试、下载复用和 5 V 上拉风险均需按具体料号复核。
@@ -595,7 +621,7 @@ pinbridge-eda/
 │   └── 查看环境与依赖说明.txt
 ├── benchmarks/
 │   ├── README.md                  # 多厂商分层横向评测说明
-│   ├── models_matrix.example.json # 12 家厂商、17 项双档示例评测矩阵（CLI bench --list-providers 输出 12 个提供方 ID）
+│   ├── models_matrix.example.json # 12 个提供方 ID、17 项双档示例评测矩阵（CLI bench --list-providers 输出 12 个提供方 ID）
 │   ├── results/                   # 路径 A 公开评测存证（benchmark_report.md / summary.json / traces/）
 │   └── run_benchmark.py           # 分层跑分脚本（压缩率/Pass@1/自修复/trace.json）
 ├── docs/
@@ -676,7 +702,7 @@ pinbridge-eda/
 │               ├── firmware_pipeline.py # 固件生成与校验
 │               ├── export_diff_bridge.py # 导出、改版与画布高亮
 │               └── _facade_deps.py      # 门面依赖解析
-├── tests/                         # 41 个测试模块（932 项单测）
+├── tests/                         # 42 个测试模块（958 项单测）
 ├── .gitignore
 ├── LICENSE                        # MIT 开源协议
 ├── pyproject.toml
@@ -697,7 +723,7 @@ pinbridge-eda/
 
 DeepSeek 按量调用前在本地环境设置 `DEEPSEEK_API_KEY`，不要将密钥写入仓库。
 
-> 前置条件：Python >= 3.10（零第三方依赖）。随 `v0.2.1` 发布上线后也可执行 `pip install pinbridge-eda`（零第三方依赖）直接使用 `pinbridge` 命令；开箱运行公开样例请在克隆后的仓库根目录配合 `PYTHONPATH=src` 直跑，或执行 `pip install -e .`（标准 wheel 仅含运行包体、不含仓库根 `examples/`）；完成安装后可用 `pinbridge` 替代 `python -m pinbridge_eda`。
+> 前置条件：Python >= 3.10（零第三方依赖）。随 `v0.3.0` 发布上线后也可执行 `pip install pinbridge-eda`（零第三方依赖）直接使用 `pinbridge` 命令；开箱运行公开样例请在克隆后的仓库根目录配合 `PYTHONPATH=src` 直跑，或执行 `pip install -e .`（标准 wheel 仅含运行包体、不含仓库根 `examples/`）；完成安装后可用 `pinbridge` 替代 `python -m pinbridge_eda`。
 
 ```powershell
 $env:PYTHONPATH = "src"

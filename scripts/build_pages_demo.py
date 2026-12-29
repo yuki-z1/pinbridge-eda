@@ -345,6 +345,7 @@ def deep_panel(deep):
     rules = [
         ("CLEARANCE_RISK", "异网间距 · 可配 4.5 / 4.0 mil", "P0"),
         ("UNROUTED_NET", "同网断路飞线", "P0"),
+        ("NPTH_COPPER_INTRUSION", "明确 NPTH 圆孔 / 旋转槽孔 · 侵入 / 过近", "P0 / P1"),
         ("DRILL_RING_RISK", "钻孔与焊环 · 破环 / 小孔或窄焊环", "P0 / P1"),
         ("EDGE_CLEARANCE", "板边退让", "P1"),
         ("POWER_TRACE_THIN", "电源线宽", "P1"),
@@ -357,10 +358,10 @@ def deep_panel(deep):
     crops = "".join(f'<figure>{svg(c["path"])}<figcaption>{escape(c["summary"])}</figcaption></figure>'
                     for c in deep["crops"])
     return f'''<article class="deep">
-{title("7 项离线 PCB 深度体检", "<samp>deep_check · 样例 04</samp>")}
+{title("8 项离线 PCB 深度体检", "<samp>deep_check · 样例 04</samp>")}
 <div class="deep-grid"><div>
 {table(["检查项", "规则", "返工级别", "检出"], rows, "deep-rules")}
-<p>间距阈值为 {deep["clearance_mil"]} mil。去耦与晶振距离需要原理图信息。检出数仅反映本次静态检查。</p>
+<p>间距阈值为 {deep["clearance_mil"]} mil。去耦与晶振距离需要原理图信息。NPTH 只检查走线、焊盘与过孔，未覆盖铺铜轮廓。检出为 0 也可能是没有适用对象。</p>
 </div><div class="inset">
 <span class="tag P0">P0</span><b>{escape(" · ".join(issue["targets"]))}</b>
 <p>顶层异网铜间距 <strong>{issue["metric_mil"]} mil</strong>（{issue["metric_mm"]} mm），负值表示几何相交。</p>

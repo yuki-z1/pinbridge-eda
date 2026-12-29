@@ -208,9 +208,9 @@ class PagesDemoTests(unittest.TestCase):
         footer = self.page.split("<footer>")[1].split("</footer>")[0]
         for token in ("pinbridge doctor", "零弹窗", "不拉起 lceda-pro", "MCP stdio",
                       "topology/", "web/services/", "firmware/", "web/static/app*.js", "9 模块",
-                      "41 个模块", "6 套公开样例", "离线原理图 SVG 渲染", "L4"):
+                      "42 个模块", "6 套公开样例", "离线原理图 SVG 渲染", "L4"):
             self.assertIn(token, footer)
-        self.assertIn("932 项单测", footer)
+        self.assertIn("958 项单测", footer)
         self.assertIn("25 个 MCU 家族/子系", footer)
         self.assertNotRegex(footer, r"\b(?:708|732|757)\b")
 
@@ -248,8 +248,8 @@ class PagesDemoTests(unittest.TestCase):
     def test_deep_rules_and_crop(self):
         panel = self.page.split('id="pcb"')[1].split("</section>")[0]
         body = panel.split('<table class="deep-rules">')[1].split("<tbody>")[1].split("</tbody>")[0]
-        self.assertEqual(body.count("<tr>"), 7)
-        for rule in ("CLEARANCE_RISK", "UNROUTED_NET", "DRILL_RING_RISK", "EDGE_CLEARANCE",
+        self.assertEqual(body.count("<tr>"), 8)
+        for rule in ("CLEARANCE_RISK", "UNROUTED_NET", "DRILL_RING_RISK", "NPTH_COPPER_INTRUSION", "EDGE_CLEARANCE",
                      "POWER_TRACE_THIN", "DECOUPLING_TOO_FAR", "CRYSTAL_TOO_FAR"):
             self.assertIn("PCB_" + rule, body)
         self.assertIn("4.5 / 4.0 mil", body)
