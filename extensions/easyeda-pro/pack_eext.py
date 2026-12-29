@@ -28,7 +28,10 @@ PYPROJECT = REPO_ROOT / "pyproject.toml"
 ENTRY = "dist/index.js"
 LOGO = "images/logo.png"
 IFRAME = "iframe/index.html"
-FILES = sorted(("extension.json", ENTRY, IFRAME, LOGO, "images/logo.svg", "README.md", "BRIDGE_CONTRACT.md", "CHANGELOG.md", "LICENSE"))
+DEMO_MEDIA = ("images/demo_panel.png", "images/demo_check_hal.gif", "images/demo_pcb_zoom.gif")
+MEDIA_LIMIT = 5 * 1024**2
+FILES = sorted(("extension.json", ENTRY, IFRAME, LOGO, "images/logo.svg", *DEMO_MEDIA,
+                "README.md", "BRIDGE_CONTRACT.md", "CHANGELOG.md", "LICENSE"))
 ACTIONS = {"openLocalWorkbench", "inspectCurrentProject", "copyRepairBrief",
            "highlightConflictComponents", "runNativeDrcCheck", "showAboutPinBridge"}
 HELPERS = {"activate", "assertLoopbackUrl", "detectHostCapabilities", "createBridgeClient",
@@ -122,8 +125,15 @@ def _check_entry(script: str, actions: set[str]) -> None:
         raise ValueError("entry 缺少 EXTENSION_METADATA 声明")
 
 
-def _check_png(raw: bytes) -> None:
-    if len(raw) >= 5 * 1024 * 1024 or not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+def _check_gif(raw: bytes) -> None:
+    if not 14 < len(raw) < MEDIA_LIMIT or raw[:6] not in (b"GIF87a", b"GIF89a") or raw[-1] != 0x3B:
+        raise ValueError("GIF 文件大小、签名或结束字节无效")
+    if not all(0 < side <= 4096 for side in struct.unpack_from("<HH", raw, 6)):
+        raise ValueError("GIF 逻辑屏尺寸无效")
+
+
+def _check_png(raw: bytes, *, demo: bool = False) -> None:
+    if len(raw) >= MEDIA_LIMIT or not raw.startswith(b"\x89PNG\r\n\x1a\n"):
         raise ValueError("PNG 文件过大或签名错误")
     pos = 8
     compressed = bytearray()
@@ -137,8 +147,14 @@ def _check_png(raw: bytes) -> None:
             if tag != b"IHDR" or length != 13:
                 raise ValueError("PNG 缺少有效 IHDR")
             width, height = struct.unpack_from(">II", data)
-            if width != height or width < 500 or data[8:] != bytes((8, 6, 0, 0, 0)):
+            if demo:
+                if not (400 <= width <= 4096 and 300 <= height <= 4096):
+                    raise ValueError("PNG 演示图尺寸无效")
+                if data[8:] not in (bytes((8, 2, 0, 0, 0)), bytes((8, 6, 0, 0, 0))):
+                    raise ValueError("PNG 演示图应为非交错 8 位 RGB 或 RGBA")
+            elif width != height or width < 500 or data[8:] != bytes((8, 6, 0, 0, 0)):
                 raise ValueError("PNG 应为至少 500×500 的正方形、非交错 8 位 RGBA 图标")
+            channels = 3 if data[9] == 2 else 4
         elif tag == b"IHDR":
             raise ValueError("PNG 重复 IHDR")
         elif tag == b"IDAT":
@@ -152,7 +168,7 @@ def _check_png(raw: bytes) -> None:
         raise ValueError("PNG 缺少完整 IEND")
 
     # Bound decompression even if an unchecked image declares an enormous canvas.
-    stride = width * 4 + 1
+    stride = width * channels + 1
     decoder = zlib.decompressobj()
     try:
         pixels = decoder.decompress(compressed, min(stride * height, 64 * 1024**2) + 1)
@@ -236,11 +252,14 @@ def _read_package(root: Path) -> dict[str, bytes]:
         path = root / name
         if not path.resolve().is_relative_to(root) or not path.is_file():
             raise ValueError(f"分发文件缺失或越出扩展目录 {name}")
-        if name == LOGO:
-            if path.stat().st_size >= 5 * 1024 * 1024:
-                raise ValueError("PNG 必须小于 5 MiB")
+        if name == LOGO or name in DEMO_MEDIA:
+            if path.stat().st_size >= MEDIA_LIMIT:
+                raise ValueError(f"{path.suffix[1:].upper()} 必须小于 5 MiB（{name}）")
             contents[name] = path.read_bytes()
-            _check_png(contents[name])
+            if name.endswith(".gif"):
+                _check_gif(contents[name])
+            else:
+                _check_png(contents[name], demo=name != LOGO)
         else:
             # Normalize checkout line endings before scanning and archiving the same bytes.
             text = path.read_text(encoding="utf-8")
@@ -248,6 +267,11 @@ def _read_package(root: Path) -> dict[str, bytes]:
                 raise ValueError(f"{name} 含本机路径或疑似凭据")
             if name == IFRAME:
                 _check_iframe_html(text)
+            if name == "README.md":
+                images = re.findall(r"!\[[^\]\n]*\]\(\./([^) \n]+)\)", text)
+                for media in DEMO_MEDIA:
+                    if media not in images:
+                        raise ValueError(f"README.md 缺少图片引用 ./{media}")
             contents[name] = text.encode("utf-8")
     return contents
 

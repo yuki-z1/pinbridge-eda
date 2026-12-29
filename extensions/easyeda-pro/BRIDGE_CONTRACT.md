@@ -53,7 +53,7 @@ python extensions/easyeda-pro/pack_eext.py --check-only --json
 python extensions/easyeda-pro/pack_eext.py --out ../pinbridge-release/pinbridge-eda-bridge.eext --json
 ```
 
-9 项打包白名单包含 `extension.json`、`dist/index.js`、`iframe/index.html`、`images/logo.png`、`images/logo.svg`、`README.md`、`BRIDGE_CONTRACT.md`、`CHANGELOG.md` 和 `LICENSE`。打包器校验面板与图标，将文本统一为 LF，按文件名排序并固定 ZIP 时间戳；校验失败时返回非零退出码。
+12 项打包白名单包含 `extension.json`、`dist/index.js`、`iframe/index.html`、`images/logo.png`、`images/logo.svg`、`images/demo_panel.png`、`images/demo_check_hal.gif`、`images/demo_pcb_zoom.gif`、`README.md`、`BRIDGE_CONTRACT.md`、`CHANGELOG.md` 和 `LICENSE`。打包器校验面板、图标、演示图与 README 中的相对路径图片引用。图片按原始字节打包，文本统一为 LF，按文件名排序并固定 ZIP 时间戳。校验失败时返回非零退出码。
 
 按 [README](README.md) 的导入步骤使用扩展。UUID 使用 `extension.json` 中的 32 位小写十六进制标识。离线预检不证明所有客户端可用或商店审核通过。
 
