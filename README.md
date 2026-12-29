@@ -5,7 +5,7 @@
 
 | 维度 | 核心指标速览 |
 | :--- | :--- |
-| **零依赖 MIT + 双系统 CI** | 全量回归含 42 个模块、958 项单测，覆盖拓扑、工作台、固件、画板返工单、一键多模态双图审板包（`review-pack`）、8 项 PCB 深度体检、同面丝印文字互叠（`PCB_SILKSCREEN_OVERLAP`）、4 项原理图图面检查与离线 SVG 渲染（含工作台多页/缩放/局部裁剪预览）、主控引脚连接预演、嘉立创专业版扩展与真实大板。Pages 展台页脚同步显示全量计数。 |
+| **零依赖 MIT + 双系统 CI** | 全量回归含 43 个模块、980 项单测，覆盖拓扑、工作台、固件、画板返工单、一键多模态双图审板包（`review-pack`）、8 项 PCB 深度体检、同面丝印文字互叠（`PCB_SILKSCREEN_OVERLAP`）、4 项原理图图面检查与离线 SVG 渲染（含工作台多页/缩放/局部裁剪预览）、主控引脚连接预演、嘉立创专业版扩展与真实大板。Pages 展台页脚同步显示全量计数。 |
 | **跨芯片覆盖** | 25 个具名 MCU 家族（覆盖 STM32F1、立创梁山派 GD32、地猛星 STM32G0、天猛星 MSPM0、ESP32 全系、CH32V、STC8H/12/15/32G 等）、6 套公开样例、5 套独立 HAL 分级真编/实板存证 |
 | **精度与可靠性** | 33 板网表压缩 99.66%、47 页参考板 PCB 疑似重叠误报下降 84.6%、改版 Diff 6 类分级 + 255 组红队对抗 & 10/10 变异全杀 |
 | **多模型双轨实测（严格分账）** | 路径 A（6 厂商 9/9 按量 API 首轮 100% + SDCC 通过）+ 路径 B（8 款编程宿主模型独立目录闭卷留证全员首轮 0 返工 + SDCC 通过，内置适配模板覆盖 11 家，CLI 列出 12 个提供方 ID） |
@@ -69,9 +69,21 @@ python -m pinbridge_eda report examples/04_pcb_layout_demo --out outputs/signoff
 - **最小功能保持**。`convergence.py` 比较脱敏拓扑摘要，提示主控变更、器件位号增删（含总数不变的替换）、主控已连脚断连或改标 NC、固件有效信号数减少。比较完整网络端点集合可区分纯改名与改名时外设掉线。`convergence.md`、`convergence.svg` 和 Web 收敛面板突出显示提醒，不阻断，也不计入 P0/P1。
 - **色标与拼写**。`NET_TYPO_SUSPECT` 仅在 `_`、`-` 等分隔边界上恰有一段不同、该段两侧均为 `{R, G, B, W, Y}` 中的单字母且两网各连至少 2 脚时豁免色标变体。保留 `LED_CTRL`/`LED_CRTL`、`LED_RED`/`LED_RDE`、`LED_ON`/`LED_NO` 和单脚悬空的 `LED_R`/`LED_G` 告警。
 
-**验证范围**。宿主机基线为 42 个模块共 958 项单测（`958/958`）。路径 A 按量 API 实测 6 家，首轮 9/9。路径 B 的 Agent 宿主实测 8 款独立留证，不并入路径 A。内置适配模板覆盖 11 家，CLI `bench --list-providers` 列出 12 个提供方 ID。
+**验证范围**。宿主机回归包含 43 个模块共 980 项单测（验收目标 `980/980`）。路径 A 按量 API 实测 6 家，首轮 9/9。路径 B 的 Agent 宿主实测 8 款独立留证，不并入路径 A。内置适配模板覆盖 11 家，CLI `bench --list-providers` 列出 12 个提供方 ID。
 
 四端零门槛交付（GitHub / PyPI / 零 CDN 在线展台 / 嘉立创扩展广场）+ Windows 免装便携包 + 演示视频。
+
+## Core 与宿主 Agent 工作流
+
+Core 是确定性裁判，负责网表、引脚约束、PCB、返工单、功能保持和固件校验。Agent 中间层由 `agent_workflow.py` 与[宿主 Skill](skills/pinbridge-eda/SKILL.md) 组成。宿主操作编辑器，Python 解析原生回包、判定是否继续并写入证据。无需模型密钥。
+
+```sh
+pinbridge agent-gate examples/01_normal_stm32_board --run-dir outputs/run01 --stage S2_SCH --json
+```
+
+输入可换成分析 JSON 或工程包。每个任务使用独立的工程外目录，后续轮次沿用该目录。按 `S2_SCH`、`S3_LAYOUT`、`S4_PCB`、`S5_FINAL` 推进。示例未请求原生检查，实际双检需追加 `--native-report` 指向当轮原始 JSON。通过 `--profile` 配置板规、必查项与预算，固件双检传 `--header` 和 `--source`。
+
+退出码 0 对应 `READY_FOR_NEXT_STAGE`，1 表示已留证但须处置，2 表示输入或写入错误。原生错误数组触发 P0，畸形回包阻断，删器件清零要求人工复核。经设计者确认后可用 `--accept-p1 "风险ID:理由"`。从 `round_XX_gate.json`、`workflow_state.json` 与 `workflow_report.md` 查阅决策、未请求项及历史接受理由。推进阶段不代表可以通电。
 
 ## 已知故障与反例验收对照表
 
@@ -555,7 +567,7 @@ SYNTAX_FALLBACK: {"ok": true, "compiler": null, "compiler_checked": false, "comp
 
 | 回归范围 | 结果 |
 | --- | --- |
-| 当前回归套件（42 个模块） | 958 项单测，验收目标 `958/958` |
+| 当前回归套件（43 个模块） | 980 项单测，验收目标 `980/980` |
 | 板级接口与签核 | 接口审计 35 项、收敛账本 23 项、离线 HTML 报告 11 项 |
 | 原理图渲染与驱动极性 | 离线原理图 SVG 渲染 25 项、晶体管开关极性与 STC51 关断电平 14 项 |
 | 本地工作台 | Web 接口与交互 58 项、服务结构 4 项、前端结构 8 项 |
@@ -702,7 +714,7 @@ pinbridge-eda/
 │               ├── firmware_pipeline.py # 固件生成与校验
 │               ├── export_diff_bridge.py # 导出、改版与画布高亮
 │               └── _facade_deps.py      # 门面依赖解析
-├── tests/                         # 42 个测试模块（958 项单测）
+├── tests/                         # 43 个测试模块（980 项单测）
 ├── .gitignore
 ├── LICENSE                        # MIT 开源协议
 ├── pyproject.toml

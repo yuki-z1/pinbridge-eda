@@ -10,6 +10,27 @@
 
 ## 2. 分层架构图
 
+### Core 与 Agent 的职责边界
+
+系统采用 **Core（确定性裁判） + Agent 中间层（门禁状态机与宿主 Skill）** 双层架构。下图描述宿主改板路径，原有 CLI、MCP 与工作台仍可独立调用 Core。
+
+```text
+宿主 Skill      S0 隔离 → S1 验料 → S2 原理图 → S3 布局 → S4 布线 → S5 签核
+                                      ↓ 工程或快照、板规、原生回包
+Agent 中间层    pinbridge agent-gate → agent_workflow.py
+                                      ↓ 调用                 ↑ 五态与问题明细
+Core            拓扑 / L4 / PCB / 返工单 / 固件校验 / 收敛与功能保持
+
+Agent 中间层    决策 → round_XX_gate.json → workflow_state.json + workflow_report.md
+宿主 Skill      读回决策与证据 → 继续、补证、返工或请设计者决定
+```
+
+原生 ERC/DRC 由固定解析器处理。空数组是有效零项，非空项默认按错误计，失败信封或矛盾计数不能视为零项。原生检查、目标编译和固件校验按请求纳入门禁。S3、S4 默认要求 PCB，其他阶段有板也检查。未请求项单列 SKIPPED。快照只能证明其中保存的检查结果，缺少拓扑维度时无法评估对应功能变化。
+
+每轮按缺证、功能退化、人工介入、P0、待确认 P1、可推进的顺序决策。先比较有效 P0，再比较有效问题总数。默认连续两次无进展、出现 A → B → A 震荡或第八轮仍有未决问题时转人工。按精确 ID 接受只覆盖该风险，按规则码接受覆盖同码风险。接受记录随轮次保留。每个工程使用独立目录，单写者串行追加，各文件分别原子替换。宿主不得改写证据或自行判读原生数组。
+
+### Core 与现有入口
+
 ```text
 +-------------------------------------------------------------------+
 | 5. 交互与交付层                                                   |
@@ -199,7 +220,7 @@ L4 覆盖 25 个具名家族，STM32F103 优先匹配 `stm32f1`，STM32L431 等�
 3. [`site/index.html`](../site/index.html) 内联 CSS、JavaScript 和 SVG。标签切换、局部图查看与复制均在浏览器内完成，无外部 CDN 或运行时 API 请求。页面只展示构建快照，不能分析访客工程。
 4. [CI](../.github/workflows/ci.yml) 使用 `--output`（等价于 `--output-dir`）指定临时目录，将新生成的 `index.html` 与仓库文件逐字节比较。样例或构建逻辑改变时需同步重建。CI 不负责发布。
 
-Pages 展台构建时从 README 速览表读取全量回归计数，并在页脚展示离线原理图 SVG 渲染能力。当前 42 个模块共 958 项单测，验收目标为 `958/958`。其中 `test_review_pack.py` 有 16 项，`test_extension_package.py` 有 46 项，`test_sch_render.py` 有 25 项，`test_polarity_lowside_drive.py` 有 14 项，`test_web_server.py` 有 58 项，`test_web_frontend_structure.py` 有 8 项，`test_pcb_deep_rules.py` 有 85 项，`test_pcb_layout.py` 有 30 项，`test_sch_layout_rules.py` 有 35 项，`test_repair_brief.py` 有 30 项，`test_packaging_and_bridge_shell.py` 有 6 项，`test_pinout_preview.py` 有 20 项，`test_pages_demo.py` 有 23 项。实测结果见[验收表](acceptance_matrix.md)。编译、链接与实板验证的适用范围见[已知限制](KNOWN_LIMITATIONS.md)。
+Pages 展台构建时从 README 速览表读取全量回归计数，并在页脚展示离线原理图 SVG 渲染能力。当前 43 个模块共 980 项单测，验收目标为 `980/980`。其中 `test_review_pack.py` 有 16 项，`test_extension_package.py` 有 46 项，`test_sch_render.py` 有 25 项，`test_polarity_lowside_drive.py` 有 14 项，`test_web_server.py` 有 58 项，`test_web_frontend_structure.py` 有 8 项，`test_pcb_deep_rules.py` 有 85 项，`test_pcb_layout.py` 有 30 项，`test_sch_layout_rules.py` 有 35 项，`test_repair_brief.py` 有 30 项，`test_packaging_and_bridge_shell.py` 有 6 项，`test_pinout_preview.py` 有 20 项，`test_pages_demo.py` 有 23 项。实测结果见[验收表](acceptance_matrix.md)。编译、链接与实板验证的适用范围见[已知限制](KNOWN_LIMITATIONS.md)。
 
 
 ## chunked 离线回归与真机边界
@@ -220,6 +241,6 @@ Pages 展台构建时从 README 速览表读取全量回归计数，并在页脚
 - **最小功能保持**。`convergence.py` 比较脱敏拓扑摘要，提示主控变更、器件位号增删（含总数不变的替换）、主控已连脚断连或改标 NC、固件有效信号数减少。比较完整网络端点集合可区分纯改名与改名时外设掉线。`convergence.md`、`convergence.svg` 和 Web 收敛面板突出显示提醒，不阻断，也不计入 P0/P1。
 - **色标与拼写**。`NET_TYPO_SUSPECT` 仅在 `_`、`-` 等分隔边界上恰有一段不同、该段两侧均为 `{R, G, B, W, Y}` 中的单字母且两网各连至少 2 脚时豁免色标变体。保留 `LED_CTRL`/`LED_CRTL`、`LED_RED`/`LED_RDE`、`LED_ON`/`LED_NO` 和单脚悬空的 `LED_R`/`LED_G` 告警。
 
-**验证范围**。宿主机基线为 42 个模块共 958 项单测（`958/958`）。路径 A 按量 API 实测 6 家，首轮 9/9。路径 B 的 Agent 宿主实测 8 款独立留证，不并入路径 A。内置适配模板覆盖 11 家，CLI `bench --list-providers` 列出 12 个提供方 ID。
+**验证范围**。宿主机回归包含 43 个模块共 980 项单测（验收目标 `980/980`）。路径 A 按量 API 实测 6 家，首轮 9/9。路径 B 的 Agent 宿主实测 8 款独立留证，不并入路径 A。内置适配模板覆盖 11 家，CLI `bench --list-providers` 列出 12 个提供方 ID。
 
 四端零门槛交付（GitHub / PyPI / 零 CDN 在线展台 / 嘉立创扩展广场）+ Windows 免装便携包 + 演示视频。

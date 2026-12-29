@@ -50,6 +50,12 @@
 
 **向上游画板工具反馈问题**时可用 `analyze "<工程路径>" --repair-brief` 获取脱敏 Markdown。加 `--json` 后读取顶层 `repair_brief`，加 `--pcb-view-dir outputs/pcb_review` 可纳入 PCB 初筛。MCP `pinbridge_analyze` 的 `include_repair_brief` 默认关闭，工作台可点「复制画板返工单」。只分享返工单，避免发送含本机路径的全量分析结果。先修 P0，P1 交由设计者或上游画板 Agent 判断，改后复跑体检。`ready_for_firmware` 不代表通电放行。
 
+### 宿主工作流速查
+
+Core（确定性裁判）执行离线规则。Agent 中间层由 `src/pinbridge_eda/agent_workflow.py` 和宿主 Skill 组成。按 S0 隔离、S1 验料、S2 原理图、S3 布局、S4 布线、S5 签核执行。用 `pinbridge agent-gate board --stage S2_SCH --run-dir outputs/run --native-report outputs/erc.json --json` 留证，后续各轮沿用同一工程外目录。
+
+退出码 0 才能推进，1 读本轮决策，2 修正参数或输出路径。原生非空错误数组阻断，未知结构要求补证，删除器件导致的清零暂停复核。禁止宿主自写原生解析器。直读 `workflow_state.json` 与 `workflow_report.md`，单列 SKIPPED 与已接受 P1。门禁不授予通电许可。
+
 ## 5. 按需高级功能（非默认）
 - 常规任务**严禁主动调用** `generate --provider` 或生成「上电前安全核查 / 外设驱动模板 / BOM 优化与替代建议」；仅用户点名需要时按需生成，且开头固定附注：`> 结果仅供参考，通电与打样前请人工复核。`
 
@@ -61,7 +67,7 @@
 
 ### 6.1 Python 运行环境与标准测试命令
 - **Python 运行环境**：零第三方依赖（见 [pyproject.toml](pyproject.toml)，`dependencies = []`、`requires-python >= 3.10`）；测试统一使用标准库 `unittest`（未依赖 `pytest`），直接通过 `python`（Linux/macOS 可用 `python3`）配合 `PYTHONPATH` 运行。
-- 在主仓库或 Worktree 根目录执行**全量单测**。当前 42 个模块共 958 项单测，验收要求 **`958/958`**。Pages 展台构建时从 README 速览表读取全量回归计数。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
+- 在主仓库或 Worktree 根目录执行**全量单测**。当前 43 个模块共 980 项单测，验收要求 **`980/980`**。Pages 展台构建时从 README 速览表读取全量回归计数。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
   ```powershell
   $env:PYTHONPATH = "$PWD\src"
   python -m unittest discover -s tests -p "test_*.py" -v
@@ -109,6 +115,7 @@
   - `src/pinbridge_eda/pcb_deep_rules.py` 在 `deep_check` 默认独立报告 **8 项**深度体检：异网间距（支持 `clearance_mil` 参数化，默认 `4.5 mil`，P0）、同网断路飞线（P0）、钻孔与焊环红线 `PCB_DRILL_RING_RISK`（破环 P0、小孔/窄焊环 P1，跳过 NPTH 与 `SLOT` 槽孔对齐假破环）、显式 NPTH 孔边铜距（P0/P1）、板边距离与电源线宽（P1），以及传入原理图分析后加查的主控去耦与晶振距离（P1）。CLI（`--clearance-mil`）、MCP（`clearance_mil`）与 Web（`/api/analyze`、`/api/layout-check`、`/api/pcb/view`）均已透传。样例 04 加入 PCB 后返工单为 `blocked`（P0 1 项、P1 2 项）。
   - `src/pinbridge_eda/pcb_layout.py`：mil 几何解析（`extract_pcb_layout`）、同面重叠/丝印压焊盘/同面丝印文字互叠检测（`check_pcb_layout`）、离线 2D SVG 总览与局部裁剪渲染（`render_pcb_views`、`inspect_and_render_pcb_layout`）
 - **CLI 入口与工作台**：
+  - `agent_workflow.py` 负责 `agent-gate` 五态归并、功能退化暂停、预算与震荡熔断、P1 留痕。离线定向回归用 `python -m unittest discover -s tests -p "test_agent_workflow.py"`。
   - `src/pinbridge_eda/cli.py` & `src/pinbridge_eda/__main__.py` 提供统一子命令入口（`doctor` / `probe` / `pcb-view` / `sch-view` / `review-pack` / `convergence` / `report` / `analyze` / `generate` / `verify` / `diff` / `highlight` / `bench` / `web` / `mcp`）
   - `src/pinbridge_eda/web/`：`server.py`、`service.py`（兼容门面）、`services/`（Wave 1 模块化工作台服务子包：`environment.py` / `models_store.py` / `analysis_pcb.py` / `firmware_pipeline.py` / `export_diff_bridge.py` / `_facade_deps.py`）、`storage.py` 及 `static/` 零依赖本地网页工作台
   - 工作台前端零构建，共 9 个脚本模块，`web/static/` 下的经典脚本平铺存放，每个文件少于 1,000 行。`index.html` 依次加载 `app_core.js`、`app_svg.js`、`app_check.js`、`app_code.js`、`app_diff_layout.js`、`app_models.js`、`app_actions.js`、`app_report.js` 和启动入口 `app.js`。各脚本用独立 IIFE 封装，通过 `window.PinBridgeUI`（`PB`）共享状态和函数。
@@ -149,6 +156,6 @@
 - **最小功能保持**。`convergence.py` 比较脱敏拓扑摘要，提示主控变更、器件位号增删（含总数不变的替换）、主控已连脚断连或改标 NC、固件有效信号数减少。比较完整网络端点集合可区分纯改名与改名时外设掉线。`convergence.md`、`convergence.svg` 和 Web 收敛面板突出显示提醒，不阻断，也不计入 P0/P1。
 - **色标与拼写**。`NET_TYPO_SUSPECT` 仅在 `_`、`-` 等分隔边界上恰有一段不同、该段两侧均为 `{R, G, B, W, Y}` 中的单字母且两网各连至少 2 脚时豁免色标变体。保留 `LED_CTRL`/`LED_CRTL`、`LED_RED`/`LED_RDE`、`LED_ON`/`LED_NO` 和单脚悬空的 `LED_R`/`LED_G` 告警。
 
-**验证范围**。宿主机基线为 42 个模块共 958 项单测（`958/958`）。路径 A 按量 API 实测 6 家，首轮 9/9。路径 B 的 Agent 宿主实测 8 款独立留证，不并入路径 A。内置适配模板覆盖 11 家，CLI `bench --list-providers` 列出 12 个提供方 ID。
+**验证范围**。宿主机回归包含 43 个模块共 980 项单测（验收目标 `980/980`）。路径 A 按量 API 实测 6 家，首轮 9/9。路径 B 的 Agent 宿主实测 8 款独立留证，不并入路径 A。内置适配模板覆盖 11 家，CLI `bench --list-providers` 列出 12 个提供方 ID。
 
 四端零门槛交付（GitHub / PyPI / 零 CDN 在线展台 / 嘉立创扩展广场）+ Windows 免装便携包 + 演示视频。

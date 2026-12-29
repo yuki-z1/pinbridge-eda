@@ -1,0 +1,284 @@
+"""Offline host workflow, using only synthetic snapshots and public fixtures."""
+import io
+import json
+import os
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from pinbridge_eda.agent_workflow import (
+    WorkflowProfile, load_workflow_profile, parse_native_check_payload, run_agent_gate,
+)
+from pinbridge_eda.cli import main
+from pinbridge_eda.convergence import _workspace
+
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+READY = "READY_FOR_NEXT_STAGE"
+BLOCKED = "BLOCKED_INCOMPLETE"
+FIX = "MUST_FIX_P0"
+HOLD = "FUNCTIONAL_REGRESSION_HOLD"
+ESCALATE = "ESCALATE_TO_HUMAN"
+
+
+def snapshot(errors=(), warnings=(), **extra):
+    def items(codes):
+        return [dict(code=c, targets=["U1"], message_zh="风险 " + c) for c in codes]
+
+    return dict(project_name="演示", diagnostics={"issues": []},
+                repair_brief=dict(p0_blockers=items(errors), p1_warnings=items(warnings)), **extra)
+
+
+class GateTests(unittest.TestCase):
+    def setUp(self):
+        tmp = _workspace()
+        self.root = tmp.__enter__()
+        self.addCleanup(tmp.__exit__, None, None, None)
+        self.path = self.root / "analysis.json"
+        self.run_dir = self.root / "ledger"
+
+    def write(self, value):
+        self.path.write_text(json.dumps(value), encoding="utf-8")
+
+    def gate(self, data, stage="S2_SCH", folder="ledger", **options):
+        self.write(data)
+        return run_agent_gate(self.path, self.root / folder, stage, **options)
+
+    def cli(self, *args):
+        with redirect_stdout(io.StringIO()) as out:
+            status = main(["agent-gate", "--json", *map(str, args)])
+        return status, json.loads(out.getvalue())
+
+    def test_four_rounds(self):
+        for n in range(4):
+            row = self.gate(snapshot("ABC"[n:]), label=str(self.root / "private"))
+            self.assertEqual(row["decision"], FIX if n < 3 else READY)
+            if n:
+                self.assertEqual(row["transition"]["total_delta"], -1)
+                self.assertEqual(len(row["transition"]["resolved"]), 1)
+            self.assertEqual(row["check_statuses"]["target_compile"], "SKIPPED")
+            self.assertIn("native_erc", row["skipped_checks"])
+        names = [f"round_{n:02}_gate.json" for n in range(1, 5)]
+        for name in names + ["workflow_state.json", "workflow_report.md"]:
+            content = (self.run_dir / name).read_bytes()
+            self.assertNotIn(b"\r", content)
+            self.assertNotIn(self.root.name, content.decode("utf-8"))
+            self.assertNotIn("全部检查通过", content.decode("utf-8"))
+            self.assertIn("native_erc", content.decode("utf-8"))
+        self.assertIn("SKIPPED", (self.run_dir / "workflow_report.md").read_text("utf-8"))
+
+    def test_failure_formats(self):
+        for n, raw in enumerate((["short"], {"value": {"drc": [{}]}}, {"drc": ["x"]},
+                                 {"errors": [{}]}, {"passed": False, "totalCount": 2},
+                                 {"issues": [], "passed": False, "errorCount": 2},
+                                 {"drcViolations": [{}]}, {"violations": [{}]})):
+            with self.subTest(raw=raw):
+                row = self.gate(snapshot(native_report=raw), "S5_FINAL", folder=str(n),
+                                profile={"require_native_check": True})
+                self.assertEqual(row["decision"], FIX)
+                self.assertEqual(row["check_statuses"]["native_drc"], "FAIL")
+                self.assertGreater(row["effective_p0_count"], 0)
+                self.assertTrue(row["native_report"]["valid"])
+
+    def test_malformed_blocks(self):
+        for n, raw in enumerate(("", "{bad", {}, {"ok": False}, {"detailedDrc": None},
+                                 {"passed": True, "totalCount": 1}, {"drc": [None]},
+                                 [False], 1, None, [" "], {"ok": False, "value": []},
+                                 {"error": "offline", "drc": []}, {"success": False, "value": []},
+                                 {"skipped": True, "errors": []}, {"degraded": True, "value": []},
+                                 {"passed": False, "totalCount": 0}, {"passed": 1, "totalCount": 0},
+                                 {"passed": True, "totalCount": False}, {"errors": [], "warnings": 1},
+                                 {"drc": None}, {"erc": [], "totalCount": 1},
+                                 {"value": {"data": {"result": []}}}, {"detailedErc": None, "erc": []})):
+            with self.subTest(raw=raw):
+                row = self.gate(snapshot(native_report=raw), folder=str(n),
+                                profile={"require_native_check": True})
+                self.assertEqual(row["decision"], BLOCKED)
+                self.assertEqual(row["check_statuses"]["native_erc"], "UNKNOWN")
+                self.assertFalse(row["native_report"]["valid"])
+
+    def test_native_pass(self):
+        for raw in ([], b"[]", {"value": {"drc": []}}, {"passed": True, "totalCount": 0},
+                    {"ok": True, "data": {"result": []}}, {"errors": [], "warnings": ["risk"]},
+                    {"detailedDrc": None, "passed": True, "totalCount": 0}):
+            self.assertEqual(parse_native_check_payload(raw, "DRC")["status"], "PASS")
+        result = parse_native_check_payload([{"severity": "warn"}, {"severity": "info"}])
+        self.assertEqual((result["status"], result["warning_count"], result["info_count"]), ("PASS", 1, 1))
+        with self.assertRaises(ValueError):
+            parse_native_check_payload([], "unknown")
+
+    def test_native_unavailable(self):
+        for code in ("unavailable", "toolchain_missing", "HOST_UNAVAILABLE", "CLI_NOT_FOUND"):
+            result = parse_native_check_payload({"ok": False, "code": code})
+            self.assertEqual(result["status"], "UNAVAILABLE")
+        row = self.gate(snapshot(), native_report=self.root / "missing")
+        self.assertEqual(row["decision"], BLOCKED)
+        self.assertEqual(row["check_statuses"]["native_erc"], "UNAVAILABLE")
+
+    def test_target_statuses(self):
+        for status, expected in (("toolchain_missing", "UNAVAILABLE"), ("sdk_headers_missing", "UNAVAILABLE"),
+                                 ("unavailable", "UNAVAILABLE"), ("compiled", "PASS"), ("skipped", "SKIPPED"),
+                                 ("compile_failed", "FAIL"), ([], "UNKNOWN"), (None, "UNKNOWN")):
+            row = self.gate(snapshot(target_compile={"status": status}), target_compile=True, folder=str(status))
+            self.assertEqual(row["check_statuses"]["target_compile"], expected)
+            self.assertEqual(row["decision"], {"PASS": READY, "FAIL": FIX}.get(expected, BLOCKED))
+
+    def test_firmware_checks(self):
+        data = snapshot(verification=dict(ok=True, errors=[], gpio_mapping={"errors": 0}),
+                        syntax_check=dict(ok=True, errors=[], verification_level="static_only"))
+        policy = {"require_firmware_verify": True}
+        self.assertEqual(self.gate(data, profile=policy)["decision"], READY)
+        data["syntax_check"]["errors"] = ["bad"]
+        self.assertEqual(self.gate(data, profile=policy)["decision"], FIX)
+        self.assertEqual(self.gate(snapshot(), profile=policy)["decision"], BLOCKED)
+
+    def test_pcb_policy(self):
+        for stage in ("S2_SCH", "S3_LAYOUT", "S4_PCB", "S5_FINAL"):
+            row = self.gate(snapshot(), stage=stage, folder=stage)
+            self.assertEqual(row["decision"], BLOCKED if stage in ("S3_LAYOUT", "S4_PCB") else READY)
+        row = self.gate(snapshot(), "S5_FINAL", profile={"require_pcb": True})
+        self.assertEqual(row["check_statuses"]["pcb_deep_check"], "UNAVAILABLE")
+        self.assertEqual(self.gate(snapshot(), "S3_LAYOUT", profile={"require_pcb": False})["decision"], READY)
+        self.assertEqual(self.gate(snapshot(has_pcb=True), "S5_FINAL")["decision"], BLOCKED)
+        data = snapshot(pcb_consistency=dict(checked=True, ok=True), deep_check={"issues": []})
+        self.assertEqual(self.gate(data, "S4_PCB")["decision"], READY)
+
+    def test_direct_checks(self):
+        data = {"check_statuses": dict(schematic_diagnostics="PASS", l4_constraints="PASS",
+                                       pcb_consistency="PASS", pcb_deep_check="PASS")}
+        self.assertEqual(self.gate(data, "S4_PCB")["decision"], READY)
+        data["check_statuses"]["pcb_consistency"] = "FAIL"
+        self.assertEqual(self.gate(data, "S4_PCB")["decision"], FIX)
+
+    def test_function_losses(self):
+        topology = dict(component_designators=["U1", "R1"], net_endpoints={"A": ["U1.1", "R1.1"]},
+                        mcu_name="controller", effective_signal_count=2, mcu_connected_pins=["1", "2"])
+        for n, change in enumerate((dict(component_designators=["U1"]), dict(net_endpoints={"A": ["U1.1"]}),
+                                    dict(mcu_connected_pins=["2"]), dict(mcu_name="other"),
+                                    dict(effective_signal_count=1))):
+            for allow in (True, False):
+                folder = f"{n}-{allow}"
+                self.gate(snapshot("X", topology_summary=topology), folder=folder)
+                row = self.gate(snapshot(topology_summary={**topology, **change}), folder=folder,
+                                allow_functional_regression=allow)
+                self.assertTrue(row["has_functional_regression"])
+                self.assertEqual(row["decision"], READY if allow else HOLD)
+
+    def test_raw_nc_and_priority(self):
+        pin = dict(pin_num="1", net="LED", role="GPIO")
+        data = snapshot("X", mcu={"designator": "U1", "pins": [pin]},
+                        l4_constraints=dict(status="pass", errors=[]))
+        for folder in ("a", "b"):
+            pin["role"] = "GPIO"
+            self.gate(data, folder=folder)
+            pin["role"] = "NC"
+            data["repair_brief"]["p0_blockers"] = []
+            row = self.gate(data, folder=folder, profile={"require_native_check": folder == "a"})
+            self.assertEqual(row["decision"], BLOCKED if folder == "a" else HOLD)
+
+    def test_stalled(self):
+        for expected in (FIX, FIX, ESCALATE):
+            self.assertEqual(self.gate(snapshot("A"))["decision"], expected)
+
+    def test_oscillation(self):
+        for code in "ABA":
+            row = self.gate(snapshot(code), profile={"max_no_progress_rounds": 6})
+        self.assertEqual(row["decision"], ESCALATE)
+        self.assertIn("震荡", row["decision_reasons"][0])
+
+    def test_budget(self):
+        for end in ("", "A"):
+            for codes in ("AB", end):
+                row = self.gate(snapshot(codes), profile={"max_rounds_budget": 2}, folder="budget" + end)
+            self.assertEqual(row["decision"], ESCALATE if end else READY)
+
+    def test_persistent_acceptance(self):
+        for by in ("code", "p1_id"):
+            data = snapshot(warnings=["WARN"])
+            row = self.gate(data, folder=by)
+            self.assertEqual(row["decision"], "USER_DECISION_P1")
+            key = row["p1_items"][0][by]
+            row = self.gate(data, folder=by, accept_p1=[key + ":已核对间距"])
+            self.assertEqual(row["decision"], READY)
+            self.assertEqual(self.gate(snapshot(), folder=by)["decision"], READY)
+            for file in ("workflow_state.json", "workflow_report.md", "round_03_gate.json"):
+                content = (self.root / by / file).read_text("utf-8")
+                self.assertIn("风险 WARN", content)
+                self.assertIn("已核对间距", content)
+            self.assertEqual(self.gate(data, folder=by)["decision"], READY)
+
+    def test_invalid_acceptance(self):
+        for reason in ("BAD", ":test", "WARN: ", "OTHER:reason"):
+            with self.assertRaises(ValueError):
+                self.gate(snapshot(warnings=["WARN"]), accept_p1=[reason])
+        self.assertFalse(self.run_dir.exists())
+
+    def test_project_write_guard(self):
+        project = self.root / "project"
+        project.mkdir()
+        index = project / "test.eprj3"
+        index.touch()
+        self.write(snapshot())
+        for path in (index, project, self.path):
+            for out in (project, project / "sub"):
+                with self.assertRaises(PermissionError):
+                    run_agent_gate(path, out, "S2_SCH")
+                self.assertEqual(self.cli(path, "--stage", "S2_SCH", "--run-dir", out)[0], 2)
+        self.assertEqual(list(project.iterdir()), [index])
+
+    def test_hardlink_guard(self):
+        self.run_dir.mkdir()
+        self.write(snapshot())
+        os.link(self.path, self.run_dir / "workflow_state.json")
+        with self.assertRaises(PermissionError):
+            run_agent_gate(self.path, self.run_dir, "S2_SCH")
+        self.assertFalse((self.run_dir / "round_01_gate.json").exists())
+
+    def test_profile(self):
+        self.write({"min_signal_mil": 5})
+        self.assertEqual(load_workflow_profile(self.path), WorkflowProfile(min_signal_mil=5))
+        for key, bad in (("unknown", 1), ("min_power_mil", True), ("min_signal_mil", float("nan")),
+                         ("clearance_mil", float("inf")), ("clearance_mil", 51), ("min_power_mil", None),
+                         ("max_rounds_budget", 0), ("max_no_progress_rounds", True), ("require_pcb", 1),
+                         ("require_target_compile", "false"), ("require_native_check", None)):
+            with self.assertRaises(ValueError):
+                load_workflow_profile({key: bad})
+
+    def test_cli(self):
+        self.write(snapshot(warnings=["WARN"]))
+        args = ["--stage", "S5_FINAL", "--run-dir", self.run_dir]
+        self.assertEqual(self.cli(self.path, *args)[0], 1)
+        self.assertEqual(self.cli("--project", self.path, *args, "--accept-p1", "WARN:checked")[0], 0)
+        self.assertEqual(self.cli(self.path, *args, "--accept-p1", "WARN")[0], 2)
+        self.write({})
+        self.assertEqual(self.cli(self.path, *args)[0], 2)
+
+    def test_cli_full(self):
+        self.write(snapshot())
+        native = self.root / "drc.json"
+        native.write_text("[]", "utf-8")
+        policy = self.root / "policy.json"
+        policy.write_text("{}", "utf-8")
+        header = self.root / "board.h"
+        header.touch()
+        with (patch("pinbridge_eda.verifier.verify_generated_header",
+                    return_value=dict(ok=True, errors=[], gpio_mapping={"errors": 0})),
+              patch("pinbridge_eda.verifier.check_c_syntax", return_value=dict(ok=True, errors=[])),
+              patch("pinbridge_eda.verifier.verify_hal_source", return_value=dict(ok=True)),
+              patch("pinbridge_eda.verifier.run_target_cross_compile", return_value=dict(status="compiled"))):
+            status, row = self.cli(self.path, "--run-dir", self.run_dir, "--stage", "S5_FINAL",
+                                   "--native-kind", "drc", "--native-report", native, "--profile", policy,
+                                   "--board", "B", "--mcu", "U1", "--header", header, "--source", header,
+                                   "--hal", "stm32", "--hal-source", header, "--target-compile",
+                                   "--allow-functional-regression", "--label", "末轮")
+        self.assertEqual(status, 0)
+        self.assertEqual(row["check_statuses"]["native_drc"], "PASS")
+        self.assertTrue(row["allow_functional_regression"])
+
+    def test_examples(self):
+        for number, decision in (("01", READY), ("02", FIX), ("04", FIX)):
+            project = next(EXAMPLES.glob(number + "_*"))
+            before = {f: f.stat().st_mtime_ns for f in project.rglob("*")}
+            row = run_agent_gate(project, self.root / number, "S2_SCH")
+            self.assertEqual(row["decision"], decision)
+            self.assertEqual(before, {f: f.stat().st_mtime_ns for f in project.rglob("*")})

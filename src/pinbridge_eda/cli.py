@@ -945,12 +945,49 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
     return serve_mcp_stdio(framing_mode=args.framing)
 
 
+def _cmd_agent_gate(args: argparse.Namespace) -> int:
+    from .agent_workflow import run_agent_gate
+
+    if args.project_dir and args.project_opt:
+        raise ValueError("工程位置参数与 --project 只能指定一个")
+    result = run_agent_gate(
+        _resolve_project_arg(args), args.run_dir, args.stage, profile=args.profile,
+        native_report=args.native_report, native_kind=args.native_kind, accept_p1=args.accept_p1,
+        board=args.board, mcu=args.mcu, header=args.header, source=args.source, hal=args.hal,
+        hal_source=args.hal_source, target_compile=args.target_compile, label=args.label,
+        allow_functional_regression=args.allow_functional_regression)
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(result["decision"], *result["decision_reasons"])
+        print("未请求（SKIPPED）", "、".join(result["skipped_checks"]))
+        for item in result["accepted_p1_records"]:
+            print(item["p1_id"], item["message_zh"], item["reason"])
+    return 0 if result["decision"] == "READY_FOR_NEXT_STAGE" else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pinbridge",
         description="PinBridge-EDA：面向嘉立创EDA专业版的原理图网表提取、固件桥接、改版 Diff 与画布高亮 CLI",
     )
     sub = parser.add_subparsers(dest="command", required=True)
+
+    from .agent_workflow import STAGES
+
+    gate = sub.add_parser("agent-gate", help="宿主工作流阶段门禁与离线留证")
+    gate.add_argument("project_dir", nargs="?", metavar="project_or_snapshot")
+    gate.add_argument("--project", dest="project_opt")
+    gate.add_argument("--run-dir", required=True, help="原工程外的独立会话目录")
+    gate.add_argument("--stage", choices=STAGES, required=True)
+    gate.add_argument("--native-kind", type=str.lower, choices=("erc", "drc"))
+    gate.add_argument("--accept-p1", action="append", metavar="ID_OR_CODE:REASON")
+    for option in ("profile", "native-report", "board", "mcu", "header", "source", "hal",
+                   "hal-source", "label"):
+        gate.add_argument("--" + option)
+    for option in ("target-compile", "allow-functional-regression", "json"):
+        gate.add_argument("--" + option, action="store_true")
+    gate.set_defaults(func=_cmd_agent_gate)
 
     doctor = sub.add_parser("doctor", help="只读离线体检，检查可选工具路径，不启动客户端")
     doctor.add_argument("--json", action="store_true", help="输出结构化 JSON")
@@ -1147,7 +1184,7 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.command in {"convergence", "report"}:
+    if args.command in {"convergence", "report", "agent-gate"}:
         from .convergence import _clean
 
         try:

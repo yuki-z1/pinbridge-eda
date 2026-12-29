@@ -162,6 +162,21 @@ description: >-
 
 不得阻塞离线主流程。图面检查须报告坐标初筛结果和生成的 SVG 路径，明确声明“未执行 PCB 局部实图视觉复核”。即使模型支持看图，离线 CLI 仍未验证器件空间错层和丝印人工可读性，请人工查看局部视图。无有效板图时说明已跳过。
 
+## 宿主设计与改板协议（S0–S5）
+
+Codex、Antigravity、Claude Code 在授权宿主内按下表执行。下文四步闭环仍用于离线分析与固件草稿。Core 负责确定性检查，Agent 中间层 `agent_workflow.py` 负责阶段门禁与留证，宿主负责操作、说明和请求人工决定。
+
+1. **S0 隔离会话与关闭验证**。记录已有编辑器会话和工程版本。在授权副本上操作，为本次任务分配工程外独立目录，逐轮复用。先验证能打开、关闭自建会话并确认列表中已消失。不得关闭用户原会话，无法确认隔离时停手。
+2. **S1 先验器件**。逐项核对立创 C 码、型号、封装、符号引脚与原厂脚表，确认电源、专用脚、极性及电平。证据不足时标注待确认，禁止凭相似型号补脚。
+3. **S2 原理图落栅格与双检**。检查线端吸附、结点与标签，保存并重新读回网表。导出原生 ERC 原始 JSON，执行 `pinbridge agent-gate --stage S2_SCH --project board --run-dir outputs/run --native-report outputs/erc.json --json`，同时核对 Core 诊断和 ERC。
+4. **S3 先过布局再布线**。复核板框、接口方向、去耦距离、重叠和丝印，执行 `pinbridge agent-gate --stage S3_LAYOUT --project board --run-dir outputs/run --json`。禁止带着未解决的门禁阻断转入布线，布局阶段遇到预期飞线阻断须交人工判断。
+5. **S4 布线与验收**。自动及手动布线均须显式设置线宽（mil >= 5），按板厂规则和载流要求提高下限。将实际板规写入 profile，导出本轮原生 DRC，强制执行 `pinbridge agent-gate --stage S4_PCB --project board --run-dir outputs/run --profile outputs/rules.json --native-report outputs/drc.json --json`。必须读回本轮落盘结果。
+6. **S5 固件双安检与签核**。有主控时先执行下文的 `verify` 双安检，再执行 `pinbridge agent-gate --stage S5_FINAL --project board --run-dir outputs/run --header outputs/board_pins.h --source outputs/bringup_test.c --json`。保留适用板规与原生报告参数，要求目标编译时追加 `--target-compile`。无主控工程省略固件参数并说明。直接读取 `workflow_state.json`、`workflow_report.md` 和对应轮次，列出决策、未执行项、已接受风险及理由。关闭自建会话并再次检查会话列表。
+
+**硬禁令**。宿主 AI 禁止手写原生 ERC/DRC 解析脚本、手改账本、越过 `agent-gate` 决策码宣布通过或声称“全部检查通过”。原生回包必须原样提供，无法取得时用 `require_native_check: true` 保留缺口。不得用上一轮结果代替本轮检查。
+
+仅 `READY_FOR_NEXT_STAGE` 可推进。遇 `BLOCKED_INCOMPLETE` 补证，`FUNCTIONAL_REGRESSION_HOLD` 核实功能损失，`ESCALATE_TO_HUMAN` 停止自动返工，`MUST_FIX_P0` 修复后重跑，`USER_DECISION_P1` 请设计者决定。仅经明确授权才能使用 `--allow-functional-regression` 或 `--accept-p1 "风险ID:理由"`。按规则码接受会覆盖同码风险，优先指定精确 ID。签核不代表允许打样或通电。
+
 ## 标准 4 步作业闭环
 
 1. **第 1 步 · 按需取数与工程怀疑**：
@@ -244,6 +259,6 @@ description: >-
 - **最小功能保持**。`convergence.py` 比较脱敏拓扑摘要，提示主控变更、器件位号增删（含总数不变的替换）、主控已连脚断连或改标 NC、固件有效信号数减少。比较完整网络端点集合可区分纯改名与改名时外设掉线。`convergence.md`、`convergence.svg` 和 Web 收敛面板突出显示提醒，不阻断，也不计入 P0/P1。
 - **色标与拼写**。`NET_TYPO_SUSPECT` 仅在 `_`、`-` 等分隔边界上恰有一段不同、该段两侧均为 `{R, G, B, W, Y}` 中的单字母且两网各连至少 2 脚时豁免色标变体。保留 `LED_CTRL`/`LED_CRTL`、`LED_RED`/`LED_RDE`、`LED_ON`/`LED_NO` 和单脚悬空的 `LED_R`/`LED_G` 告警。
 
-**验证范围**。宿主机基线为 42 个模块共 958 项单测（`958/958`）。路径 A 按量 API 实测 6 家，首轮 9/9。路径 B 的 Agent 宿主实测 8 款独立留证，不并入路径 A。内置适配模板覆盖 11 家，CLI `bench --list-providers` 列出 12 个提供方 ID。
+**验证范围**。宿主机回归包含 43 个模块共 980 项单测（验收目标 `980/980`）。路径 A 按量 API 实测 6 家，首轮 9/9。路径 B 的 Agent 宿主实测 8 款独立留证，不并入路径 A。内置适配模板覆盖 11 家，CLI `bench --list-providers` 列出 12 个提供方 ID。
 
 四端零门槛交付（GitHub / PyPI / 零 CDN 在线展台 / 嘉立创扩展广场）+ Windows 免装便携包 + 演示视频。
