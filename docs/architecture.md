@@ -80,7 +80,7 @@
 
 ### PCB 深度体检
 
-`pcb_layout.py` 把 `PAD_NET` 与封装焊盘关联，优先匹配器件、脚号、焊盘 ID，再按脚号回退，并自动识别 `POURED.pourFill` 的 10-mil 坐标比例与已解算热焊盘辐条（保留 `ARC`/`CARC` 扫角与 `R` 旋转角不变）。`pcb_deep_rules.py` 复用 200 mil 网格执行 **7 项**离线几何与工艺红线检查（`pcb_connectivity.py` 负责同网连通、多环铺铜孤岛/内孔判定与 MST 最短飞线）：
+`pcb_layout.py` 把 `PAD_NET` 与封装焊盘关联，优先匹配器件、脚号、焊盘 ID，再按脚号回退，并自动识别 `POURED.pourFill` 的 10-mil 坐标比例与已解算热焊盘辐条（保留 `ARC`/`CARC` 扫角与 `R` 旋转角不变）。`pcb_deep_rules.py` 复用 200 mil 网格默认执行 **7 项**离线几何与工艺红线检查（`pcb_connectivity.py` 负责同网连通、多环铺铜孤岛/内孔判定与 MST 最短飞线）：
 
 - **P0 必改项**：同层异网间距风险 `PCB_CLEARANCE_RISK`（默认 `clearance_mil=4.5`，支持 `0.5–50.0` 参数化）、同网断路/未布通飞线 `PCB_UNROUTED_NET`、金属化钻孔/过孔破环 `PCB_DRILL_RING_RISK`（`annular_ring <= 0`，自动跳过 NPTH 与 `SLOT` 槽孔对齐假破环）。
 - **P1 风险提醒**：板边退让 `PCB_EDGE_CLEARANCE`、电源线宽 `PCB_POWER_TRACE_THIN`、小孔或窄焊环 `PCB_DRILL_RING_RISK`（`< 7.5 mil` 或 `0 < ring < 3.0 mil`），以及传入原理图主控后检查的去耦 `PCB_DECOUPLING_TOO_FAR` 与晶振距离 `PCB_CRYSTAL_TOO_FAR`。
@@ -174,7 +174,7 @@ L4 覆盖 25 个具名家族，STM32F103 优先匹配 `stm32f1`，STM32L431 等�
 
 [`extensions/easyeda-pro/`](../extensions/easyeda-pro/README.md) 的 `extension.json` 在首页、原理图和 PCB 注册菜单（`sch`/`pcb` 含 `runNativeDrcCheck` 原生 DRC 辅助复核）。`dist/index.js` 以经典脚本 IIFE 导出六个动作与 `createEasyEdaHostAdapter`：显式传入 `options.hostAdapter` 时优先使用，否则默认按官方公开 `eda.*` API 严格特性探测并安全降级（提示消息、信息弹窗、`/iframe/index.html` 内置零 CDN 悬浮交互面板、工程与文档上下文、画布高亮回退与原生 DRC）。工作台请求限 HTTP 回环，复制只取 `repair_brief.prompt_markdown`。
 
-`images/generate_logo.py` 默认生成 `512×512` 的 SVG 与 4×4 超采样 RGBA PNG。`pack_eext.py` 预检版本、菜单与导出、路径、≥500×500 图标、`iframe/index.html` 零 CDN 与 CSP 以及文本隐私，只将 7 项白名单文件按固定顺序和时间戳打成仓外 `.eext`。独立 ES Module 客户端与 MCP 模板继续单独分发。提审前仍需回填平台 UUID 并在客户端验证实机导入与权限。
+`images/generate_logo.py` 默认生成 `512×512` 的 SVG 与 4×4 超采样 RGBA PNG。`pack_eext.py` 预检版本、菜单与导出、路径、≥500×500 图标、`iframe/index.html` 零 CDN 与 CSP 以及文本隐私，只将 12 项白名单文件按固定顺序和时间戳打成仓外 `.eext`。独立 ES Module 客户端与 MCP 模板继续单独分发。提审前仍需回填平台 UUID 并在客户端验证实机导入与权限。
 
 ## 5. GitHub Pages 静态展台
 
@@ -190,9 +190,15 @@ L4 覆盖 25 个具名家族，STM32F103 优先匹配 `stm32f1`，STM32L431 等�
 3. [`site/index.html`](../site/index.html) 内联 CSS、JavaScript 和 SVG。标签切换、局部图查看与复制均在浏览器内完成，无外部 CDN 或运行时 API 请求。页面只展示构建快照，不能分析访客工程。
 4. [CI](../.github/workflows/ci.yml) 使用 `--output`（等价于 `--output-dir`）指定临时目录，将新生成的 `index.html` 与仓库文件逐字节比较。样例或构建逻辑改变时需同步重建。CI 不负责发布。
 
-Pages 展台构建时从 README 速览表读取全量回归计数，并在页脚展示离线原理图 SVG 渲染能力。当前 37 个模块共 822 项单测，验收目标为 `822/822`。其中 `test_review_pack.py` 有 16 项，`test_extension_package.py` 有 42 项，`test_sch_render.py` 有 25 项，`test_polarity_lowside_drive.py` 有 14 项，`test_web_server.py` 有 52 项，`test_web_frontend_structure.py` 有 8 项，`test_pcb_deep_rules.py` 有 74 项，`test_sch_layout_rules.py` 有 24 项，`test_repair_brief.py` 有 28 项，`test_packaging_and_bridge_shell.py` 有 6 项，`test_pinout_preview.py` 有 20 项，`test_pages_demo.py` 有 22 项。实测结果见[验收表](acceptance_matrix.md)。编译、链接与实板验证的适用范围见[已知限制](KNOWN_LIMITATIONS.md)。
+Pages 展台构建时从 README 速览表读取全量回归计数，并在页脚展示离线原理图 SVG 渲染能力。当前 38 个模块共 839 项单测，验收目标为 `839/839`。其中 `test_review_pack.py` 有 16 项，`test_extension_package.py` 有 46 项，`test_sch_render.py` 有 25 项，`test_polarity_lowside_drive.py` 有 14 项，`test_web_server.py` 有 52 项，`test_web_frontend_structure.py` 有 8 项，`test_pcb_deep_rules.py` 有 77 项，`test_sch_layout_rules.py` 有 24 项，`test_repair_brief.py` 有 28 项，`test_packaging_and_bridge_shell.py` 有 6 项，`test_pinout_preview.py` 有 20 项，`test_pages_demo.py` 有 22 项。实测结果见[验收表](acceptance_matrix.md)。编译、链接与实板验证的适用范围见[已知限制](KNOWN_LIMITATIONS.md)。
 
 
 ## chunked 离线回归与真机边界
 
 工作台支持 HTTP/1.1 chunked 请求体，优先于 Content-Length，校验分块格式和 2MB 上限。面板对在线服务的 400/422 业务错误保持已连接并展示原因。离线用例覆盖多块中文、扩展、trailer、超限及损坏报文。当前为本地测试 UUID；新版 chunked 真机闭环待用户重启工作台后手工复测，离线回归不等于真机验收。
+
+## 可选线宽与目标编译检查
+
+`pcb-view` 和 `analyze --pcb-view-dir outputs/pcb` 支持 `--min-power-mil`（默认 8）和 `--min-signal-mil`（默认关闭），范围均为 0.5–100 mil。启用信号检查后，`PCB_SIGNAL_TRACE_THIN` 按网络和板面汇总为 P1，定位最窄段。MCP 和 Web 使用同名下划线参数。
+
+`verify --target-compile` 按 `--hal` 或主控型号选工具链，优先编译 `--hal-source`，否则编译 `--source`。单独查看 `target_compile.status`。缺工具链或 SDK 头文件不阻断宿主校验，编译错误会阻断。目标对象编译通过仍需核对芯片配置、链接和实板行为。

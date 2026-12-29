@@ -62,6 +62,23 @@ def _decode_cl_stream(data: bytes) -> list[dict]:
 
 
 class TestMcpServer(unittest.TestCase):
+    def test_width_options(self):
+        from pinbridge_eda.mcp_server import _execute_tool, _tool_definitions
+        schemas = {t["name"]: t["inputSchema"]["properties"] for t in _tool_definitions()}
+        for key in ("min_power_mil", "min_signal_mil"):
+            result = _execute_tool("pinbridge_analyze", dict(project_path=str(EX04), **{key: 9}))
+            self.assertEqual(result["layout_check"]["deep_check"][key], 9)
+            for name in ("pinbridge_analyze", "pinbridge_pcb_view"):
+                self.assertEqual(schemas[name][key], dict(type="number", minimum=.5, maximum=100))
+                for bad in (None, True, 101, .1):
+                    args = dict(project_path=str(EX04), **{key: bad})
+                    if name == "pinbridge_pcb_view":
+                        args["out_dir"] = "outputs"
+                    res = handle_rpc_request(dict(jsonrpc="2.0", id=1, method="tools/call",
+                                                  params=dict(name=name, arguments=args)))
+                    self.assertEqual(res["error"]["code"], -32602)
+
+
     def test_ndjson_handshake_tools_prompts_and_full_flow(self) -> None:
         """NDJSON 模式真实子进程跑通 initialize、ping、6 工具与 3 Prompt（注入桩 CLI 避免唤醒本机 GUI）。"""
         with tempfile.TemporaryDirectory() as tmp:

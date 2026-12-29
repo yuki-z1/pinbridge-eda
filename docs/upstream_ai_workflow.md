@@ -12,7 +12,7 @@
 
 ## 如何选择接入路线
 
-三条路线共用同一个交接点。上游保存含 `sch/` 的完整工程，PinBridge 读取工程并返回 `repair_brief`。只把脱敏后的 `prompt_markdown` 交回上游，完整分析 JSON 可能含本机路径。先解决 P0，再由设计者判断 P1。上游每次另存新版，PinBridge 比较差异并重新体检。
+四条路线共用同一个交接点。上游保存含 `sch/` 的完整工程，PinBridge 读取工程并返回 `repair_brief`。只把脱敏后的 `prompt_markdown` 交回上游，完整分析 JSON 可能含本机路径。先解决 P0，再由设计者判断 P1。上游每次另存新版，PinBridge 比较差异并重新体检。
 
 ### 路线 A · 官方 Agent 开放 MCP 或 Skill 时直接接入
 
@@ -63,6 +63,39 @@ node "$upstream/scripts/build.js" --design "$work/v1_design.json" --dir "$work/v
 `$work` 用于独立保存各版输入、工程与输出。示例假定上游已在其中准备好自己的 `v1_design.json`，顶层关闭 PCB，仅用内联或预设符号，显式标明引脚来源。每一步成功后再进行下一步。可向宿主下达这样的返工指令。
 
 > 先核对返工单中每个 P0 的位号、脚号和网名。确认属于同一网络后才统一标签。逐项说明 P1 的处理决定，保留无关连接。另存 V2，提交新工程供差异复核，不要覆盖 V1。
+
+### 路线 D · 官方 `lceda-pro` CLI 原生画板 + PinBridge 独立双零验收闭环
+
+按 `lceda-pro 4.1.140` 的实测能力分工，官方客户端负责查库、原理图和 PCB 编辑、布线、铺铜及原生 DRC。先辨认会话来源，跳过所有 `origin:"user"` 会话。只操作本次创建且能确认归属的独立会话，不操作或关闭用户窗口。PinBridge 只读已保存的工程，所有输出目录均设在工程外。仓内不写自研画板脚本，交接材料不得包含本机绝对路径、凭据或私人信息。
+
+**阶段 1 · 原理图。** 在原生库用 `lib_Device.searchByProperties` 查询器件，逐项核对型号、符号引脚和焊盘映射，绑定真实封装与立创 C 码。保存含 `sch/` 的工程后执行以下命令。
+
+```sh
+python -m pinbridge_eda analyze project --repair-brief
+python -m pinbridge_eda sch-view project --out-dir outputs/sch
+python -m pinbridge_eda review-pack project --out-dir outputs/review
+```
+
+先消除 P0，再逐页复核重叠、图框、标题栏和 P1。改版后重新导出，交接时只分享脱敏返工单。
+
+**阶段 2 · PCB。** 在隔离会话中确认布局，运行官方极速自动布线、铺铜并重建铜区，执行原生 DRC，保存同一版工程。用下列示例阈值复核，实际阈值按板厂能力和设计要求选取。
+
+```sh
+python -m pinbridge_eda analyze project --repair-brief --pcb-view-dir outputs/pcb --min-power-mil 10 --min-signal-mil 6
+```
+
+按 7+2 复核默认七项深度检查、同面重叠和丝印压焊盘，严格档另查信号细线。每次返工后重跑双方检查。双零要求原生 DRC 错误和警告均为零，独立返工单 P0、P1 也均为零。未执行的检查单列，不计零。
+
+以 ESP32 为例，分别生成通用和芯片 HAL 草稿并核验。
+
+```sh
+python -m pinbridge_eda generate project --hal generic --out outputs/generic
+python -m pinbridge_eda generate project --hal esp32 --out outputs/esp32
+python -m pinbridge_eda verify project --header outputs/generic/board_pins.h --source outputs/generic/bringup_test.c --hal generic --target-compile --json
+python -m pinbridge_eda verify project --header outputs/esp32/board_pins.h --source outputs/esp32/bringup_test.c --hal esp32 --hal-source outputs/esp32/hal/esp32_hal.c --target-compile --json
+```
+
+分别记录宿主级别和 `target_compile.status`，工具链或 SDK 缺失时保留未完成记录。**草稿可生成 ≠ 硬件可安全通电**。仍需人工复核数据手册、回流路径、电平与上电时序。
 
 ## 路线 C 实测账本
 

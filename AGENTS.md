@@ -59,7 +59,7 @@
 
 ### 6.1 Python 运行环境与标准测试命令
 - **Python 运行环境**：零第三方依赖（见 [pyproject.toml](pyproject.toml)，`dependencies = []`、`requires-python >= 3.10`）；测试统一使用标准库 `unittest`（未依赖 `pytest`），直接通过 `python`（Linux/macOS 可用 `python3`）配合 `PYTHONPATH` 运行。
-- 在主仓库或 Worktree 根目录执行**全量单测**。当前 37 个模块共 822 项单测，验收要求 **`822/822`**。Pages 展台构建时从 README 速览表读取全量回归计数。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
+- 在主仓库或 Worktree 根目录执行**全量单测**。当前 38 个模块共 839 项单测，验收要求 **`839/839`**。Pages 展台构建时从 README 速览表读取全量回归计数。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
   ```powershell
   $env:PYTHONPATH = "$PWD\src"
   python -m unittest discover -s tests -p "test_*.py" -v
@@ -69,9 +69,10 @@
   - 公开样例与 Benchmark 回归：`python -m unittest discover -s tests -p "test_examples_and_benchmark.py" -v`
   - CLI 参数与输出契约回归：`python -m unittest discover -s tests -p "test_cli.py" -v`
   - 画板返工单三端与链接保护用 `python -m unittest discover -s tests -p "test_repair_brief.py" -v`（28 项），打包契约与桥接壳用 `test_packaging_and_bridge_shell.py`（6 项）。
-  - 扩展广场用 `python -m unittest discover -s tests -p "test_extension_package.py" -v`（42 项），覆盖扩展清单、512×512 图标、菜单导出、`createEasyEdaHostAdapter` 官方公开 API 适配、`/iframe/index.html` 零 CDN 面板、回环限制、高亮回退、原生 DRC 降级和 7 项白名单离线打包。
+  - 扩展广场用 `python -m unittest discover -s tests -p "test_extension_package.py" -v`（46 项），覆盖扩展清单、512×512 图标、菜单导出、`createEasyEdaHostAdapter` 官方公开 API 适配、`/iframe/index.html` 零 CDN 面板、回环限制、高亮回退、原生 DRC 降级和 12 项白名单离线打包。
   - 晶体管低侧与高侧驱动用 `python -m unittest discover -s tests -p "test_polarity_lowside_drive.py" -v`（14 项），覆盖互补对管描述、控制脚识别、端接冲突、LED 回归与 STC51 HAL 关断电平。
-  - PCB 深度体检与返工单分级用 `python -m unittest discover -s tests -p "test_pcb_deep_rules.py" -v`（74 项）。
+  - 目标交叉编译用 `test_target_compile.py`（8 项离线模拟），CLI 与 MCP 分别为 21 项和 8 项。
+  - PCB 深度体检与返工单分级用 `python -m unittest discover -s tests -p "test_pcb_deep_rules.py" -v`（77 项）。
   - 原理图图面用 `python -m unittest discover -s tests -p "test_sch_layout_rules.py" -v`（24 项），覆盖图框解析、标题栏守卫、距离阈值、6 套公开样例、返工单与工作台定位。
   - 原理图 SVG 用 `python -m unittest discover -s tests -p "test_sch_render.py" -v`（25 项），覆盖图元与变换、多页与归档、疑点裁剪、安全守卫和三端契约。
   - 一键多模态双图审板包用 `python -m unittest discover -s tests -p "test_review_pack.py" -v`（16 项），覆盖导出清单 SHA-256、脱敏、写保护、CLI、MCP `sch_view_dir: null` 与 Pages 多层目录创建。
@@ -102,7 +103,7 @@
   - `src/pinbridge_eda/llm_client.py`：多厂商 OpenAI 兼容客户端、视觉能力判断与自修复闭环
 - **PCB 渲染与布局检查**：
   - `src/pinbridge_eda/pcb_connectivity.py`：纯标准库同网铜皮连通性检查（`_Grid` + 并查集 + 多环铺铜孤岛/内孔与热焊盘辐条）与 Prim 最小生成树（MST）飞线计算（规则 6：`PCB_UNROUTED_NET`，P0）。
-  - `src/pinbridge_eda/pcb_deep_rules.py` 在 `deep_check` 独立报告 **7 项**深度体检：异网间距（支持 `clearance_mil` 参数化，默认 `4.5 mil`，P0）、同网断路飞线（P0）、钻孔与焊环红线 `PCB_DRILL_RING_RISK`（破环 P0、小孔/窄焊环 P1，跳过 NPTH 与 `SLOT` 槽孔对齐假破环）、板边距离与电源线宽（P1），以及传入原理图分析后加查的主控去耦与晶振距离（P1）。CLI（`--clearance-mil`）、MCP（`clearance_mil`）与 Web（`/api/analyze`、`/api/layout-check`、`/api/pcb/view`）均已透传。样例 04 加入 PCB 后返工单为 `blocked`（P0 1 项、P1 2 项）。
+  - `src/pinbridge_eda/pcb_deep_rules.py` 在 `deep_check` 默认独立报告 **7 项**深度体检：异网间距（支持 `clearance_mil` 参数化，默认 `4.5 mil`，P0）、同网断路飞线（P0）、钻孔与焊环红线 `PCB_DRILL_RING_RISK`（破环 P0、小孔/窄焊环 P1，跳过 NPTH 与 `SLOT` 槽孔对齐假破环）、板边距离与电源线宽（P1），以及传入原理图分析后加查的主控去耦与晶振距离（P1）。CLI（`--clearance-mil`）、MCP（`clearance_mil`）与 Web（`/api/analyze`、`/api/layout-check`、`/api/pcb/view`）均已透传。样例 04 加入 PCB 后返工单为 `blocked`（P0 1 项、P1 2 项）。
   - `src/pinbridge_eda/pcb_layout.py`：mil 几何解析（`extract_pcb_layout`）、同面重叠/丝印压焊盘检测（`check_pcb_layout`）、离线 2D SVG 总览与局部裁剪渲染（`render_pcb_views`、`inspect_and_render_pcb_layout`）
 - **CLI 入口与工作台**：
   - `src/pinbridge_eda/cli.py` & `src/pinbridge_eda/__main__.py` 提供统一子命令入口（`doctor` / `probe` / `pcb-view` / `sch-view` / `review-pack` / `analyze` / `generate` / `verify` / `diff` / `highlight` / `bench` / `web` / `mcp`）
@@ -111,7 +112,7 @@
 - **轻量化交付外壳**：
   - `python scripts/build_pages_demo.py` 从公开样例与脱敏账本重建零 CDN 展台 `site/index.html`（UTF-8、LF）。5 个标签页内可切换复制 02/04 返工单，查看 7 项 PCB 深度体检、3 项原理图图面检查和 16 块宽松许可开源大板的 17 行实测表。
   - `packaging/`：Windows 免安装便携包构建脚本（基于官方 Python Embeddable Package，含 `PinBridge_Workbench.bat`、`pinbridge-mcp.bat`、`smoke_test_portable.ps1` 与 `SHA256SUMS.txt`）
-  - `extensions/easyeda-pro/` 保留独立 ES Module 桥接与 MCP 模板。扩展包由 `extension.json`、`dist/index.js`、`iframe/index.html`、`images/`（512×512 PNG 与 SVG）和两份说明组成（共 7 项白名单）。`createEasyEdaHostAdapter` 默认按官方公开 `eda.*` API 严格探测降级，显式 `options.hostAdapter` 优先，禁止猜测私有 API。用 `python extensions/easyeda-pro/pack_eext.py --check-only --json` 离线预检，发行包用 `--out` 写到仓外，严禁提交 `.eext`。
+  - `extensions/easyeda-pro/` 保留独立 ES Module 桥接与 MCP 模板。扩展包由 `extension.json`、`dist/index.js`、`iframe/index.html`、`images/`（512×512 PNG 与 SVG）、演示图片、许可与说明文档组成（共 12 项白名单）。`createEasyEdaHostAdapter` 默认按官方公开 `eda.*` API 严格探测降级，显式 `options.hostAdapter` 优先，禁止猜测私有 API。用 `python extensions/easyeda-pro/pack_eext.py --check-only --json` 离线预检，发行包用 `--out` 写到仓外，严禁提交 `.eext`。
 - **报告 Schema 与契约定义位置**：
   - CLI 参数与输出字段契约：`src/pinbridge_eda/cli.py`（`build_parser`、`_cmd_*`、`_compact_analyze_payload`）
   - 原理图分析/诊断/通电审查字段结构：`src/pinbridge_eda/topology_engine.py`（`analyze_project`）
@@ -130,3 +131,9 @@
 ## chunked 离线回归与真机边界
 
 工作台支持 HTTP/1.1 chunked 请求体，优先于 Content-Length，校验分块格式和 2MB 上限。面板对在线服务的 400/422 业务错误保持已连接并展示原因。离线用例覆盖多块中文、扩展、trailer、超限及损坏报文。当前为本地测试 UUID；新版 chunked 真机闭环待用户重启工作台后手工复测，离线回归不等于真机验收。
+
+## 可选线宽与目标编译检查
+
+`pcb-view` 和 `analyze --pcb-view-dir outputs/pcb` 支持 `--min-power-mil`（默认 8）和 `--min-signal-mil`（默认关闭），范围均为 0.5–100 mil。启用信号检查后，`PCB_SIGNAL_TRACE_THIN` 按网络和板面汇总为 P1，定位最窄段。MCP 和 Web 使用同名下划线参数。
+
+`verify --target-compile` 按 `--hal` 或主控型号选工具链，优先编译 `--hal-source`，否则编译 `--source`。单独查看 `target_compile.status`。缺工具链或 SDK 头文件不阻断宿主校验，编译错误会阻断。目标对象编译通过仍需核对芯片配置、链接和实板行为。

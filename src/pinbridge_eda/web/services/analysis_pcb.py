@@ -24,7 +24,7 @@ from pinbridge_eda.eprj3_parser import parse_eprj3_project
 from pinbridge_eda.epro2_loader import is_epro2_path
 from pinbridge_eda.firmware.storage_and_gate import _path_is_link_or_junction
 from pinbridge_eda.firmware_gen import translate_drc_violations
-from pinbridge_eda.pcb_deep_rules import empty_deep_check, validate_clearance_mil
+from pinbridge_eda.pcb_deep_rules import empty_deep_check, validate_clearance_mil, validate_min_power_mil, validate_min_signal_mil
 from pinbridge_eda.pcb_layout import inspect_and_render_pcb_layout
 from pinbridge_eda.llm_client import NON_MULTIMODAL_NOTICE_ZH, resolve_model_vision_capability
 from pinbridge_eda.topology_engine import analyze_project
@@ -40,7 +40,6 @@ from pinbridge_eda.web.storage import load_models_store, load_pin_overrides, rec
 from ._facade_deps import resolve_service_attr, service_function
 from .environment import validate_project_path, _friendly_display_name, _read_recent_projects
 from .models_store import _configured_vision
-
 
 def _build_smt_summary(analysis: dict[str, Any]) -> dict[str, Any]:
     """根据真实器件属性统计立创基础库/扩展库占比与可优化清单。"""
@@ -80,7 +79,6 @@ _SCH_CARDS = {
     SCH_OUT_OF_FRAME_CODE: ("sch_out_of_frame", "原理图对象越出图框", "out_of_frame_count"),
     SCH_IN_TITLE_BLOCK_CODE: ("sch_title_block", "原理图对象侵入标题栏", "title_block_count"),
 }
-
 
 def _split_diag_title_and_why(code: str, summary_zh: str, targets: list[str]) -> tuple[str, str]:
     """将诊断条目拆分为简洁短标题与通俗危害原因，彻底消除标题与正文复读。"""
@@ -137,7 +135,6 @@ def _split_diag_title_and_why(code: str, summary_zh: str, targets: list[str]) ->
             return head.strip(), tail.strip()
     return clean_summary or code, "请按下方修改建议在原理图中核查对应器件与连线。"
 
-
 def _enrich_diagnostics(
     analysis: dict[str, Any],
     drc_zh: list[dict[str, Any]],
@@ -193,7 +190,6 @@ def _enrich_diagnostics(
         )
     return items
 
-
 def _resolve_client_sync_capability(validated: Path, analysis: dict[str, Any]) -> dict[str, Any]:
     """判断当前加载工程是否具备嘉立创客户端跨探针同步能力。"""
     if validated.is_file() and service_function(is_epro2_path)(validated):
@@ -231,7 +227,6 @@ def cleanup_pcb_view_sessions() -> None:
 
 atexit.register(cleanup_pcb_view_sessions)
 
-
 def _checked_svg(directory: Path, filename: str) -> Path:
     target = directory / filename
     if (not _PCB_FILENAME.fullmatch(filename) or _path_is_link_or_junction(directory)
@@ -261,18 +256,26 @@ def _load_active_vision() -> dict[str, Any]:
     return service_function(_active_vision)(store)
 
 
-def _empty_layout(vision=None, warnings=None, *, clearance_mil=None) -> dict[str, Any]:
+def _pcb_rule_options(clearance_mil=None, min_power_mil=None, min_signal_mil=None):
+    values = dict(clearance_mil=validate_clearance_mil(clearance_mil),
+                  min_power_mil=validate_min_power_mil(min_power_mil),
+                  min_signal_mil=validate_min_signal_mil(min_signal_mil))
+    if clearance_mil is None and min_power_mil is None and min_signal_mil is None:
+        return {}
+    return values
+
+
+def _empty_layout(vision=None, warnings=None, **options) -> dict[str, Any]:
     return dict(has_pcb=False, pcb_skipped=True, session_token=None, overview_url=None,
                 board_bbox=None, stats={}, issue_counts=dict(total=0, overlap=0, silkscreen_on_pad=0),
-                issues=[], crops=[], cropped_count=0, total_issue_count=0, deep_check=empty_deep_check(clearance_mil),
+                issues=[], crops=[], cropped_count=0, total_issue_count=0, deep_check=empty_deep_check(**options),
                 warnings=list(warnings or []), visual_review_executed=False, visual_review_status="skipped",
                 visual_review=dict(vision or service_function(resolve_model_vision_capability)(),
                                    visual_review_executed=False, visual_review_status="skipped"))
 
 
 def _web_layout_result(validated: Path, has_pcb: bool, analysis: dict[str, Any] | None = None,
-                       *, clearance_mil: float | None = None) -> dict[str, Any]:
-    options = {} if clearance_mil is None else {"clearance_mil": clearance_mil}
+                       **options) -> dict[str, Any]:
     try:
         run = resolve_service_attr("_run_pcb_layout_for_web", _run_pcb_layout_for_web)
         layout = run(validated, analysis=analysis, **options) if analysis is not None else run(validated, **options)
@@ -293,8 +296,7 @@ def _web_layout_result(validated: Path, has_pcb: bool, analysis: dict[str, Any] 
 
 
 def _run_pcb_layout_for_web(validated: Path, analysis: dict[str, Any] | None = None,
-                            *, clearance_mil: float | None = None) -> dict[str, Any]:
-    options = {} if clearance_mil is None else {"clearance_mil": clearance_mil}
+                            **options) -> dict[str, Any]:
     vision = _load_active_vision()
     session_dir = Path(tempfile.mkdtemp(prefix="pinbridge_pcb_"))
     registered = False
@@ -325,7 +327,7 @@ def _run_pcb_layout_for_web(validated: Path, analysis: dict[str, Any] | None = N
             crop = {k: raw[k] for k in ("index", "tag", "code", "side", "bbox", "view_bbox", "summary")}
             return dict(crop, filename=name, url=prefix + name)
 
-        deep = dict(res.get("deep_check") or empty_deep_check(clearance_mil))
+        deep = dict(res.get("deep_check") or empty_deep_check(**options))
         deep["crops"] = [register_crop(raw) for raw in deep["crops"]]
         crops = [register_crop(raw) for raw in res["crops"]]
         by_index = {crop["index"]: crop for crop in crops}
@@ -355,11 +357,10 @@ def run_analyze(
     mcu_designator: str | None = None,
     live: bool = False,
     session_id: str | None = None,
-    *, clearance_mil: float | None = None,
+    *, clearance_mil=None, min_power_mil=None, min_signal_mil=None,
 ) -> dict[str, Any]:
     """执行工程解析、拓扑恢复、电气体检与 SMT 成本摘要，并更新最近工程缓存。"""
-    clearance = validate_clearance_mil(clearance_mil)
-    options = {} if clearance_mil is None else {"clearance_mil": clearance}
+    options = _pcb_rule_options(clearance_mil, min_power_mil, min_signal_mil)
     validated = service_function(validate_project_path)(project_path)
     analysis = service_function(analyze_project)(validated, mcu_designator=mcu_designator or None)
 
@@ -514,10 +515,9 @@ def _build_crop_region(
     }
 
 
-def run_layout_check(project_path: str, kind: str = "sch", *, clearance_mil: float | None = None) -> dict[str, Any]:
+def run_layout_check(project_path: str, kind: str = "sch", *, clearance_mil=None, min_power_mil=None, min_signal_mil=None) -> dict[str, Any]:
     """基于真实工程数据扫描可选图面排版关注项，返回纯 JSON 局部坐标视口及裁切槽位。"""
-    clearance = validate_clearance_mil(clearance_mil)
-    options = {} if clearance_mil is None else {"clearance_mil": clearance}
+    options = _pcb_rule_options(clearance_mil, min_power_mil, min_signal_mil)
     validated = service_function(validate_project_path)(project_path)
     parsed = service_function(parse_eprj3_project)(validated)
     health = parsed.get("project_health") or {}

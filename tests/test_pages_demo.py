@@ -55,7 +55,7 @@ class PagesDemoTests(unittest.TestCase):
             self.assertIsNone(re.search(pattern, public, re.I), pattern)
 
     def test_no_marketing_claims(self):
-        self.assertIsNone(re.search(r"(?:零|0)\s*幻觉|AI\s*增强|绝对安全|一键上电|全球首创", self.page, re.I))
+        self.assertIsNone(re.search(r"(?:零|0)\s*幻觉|AI\s*增强|绝对\s*安全|一键上电|全球\s*首创", self.page, re.I))
 
     def test_no_cdn_or_runtime_requests(self):
         self.assertIn('content="default-src \'none\'; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'; '
@@ -193,9 +193,9 @@ class PagesDemoTests(unittest.TestCase):
         footer = self.page.split("<footer>")[1].split("</footer>")[0]
         for token in ("pinbridge doctor", "零弹窗", "不拉起 lceda-pro", "MCP stdio",
                       "topology/", "web/services/", "firmware/", "web/static/app*.js", "8 模块",
-                      "37 个模块", "6 套公开样例", "离线原理图 SVG 渲染", "L4"):
+                      "38 个模块", "6 套公开样例", "离线原理图 SVG 渲染", "L4"):
             self.assertIn(token, footer)
-        self.assertIn("822 项单测", footer)
+        self.assertIn("839 项单测", footer)
         self.assertIn("25 个 MCU 家族/子系", footer)
         self.assertNotRegex(footer, r"\b(?:708|732|757)\b")
 

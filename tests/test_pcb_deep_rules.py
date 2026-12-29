@@ -262,6 +262,37 @@ class DrillRingTests(unittest.TestCase):
 
 
 class ClearanceTests(unittest.TestCase):
+    def test_width_limits(self):
+        for key in ("min_power_mil", "min_signal_mil"):
+            for bad in (True, "4", 0.49, 101, math.nan, math.inf, -math.inf):
+                with self.assertRaisesRegex(ValueError, key):
+                    empty_deep_check(**{key: bad})
+            for value in (.5, 100):
+                self.assertEqual(empty_deep_check(**{key: value})[key], value)
+
+    def test_local_thin_traces(self):
+        layout = board(traces=[line(width=5), line(width=3, points=[(0, 0), (10, 0)]),
+                               line("GND", 50, width=9), line("X", 100, width=6, fill=True)])
+        self.assertEqual(run_pcb_deep_checks(layout)["counts"]["total"], 0)
+        deep = run_pcb_deep_checks(layout, min_power_mil=10, min_signal_mil=7)
+        self.assertEqual(deep["counts"]["signal_trace_thin"], 1)
+        sig, power = deep["issues"]
+        self.assertEqual((sig["code"], sig["segment_count"], sig["metric_mil"]),
+                         ("PCB_SIGNAL_TRACE_THIN", 2, 3))
+        self.assertEqual(sig["bbox"]["x2"], 11.5)
+        self.assertEqual(power["message"], "电源或地线宽度小于 10 mil。")
+        self.assertEqual(brief_for(deep)["p1_count"], 2)
+
+    def test_public_width_defaults(self):
+        examples = Path(__file__).resolve().parents[1] / "examples"
+        for index in range(1, 7):
+            project, = examples.glob(f"0{index}_*")
+            for path in ([project / "v1", project / "v2"] if index == 3 else [project]):
+                deep = pcb_layout.inspect_and_render_pcb_layout(path, out_dir=None)["deep_check"]
+                self.assertEqual(deep["counts"]["signal_trace_thin"], 0)
+                self.assertEqual(deep["counts"]["power_trace_thin"], 0)
+
+
     def test_clearance_override_and_default_message(self):
         layout = board(traces=[line(), line("B", 10.25)])
         deep = run_pcb_deep_checks(layout)
@@ -277,7 +308,7 @@ class ClearanceTests(unittest.TestCase):
         empty = empty_deep_check(4)
         self.assertEqual((empty["enabled"], empty["clearance_mil"], empty["issues"], empty["crops"]),
                          (False, 4, [], []))
-        self.assertEqual(set(empty["counts"]), {"total", "clearance_risk", "edge_clearance", "power_trace_thin",
+        self.assertEqual(set(empty["counts"]), {"total", "clearance_risk", "edge_clearance", "power_trace_thin", "signal_trace_thin",
                                                 "decoupling_too_far", "crystal_too_far", "unrouted_net",
                                                 "drill_ring_risk"})
         self.assertFalse(any(empty["counts"].values()))
@@ -570,9 +601,11 @@ class IntegrationTests(unittest.TestCase):
     def test_cli_view_threshold_and_readable_counts(self):
         self.layout["traces"] = [line(), line("B", 10.25)]
         self.add_open_nets("X")
-        result = self.run_cli("pcb-view", str(self.project), "--out-dir", str(self.out), "--clearance-mil", "4")
+        result = self.run_cli("pcb-view", str(self.project), "--out-dir", str(self.out), "--clearance-mil", "4",
+                              "--min-power-mil", "9", "--min-signal-mil", "7")
         deep = result["deep_check"]
         self.assertEqual((deep["clearance_mil"], deep["counts"]["clearance_risk"]), (4, 0))
+        self.assertEqual((deep["min_power_mil"], deep["min_signal_mil"]), (9, 7))
         output = io.StringIO()
         with redirect_stdout(output):
             cli._print_layout(result)
@@ -582,8 +615,10 @@ class IntegrationTests(unittest.TestCase):
         args = ["analyze", str(self.project), "--clearance-mil", "6.5", "--compact"]
         with patch.object(cli, "analyze_project", return_value=dict(component_count=1)):
             self.assertNotIn("layout_check", self.run_cli(*args))
-            result = self.run_cli(*args, "--pcb-view-dir", str(self.out), "--repair-brief")
-        self.assertEqual(result["layout_check"]["deep_check"]["clearance_mil"], 6.5)
+            result = self.run_cli(*args, "--pcb-view-dir", str(self.out), "--repair-brief",
+                                  "--min-power-mil", "9", "--min-signal-mil", "7")
+        deep = result["layout_check"]["deep_check"]
+        self.assertEqual((deep["clearance_mil"], deep["min_power_mil"], deep["min_signal_mil"]), (6.5, 9, 7))
         self.assertIn("6.5 mil", result["repair_brief"]["prompt_markdown"])
 
     def test_cli_rejects_invalid_before_project_access(self):
@@ -651,6 +686,10 @@ class IntegrationTests(unittest.TestCase):
     def test_web_invalid_before_parsing_not_render_failure(self):
         with patch.object(server.service, "validate_project_path") as validate:
             for route in ("/api/pcb/view", "/api/layout-check", "/api/analyze"):
+                for key in ("min_power_mil", "min_signal_mil"):
+                    status, res = self.post(route, **{key: 101})
+                    self.assertEqual(status, 400)
+                    self.assertIn(key, res["error"])
                 for bad in (0, True, "5", -1, math.nan, math.inf, 99):
                     status, res = self.post(route, clearance_mil=bad)
                     self.assertEqual(status, 400)
@@ -670,13 +709,14 @@ class IntegrationTests(unittest.TestCase):
             session = self.root / str(index)
             session.mkdir()
             with patch.object(analysis_pcb.tempfile, "mkdtemp", return_value=str(session)):
-                status, res = self.post(route, kind="pcb" if index == 1 else "sch", clearance_mil=5+index)
+                status, res = self.post(route, kind="pcb" if index == 1 else "sch", clearance_mil=5+index, min_power_mil=9, min_signal_mil=4)
             self.assertEqual(status, 200, res)
             if index < 2:
                 self.assertEqual(res["kind"], "pcb")
             check = res["layout_check"]
             deep = check["deep_check"]
             self.assertEqual(deep["clearance_mil"], 5+index)
+            self.assertEqual((deep["min_power_mil"], deep["min_signal_mil"]), (9, 4))
             crop = next(c for c in deep["crops"] if c["tag"] == "unrouted")
             self.assertNotIn("path", crop)
             path, name = analysis_pcb.resolve_pcb_svg_file(check["session_token"], crop["filename"])

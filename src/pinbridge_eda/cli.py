@@ -37,7 +37,8 @@ from pinbridge_eda.llm_client import (
     make_openai_client,
 )
 from pinbridge_eda.hal_adapters import SUPPORTED_HAL_TARGETS
-from pinbridge_eda.pcb_deep_rules import DEFAULT_CLEARANCE_MIL, validate_clearance_mil
+from pinbridge_eda.pcb_deep_rules import (DEFAULT_CLEARANCE_MIL, DEFAULT_MIN_POWER_MIL,
+    validate_clearance_mil, validate_min_power_mil, validate_min_signal_mil)
 from pinbridge_eda.pin_overrides import normalize_project_key
 from pinbridge_eda.repair_brief import build_repair_brief
 from pinbridge_eda.topology_engine import analyze_project
@@ -46,6 +47,8 @@ from pinbridge_eda.verifier import (
     resolve_verification_level,
     verify_generated_header,
     verify_hal_source,
+    infer_compile_target,
+    run_target_cross_compile,
 )
 from pinbridge_eda.web.storage import load_pin_overrides
 
@@ -283,6 +286,8 @@ def _print_layout(result: dict[str, Any]) -> None:
                "电源线宽 {power_trace_thin}、去耦距离 {decoupling_too_far}、晶振距离 {crystal_too_far}、"
                "断路飞线 {unrouted_net}、钻孔焊环 {drill_ring_risk}")
               .format(**deep["counts"]))
+        if deep["counts"].get("signal_trace_thin"):
+            print(f"信号线宽 {deep['counts']['signal_trace_thin']}")
     print(f"总览 {result['overview_svg']}")
     for crop in result["crops"]:
         print(f"#{crop['index']} {crop['summary']}  {crop['path']}")
@@ -294,10 +299,12 @@ def _print_layout(result: dict[str, Any]) -> None:
 def _cmd_pcb_view(args: argparse.Namespace) -> int:
     from .pcb_layout import inspect_and_render_pcb_layout
 
-    clearance = validate_clearance_mil(args.clearance_mil)
+    rules = dict(clearance_mil=validate_clearance_mil(args.clearance_mil),
+                 min_power_mil=validate_min_power_mil(args.min_power_mil),
+                 min_signal_mil=validate_min_signal_mil(args.min_signal_mil))
     result = inspect_and_render_pcb_layout(
         _resolve_project_arg(args), args.out_dir, board=args.board, max_crops=args.max_crops,
-        provider_id=args.provider, model=args.model, clearance_mil=clearance,
+        provider_id=args.provider, model=args.model, **rules,
     )
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -357,7 +364,9 @@ def _cmd_review_pack(args: argparse.Namespace) -> int:
 
 
 def _cmd_analyze(args: argparse.Namespace) -> int:
-    clearance = validate_clearance_mil(args.clearance_mil)
+    rules = dict(clearance_mil=validate_clearance_mil(args.clearance_mil),
+                 min_power_mil=validate_min_power_mil(args.min_power_mil),
+                 min_signal_mil=validate_min_signal_mil(args.min_signal_mil))
     proj_path = _resolve_project_arg(args)
     compact = bool(getattr(args, "compact", False))
     review_mode = bool(getattr(args, "review", False))
@@ -423,7 +432,7 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
         from .pcb_layout import inspect_and_render_pcb_layout
 
         check = inspect_and_render_pcb_layout(proj_path, args.pcb_view_dir, board=args.board, analysis=analysis,
-                                              clearance_mil=clearance)
+                                              **rules)
         payload["layout_check"] = check
         drc_zh.extend(translate_drc_violations(diagnostics=check))
         if not args.json and not want_brief:
@@ -614,18 +623,28 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     hal_verification: dict[str, Any] | None = None
     hal_source_arg = getattr(args, "hal_source", None)
     hal_arg = getattr(args, "hal", None)
+    requested = getattr(args, "target_compile", False)
+    target = infer_compile_target((analysis.get("mcu") or {}).get("name"), hal_arg)
+    cross = None
     if hal_source_arg:
         hal_src_path = Path(hal_source_arg)
         if not hal_src_path.is_file():
             raise FileNotFoundError(f"待校验的 HAL 适配源文件不存在: {hal_src_path}")
         hal_verification = verify_hal_source(
             hal_src_path.read_text(encoding="utf-8"),
-            hal_arg or "generic",
+            target if requested else hal_arg or "generic",
             analysis,
             header_text=header_text,
             hal_file_path=hal_src_path,
             out_dir=header_path.parent,
+            target_compile=requested,
         )
+        cross = hal_verification.get("target_compile")
+    elif requested:
+        cross = run_target_cross_compile(target, source_path, include_dirs=[header_path.parent])
+        if cross["status"] == "compile_failed":
+            verify_res["ok"] = False
+            verify_res.setdefault("errors", []).append("TARGET_COMPILE_FAILED: " + cross["message"])
 
     overall_ok = bool(
         verify_res.get("ok")
@@ -648,6 +667,10 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     }
     if hal_verification is not None:
         payload["hal_verification"] = hal_verification
+    if cross:
+        payload["target_compile"] = cross
+        if not args.json:
+            print(f"目标编译 {target} [{cross['status']}] {cross['message']}")
     if args.json:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
@@ -947,6 +970,9 @@ def build_parser() -> argparse.ArgumentParser:
     for command in (view, p_analyze, pack):
         command.add_argument("--clearance-mil", type=float, default=DEFAULT_CLEARANCE_MIL,
                              help="PCB 同层异网最小铜间距，范围 0.5 至 50 mil（默认 4.5）")
+    for command in (view, p_analyze):
+        command.add_argument("--min-power-mil", type=float, default=DEFAULT_MIN_POWER_MIL, help="电源线宽下限（默认 8 mil）")
+        command.add_argument("--min-signal-mil", type=float, default=None, help="信号线宽下限（默认关闭，单位 mil）")
     p_analyze.add_argument("--repair-brief", action="store_true", help="输出脱敏画板返工单，JSON 模式附加 repair_brief")
     p_analyze.set_defaults(func=_cmd_analyze)
 
@@ -978,6 +1004,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_verify.add_argument("--header", required=True, help="待校验的 board_pins.h 文件路径")
     p_verify.add_argument("--source", help="可选的配套 .c 源文件路径（例如 bringup_test.c）")
     p_verify.add_argument("--hal", choices=SUPPORTED_HAL_TARGETS, help="可选指定待核验的 HAL 适配层目标")
+    p_verify.add_argument("--target-compile", action="store_true", default=False, help="尝试目标工具链单文件编译")
     p_verify.add_argument("--hal-source", help="可选的独立 HAL 适配层 .c 文件路径")
     p_verify.add_argument("--mcu", help="手动指定主控芯片位号（如 U1）")
     p_verify.add_argument("--board", help="多 BOARD 工程中指定要校验的板卡名称（默认自动选择主板）")

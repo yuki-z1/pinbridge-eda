@@ -1514,6 +1514,78 @@ def _check_hal_rows(code: str, target: str, model: str, pins: dict[str, dict[str
     return used, row_clocks
 
 
+_TARGET_TOOLS = {
+    "stm32": ("arm-none-eabi-gcc",),
+    "ch32": ("riscv-none-elf-gcc", "riscv64-unknown-elf-gcc", "riscv-none-embed-gcc"),
+    "esp32": ("xtensa-esp32-elf-gcc", "xtensa-esp32s3-elf-gcc", "riscv32-esp-elf-gcc", "idf.py"),
+    "stc51": ("sdcc",),
+    "generic": ("sdcc",),
+}
+
+
+def infer_compile_target(mcu_name, hal_target=None):
+    if hal_target:
+        return hal_target.lower()
+    model = str(mcu_name).lower()
+    for prefix in ("stm32", "ch32", "esp32"):
+        if prefix in model:
+            return prefix
+    return "stc51" if "stc" in model or "8051" in model else "generic"
+
+
+def probe_target_cross_compiler(target):
+    probed = []
+    for name in _TARGET_TOOLS[target]:
+        probed.append(name)
+        path = shutil.which(name)
+        if path:
+            return path, probed
+    return None, probed
+
+
+_SDK_HEADER = re.compile(
+    r"(?:^|[\s:/\\<'\x22])(?:(?:stm32|ch32|esp_)[\w.-]*|(?:driver|freertos)[/\\][\w./\\-]+|8051)\.h\b", re.I
+)
+
+
+def _missing_sdk(output):
+    errors = [line.lower() for line in output.splitlines() if "error" in line.lower()
+              or "no such file or directory" in line.lower() or "cannot open source file" in line.lower()]
+    return bool(errors) and all(_SDK_HEADER.search(line) and any(
+        reason in line for reason in ("no such file or directory", "cannot open source file", "file not found")
+    ) for line in errors)
+
+
+def run_target_cross_compile(target, source, *, requested=True, include_dirs=()):
+    result = dict(requested=requested, target=target, status="skipped", compiler=None, probed=[],
+                  message="未请求目标编译" if not requested else "无待编译源文件")
+    if not requested or source is None:
+        return result
+    compiler, probed = probe_target_cross_compiler(target)
+    result.update(compiler=compiler, probed=probed)
+    limited = "仅完成宿主/静态校验，未完成目标芯片交叉编译"
+    if not compiler:
+        return dict(result, status="toolchain_missing", message="缺少目标工具链，" + limited)
+    if probed[-1] == "idf.py":
+        return dict(result, status="sdk_headers_missing", message="仅发现 idf.py，缺少 IDF 工程环境，" + limited)
+    with tempfile.TemporaryDirectory() as tmp:
+        obj = "target.rel" if probed[-1] == "sdcc" else "target.o"
+        defines = ["-DPINBRIDGE_HAL_STC51"] if target == "stc51" else []
+        cmd = [compiler, "-c", *defines, *(f"-I{Path(d).resolve()}" for d in include_dirs),
+               str(Path(source).resolve()), "-o", str(Path(tmp) / obj)]
+        try:
+            proc = subprocess.run(cmd, cwd=tmp, capture_output=True, text=True, encoding="utf-8",
+                                  errors="replace", timeout=30, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return dict(result, status="compile_failed", message=f"目标编译执行失败 ({type(exc).__name__})")
+        if proc.returncode == 0:
+            return dict(result, status="compiled", message="目标工具链单文件编译通过，未验证具体型号配置、链接或硬件")
+        output = (proc.stderr or "") + "\n" + (proc.stdout or "")
+        if _missing_sdk(output):
+            return dict(result, status="sdk_headers_missing", message="缺少 SDK 头文件，" + limited)
+        return dict(result, status="compile_failed", message=f"目标编译失败 (code={proc.returncode}): {output.strip()[:1500]}")
+
+
 def verify_hal_source(
     hal_text: str,
     hal_target: str,
@@ -1523,6 +1595,7 @@ def verify_hal_source(
     hal_file_path: str | Path | None = None,
     out_dir: str | Path | None = None,
     hal_header_text: str | None = None,
+    target_compile: bool = False,
 ) -> dict[str, Any]:
     """核验独立 HAL 适配层源码（generic / stm32 / stc51 / esp32 / ch32）的安全门禁与宿主编译。"""
     from .firmware_gen import _all_signal_pins, _build_pin_ident_map
@@ -1631,7 +1704,7 @@ def verify_hal_source(
         errors.append("HAL_MISSING_UNIMPLEMENTED_STATUS: 未对接/未绑定外设分支必须返回 PINBRIDGE_ERR_NOT_IMPLEMENTED 或 PINBRIDGE_STATUS_UNSUPPORTED")
 
     # 5. 对 generic 与 stc51 在本机有 sdcc 时执行真实 8051 目标编译检查
-    if not errors and target in {"generic", "stc51"}:
+    if not target_compile and not errors and target in {"generic", "stc51"}:
         sdcc_exe = _find_sdcc_compiler()
         if sdcc_exe is not None:
             can_compile = False
@@ -1685,7 +1758,25 @@ def verify_hal_source(
         else:
             warnings.append("本机未检测到 sdcc，已跳过宿主 8051 编译器实测")
 
-    if target in {"esp32", "ch32"}:
+    extra = {}
+    if target_compile:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "hal.c"
+            src.write_text(hal_text, encoding="utf-8")
+            for name, text in (("board_pins.h", header_text), ("pinbridge_hal.h", hal_header_text)):
+                if text is not None:
+                    (root / name).write_text(text, encoding="utf-8")
+            dirs = [Path(hal_file_path).parent] if hal_file_path else []
+            if out_dir:
+                dirs.append(out_dir)
+            cross = run_target_cross_compile(target, src, include_dirs=dirs)
+            extra["target_compile"] = cross
+            if target in {"generic", "stc51"} and cross["status"] == "compiled":
+                compiler_checked, compiler_name = True, "sdcc"
+            if cross["status"] == "compile_failed":
+                errors.append("TARGET_COMPILE_FAILED: " + cross["message"])
+    elif target in {"esp32", "ch32"}:
         warnings.append(f"{target} HAL 未在当前离线校验中执行目标交叉编译器构建")
 
     return {
@@ -1694,5 +1785,6 @@ def verify_hal_source(
         "errors": errors,
         "warnings": warnings,
         "compiler_checked": compiler_checked,
+        **extra,
         "compiler": compiler_name,
     }

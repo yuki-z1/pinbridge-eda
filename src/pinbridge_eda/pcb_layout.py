@@ -1321,13 +1321,15 @@ def inspect_and_render_pcb_layout(
     max_crops: int = 8, provider_id: str | None = None, model: str | None = None,
     explicit_supports_vision: bool | None = None,
     analysis: dict[str, Any] | None = None, include_deep_checks: bool = True, clearance_mil: float = 4.5,
+    min_power_mil: float = 8.0, min_signal_mil: float | None = None,
 ) -> dict[str, Any]:
     from .pcb_deep_rules import empty_deep_check, run_pcb_deep_checks
 
     layout = extract_pcb_layout(project_path, board)
     checked = check_pcb_layout(layout)
-    deep = (run_pcb_deep_checks(layout, analysis=analysis, clearance_mil=clearance_mil)
-            if include_deep_checks else empty_deep_check(clearance_mil))
+    widths = dict(min_power_mil=min_power_mil, min_signal_mil=min_signal_mil)
+    deep = (run_pcb_deep_checks(layout, analysis=analysis, clearance_mil=clearance_mil, **widths)
+            if include_deep_checks else empty_deep_check(clearance_mil, **widths))
     if out_dir is not None:
         pending = []
         risks = [item for item in deep["issues"] if item["code"] == "PCB_CLEARANCE_RISK"]

@@ -29,10 +29,33 @@ def validate_clearance_mil(value: Any) -> float:
     return float(value)
 
 
-def empty_deep_check(clearance_mil: float = DEFAULT_CLEARANCE_MIL):
-    counts = dict(total=0, clearance_risk=0, edge_clearance=0, power_trace_thin=0,
+DEFAULT_MIN_POWER_MIL = 8.0
+DEFAULT_MIN_SIGNAL_MIL: float | None = None
+
+
+def _validate_width(value: Any, key: str) -> float:
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not 0.5 <= value <= 100.0 or not math.isfinite(value)):
+        raise ValueError(f"{key} 必须为 0.5 至 100.0 之间的有限数值")
+    return float(value)
+
+
+def validate_min_power_mil(value: Any) -> float:
+    return DEFAULT_MIN_POWER_MIL if value is None else _validate_width(value, "min_power_mil")
+
+
+def validate_min_signal_mil(value: Any) -> float | None:
+    return None if value is None else _validate_width(value, "min_signal_mil")
+
+
+def empty_deep_check(clearance_mil: float = DEFAULT_CLEARANCE_MIL, *,
+                      min_power_mil: float = DEFAULT_MIN_POWER_MIL,
+                      min_signal_mil: float | None = DEFAULT_MIN_SIGNAL_MIL):
+    counts = dict(total=0, clearance_risk=0, edge_clearance=0, power_trace_thin=0, signal_trace_thin=0,
                   decoupling_too_far=0, crystal_too_far=0, unrouted_net=0, drill_ring_risk=0)
-    return dict(enabled=False, clearance_mil=validate_clearance_mil(clearance_mil), counts=counts, issues=[], crops=[])
+    return dict(enabled=False, clearance_mil=validate_clearance_mil(clearance_mil), counts=counts, issues=[], crops=[],
+                min_power_mil=validate_min_power_mil(min_power_mil),
+                min_signal_mil=validate_min_signal_mil(min_signal_mil))
 
 
 def _power(net):
@@ -148,8 +171,10 @@ def _issue(rule, layer, nets, objects, box, mil, message, *, severity="warning",
                 metric_mm=round(mil/MIL_PER_MM, 6), metric_mil=round(mil, 6), message=message, **extra)
 
 
-def _copper(layout):
+def _copper(layout, *, min_power_mil: float = DEFAULT_MIN_POWER_MIL,
+                      min_signal_mil: float | None = DEFAULT_MIN_SIGNAL_MIL):
     pads, copper, thin = [], [], {}
+    narrowest = {}
     layers = set()
     for g in chain(layout.get("pads", []), layout.get("vias", []), layout.get("traces", [])):
         layer, net = g.get("layer"), _net(g)
@@ -171,7 +196,9 @@ def _copper(layout):
             points = g.get("points") or []
             if not _valid([(width,)]) or width < 0 or not isinstance(points, (list, tuple)):
                 continue
-            check_width = width < 8 and _power(net)
+            power = _power(net)
+            limit = min_power_mil if power else min_signal_mil
+            check_width = limit is not None and width < limit - 1e-9
             for segment in pairwise(points):
                 if not _valid_path(segment):
                     continue
@@ -179,10 +206,12 @@ def _copper(layout):
                 copper.append((g, segment, width/2, box))
                 if check_width:
                     key = net, _side(layer)
-                    if key not in thin or thin[key]["metric_mil"] > width:
+                    if key not in thin or narrowest[key] > width:
+                        narrowest[key] = width
                         count = thin[key]["segment_count"] if key in thin else 0
-                        thin[key] = _issue("POWER_TRACE_THIN", layer, [net], [], box, width,
-                                           "电源或地线宽度小于 8 mil。", segment_count=count)
+                        rule, label = ("POWER_TRACE_THIN", "电源或地") if power else ("SIGNAL_TRACE_THIN", "信号")
+                        thin[key] = _issue(rule, layer, [net], [], box, width,
+                                           f"{label}线宽度小于 {limit:g} mil。", segment_count=count)
                     thin[key]["segment_count"] += 1
     return pads, copper, sorted(layers), thin.values()
 
@@ -407,15 +436,18 @@ def _drill_rings(layout):
 
 
 def run_pcb_deep_checks(layout: dict[str, Any], *, analysis: dict[str, Any] | None = None,
-                        clearance_mil: float = DEFAULT_CLEARANCE_MIL) -> dict[str, Any]:
-    clearance_mil = validate_clearance_mil(clearance_mil)
+                        clearance_mil: float = DEFAULT_CLEARANCE_MIL,
+                        min_power_mil: float = DEFAULT_MIN_POWER_MIL,
+                        min_signal_mil: float | None = DEFAULT_MIN_SIGNAL_MIL) -> dict[str, Any]:
     from .pcb_connectivity import find_unrouted_nets
 
-    result = empty_deep_check(clearance_mil)
+    result = empty_deep_check(clearance_mil, min_power_mil=min_power_mil, min_signal_mil=min_signal_mil)
+    clearance_mil = result["clearance_mil"]
     result["enabled"] = True
     if not layout.get("has_pcb") or layout.get("pcb_skipped"):
         return result
-    pads, copper, layers, thin = _copper(layout)
+    pads, copper, layers, thin = _copper(layout, min_power_mil=result["min_power_mil"],
+                                         min_signal_mil=result["min_signal_mil"])
     issues = result["issues"]
     issues.extend(_clearances(copper, layers, clearance_mil))
     issues.extend(_edges(layout, pads))
