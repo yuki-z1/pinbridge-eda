@@ -772,6 +772,25 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertEqual(leg_json["code"], "LEGACY_EPRO_UNSUPPORTED")
             self.assertIn(".epro2", leg_json["error"])
 
+            # 旧版 .eprj2 SQLite 单文件在 analyze / pcb-view / sch-view / review-pack 下均返回 exit code 2 与明确指引
+            legacy_eprj2 = root / "legacy_local.eprj2"
+            legacy_eprj2.write_bytes(b"SQLite format 3\x00dummy")
+            out_dir = root / "out_eprj2"
+            for cmd in (
+                ["analyze", str(legacy_eprj2), "--json"],
+                ["pcb-view", str(legacy_eprj2), "--out-dir", str(out_dir / "pcb"), "--json"],
+                ["sch-view", str(legacy_eprj2), "--out-dir", str(out_dir / "sch"), "--json"],
+                ["review-pack", str(legacy_eprj2), "--out-dir", str(out_dir / "pack"), "--json"],
+            ):
+                with self.subTest(cmd=cmd[0]):
+                    rc, out, _ = _run_cli(cmd)
+                    self.assertEqual(rc, 2, out)
+                    payload = json.loads(out)
+                    self.assertFalse(payload["ok"])
+                    self.assertEqual(payload["code"], "LEGACY_EPRJ2_UNSUPPORTED")
+                    self.assertIn(".epro2", payload["error"])
+                    self.assertIn("导出", payload["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

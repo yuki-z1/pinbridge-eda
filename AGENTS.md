@@ -59,7 +59,7 @@
 
 ### 6.1 Python 运行环境与标准测试命令
 - **Python 运行环境**：零第三方依赖（见 [pyproject.toml](pyproject.toml)，`dependencies = []`、`requires-python >= 3.10`）；测试统一使用标准库 `unittest`（未依赖 `pytest`），直接通过 `python`（Linux/macOS 可用 `python3`）配合 `PYTHONPATH` 运行。
-- 在主仓库或 Worktree 根目录执行**全量单测**。当前 38 个模块共 839 项单测，验收要求 **`839/839`**。Pages 展台构建时从 README 速览表读取全量回归计数。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
+- 在主仓库或 Worktree 根目录执行**全量单测**。当前 38 个模块共 844 项单测，验收要求 **`844/844`**。Pages 展台构建时从 README 速览表读取全量回归计数。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
   ```powershell
   $env:PYTHONPATH = "$PWD\src"
   python -m unittest discover -s tests -p "test_*.py" -v
@@ -84,7 +84,7 @@
 ### 6.2 核心模块职责地图
 - **工程解析器**：
   - `src/pinbridge_eda/eprj3_parser.py`：`.eprj3` 工程与 `.esch2` / `.epcb2` / `.epan2` V3/V4 日志解析、多板/多页与模板合并
-  - `src/pinbridge_eda/epro2_loader.py`：`.epro2` / `.epru` 压缩包安全解包与格式校验
+  - `src/pinbridge_eda/epro2_loader.py`：`.epro2` / `.epru` 压缩包安全解包与格式校验，以及旧版 `.epro`（`LEGACY_EPRO_UNSUPPORTED`）与 `.eprj2`（`LEGACY_EPRJ2_UNSUPPORTED`）明确拦截引导
 - **拓扑、固件、校验与桥接**：
   - `src/pinbridge_eda/repair_brief.py` 汇总工程健康、解析告警、原理图诊断、L4 及可选 PCB 检查，输出脱敏 P0/P1 清单。使用压缩前的原始引脚数据，不修改输入。
   - `src/pinbridge_eda/sch_layout_rules.py` 供诊断与工作台共用。3 项原理图图面检查分别为同页符号重叠 `SCH_SYMBOL_OVERLAP`、越出显式图框 `SCH_OUT_OF_FRAME` 和侵入标题栏 `SCH_IN_TITLE_BLOCK`。无图框时只检查重叠。三项均为 warning，返工单归 P1，不改变固件门禁。
@@ -93,7 +93,7 @@
   - `src/pinbridge_eda/topology_engine.py`（兼容门面）与 `src/pinbridge_eda/topology/`（Wave 1 模块化子包：`netlist_builder.py` / `signal_rules.py` / `mcu_classifier.py` / `polarity_analyzer.py` / `diagnostics_rules.py` / `project_analysis.py`）：原理图网表拓扑恢复、MCU 引脚角色识别、假连接与通电前体检（`analyze_project`）
   - `src/pinbridge_eda/firmware_gen.py`（兼容门面）与 `src/pinbridge_eda/firmware/`（Wave 2 模块化子包：`storage_and_gate.py` / `topology_plan.py` / `renderers.py` / `pipeline.py` / `_facade_deps.py`）：`board_pins.h` / `bringup_test.c` / `report.md` 生成、7 行分项验证矩阵与人话 DRC 转译
   - `src/pinbridge_eda/hal_adapters.py`：独立 HAL 适配层（5 套后端：`generic` / `stm32` / `stc51` / `esp32` / `ch32`，含端口时钟使能、ESP-IDF v5 `i2c_master.h` 条件编译、`Makefile.ch32.example`、`Makefile.stm32.example`、`CMakeLists.txt.esp32.example`、I2C 探测绑定与 `.new` 防覆盖保护）
-  - `src/pinbridge_eda/l4_pin_constraints.py`：L4 确定性硬件引脚约束初筛（**25 个具名家族**声明式规则表：经典 ESP32 / S2 / S3 / C3 / C6 / H2 / P4、STM32 通用 / G0 / F1 / F4 / H7、GD32F30x / F4xx、AT32F4xx、TI MSPM0、CH32V 通用 / V00x / V103 / V30x、STC89 / 8051、STC8H / G / A 与 STC32G、ATmega328、RP2040 / 2350、nRF52，外加 `generic_pin_name_only` 回退）
+  - `src/pinbridge_eda/l4_pin_constraints.py`：L4 确定性硬件引脚约束初筛（**25 个具名家族**声明式规则表：经典 ESP32 / S2 / S3 / C3 / C6 / H2 / P4、STM32 通用 / G0 / F1 / F4 / H7、GD32F30x / F4xx、AT32F4xx、TI MSPM0、CH32V 通用 / V00x / V103 / V30x、STC89 / 8051、STC8H / G / A、STC12 / 15 与 STC32G、ATmega328、RP2040 / 2350、nRF52，外加 `generic_pin_name_only` 回退）
   - `src/pinbridge_eda/mcp_server.py`：零依赖标准 stdio MCP Server（JSON-RPC 2.0，兼容 NDJSON 与 `Content-Length` 双帧，6 工具 + 3 Prompt + 原工程只读隔离守卫）
   - `src/pinbridge_eda/pin_overrides.py`：工程外五元组引脚确认持久化（改版变化自动失效重提示）
   - `src/pinbridge_eda/pinout_preview.py` 从已连接的非电源脚、极性、同网器件和 L4 / 原理图诊断生成逐脚说明及 SVG。工作台 `/api/analyze` 的 `pinout_preview` 应用有效确认记录并保留原始 `analysis`，展台复用样例 01、06。SVG 禁用 ID、脚本和外部引用。逻辑连接预演不替代人工上电核验。

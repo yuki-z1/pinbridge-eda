@@ -2775,6 +2775,20 @@ toast = (msg) => notices.push(msg);
         for ghost in ("var(--surface)", "var(--muted)", "var(--ink-2"):
             self.assertNotIn(ghost, css, f"style.css 不应残留未定义变量 {ghost}")
 
+    def test_legacy_eprj2_returns_400_with_friendly_guidance(self) -> None:
+        """Web /api/analyze 与 /api/pcb/view 传入 .eprj2 时须返回 400 与 LEGACY_EPRJ2_UNSUPPORTED，绝不返回 500。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            legacy_eprj2 = Path(tmp) / "legacy_local.eprj2"
+            legacy_eprj2.write_bytes(b"SQLite format 3\x00dummy")
+            for route in ("/api/analyze", "/api/pcb/view"):
+                with self.subTest(route=route):
+                    code, body = self._post_json(route, {"project_path": str(legacy_eprj2)})
+                    self.assertEqual(code, 400, body)
+                    self.assertFalse(body.get("ok"))
+                    self.assertEqual(body.get("code"), "LEGACY_EPRJ2_UNSUPPORTED")
+                    self.assertIn(".epro2", body.get("error", ""))
+                    self.assertIn("导出", body.get("error", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

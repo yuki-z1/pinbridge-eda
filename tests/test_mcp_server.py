@@ -349,6 +349,41 @@ class TestMcpServer(unittest.TestCase):
             payload = json.loads(resp["result"]["content"][0]["text"])
             self.assertFalse(payload["ok"], payload)
 
+    def test_legacy_eprj2_returns_structured_invalid_params(self) -> None:
+        """MCP 调用 pinbridge_analyze / pinbridge_pcb_view 传入 .eprj2 时须返回 -32602 及错误码。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            in_dir = Path(tmp) / "in_proj"
+            in_dir.mkdir(parents=True, exist_ok=True)
+            legacy_eprj2 = in_dir / "legacy_local.eprj2"
+            legacy_eprj2.write_bytes(b"SQLite format 3\x00dummy")
+            out_dir = Path(tmp) / "out_pcb"
+            reqs = [
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": "pinbridge_analyze", "arguments": {"project_path": str(legacy_eprj2)}},
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "pinbridge_pcb_view",
+                        "arguments": {"project_path": str(legacy_eprj2), "out_dir": str(out_dir)},
+                    },
+                },
+            ]
+            raw = b"\n".join(json.dumps(r, ensure_ascii=False).encode("utf-8") for r in reqs) + b"\n"
+            stdout, stderr, rc = _run_mcp_session(raw)
+            self.assertEqual(rc, 0, stderr.decode("utf-8", errors="replace"))
+            by_id = {m["id"]: m for m in (json.loads(ln) for ln in stdout.decode("utf-8").splitlines() if ln.strip())}
+            for rid in (1, 2):
+                err = by_id[rid]["error"]
+                self.assertEqual(err["code"], -32602, err)
+                self.assertEqual(err["data"]["code"], "LEGACY_EPRJ2_UNSUPPORTED", err)
+                self.assertIn(".epro2", err["message"])
+
 
 if __name__ == "__main__":
     unittest.main()

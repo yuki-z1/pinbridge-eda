@@ -18,11 +18,27 @@ from pathlib import Path
 from typing import Any
 
 from pinbridge_eda.epro2_loader import (
-    Epro2FormatError, _footprint_uuid, _load_json, is_epro2_path, is_legacy_epro_path, open_epro2_as_eprj3_dir,
+    Epro2FormatError,
+    _footprint_uuid,
+    _load_json,
+    is_epro2_path,
+    is_legacy_eprj2_path,
+    is_legacy_epro_path,
+    open_epro2_as_eprj3_dir,
+    raise_if_legacy_project_path,
 )
 
 _TEMPLATE_RE = re.compile(r"^=\{(.+?)\}$")
 _HEX16_RE = re.compile(r"^(?:[0-9a-f]{16}|[0-9a-f]{32})$", re.IGNORECASE)
+_UUID_RE = re.compile(
+    r"^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,})$",
+    re.IGNORECASE,
+)
+_PART_UNIT_SUFFIX_RE = re.compile(r"(?:[._]\d{1,2})$")
+_MEANINGLESS_PART_ID_RE = re.compile(
+    r"^(?:part|unit|subpart|sym|symbol|comp|component|dev|device|main|other|default|none|null|unknown|missing|e\d+|ie\d+|p\d+|u\d*)$",
+    re.IGNORECASE,
+)
 _GENERIC_RF_BAND_RE = re.compile(
     r"^(?:\d+(?:\.\d+)?\s*G(?:HZ)?(?:\s*/\s*\d+(?:\.\d+)?\s*G(?:HZ)?)*)$",
     re.IGNORECASE,
@@ -277,6 +293,23 @@ def _strip_inner_line(raw_inner: str) -> str:
     if text.endswith("|"):
         text = text[:-1].rstrip()
     return text
+
+
+def _extract_name_from_part_id(part_id: str, designator: str = "") -> str:
+    """当器件常规名称字段均为空时，安全剥离单个多单元后缀并从 partId 回退型号。"""
+    raw = str(part_id or "").strip()
+    if not raw or _TEMPLATE_RE.match(raw) or _HEX16_RE.match(raw) or _UUID_RE.match(raw):
+        return ""
+    candidate = _PART_UNIT_SUFFIX_RE.sub("", raw, count=1).strip()
+    if len(candidate) < 3 or not re.search(r"[A-Za-z]", candidate):
+        return ""
+    if _TEMPLATE_RE.match(candidate) or _HEX16_RE.match(candidate) or _UUID_RE.match(candidate):
+        return ""
+    if _MEANINGLESS_PART_ID_RE.match(candidate):
+        return ""
+    if designator and candidate.upper() == str(designator).strip().upper():
+        return ""
+    return candidate
 
 
 def _resolve_template(value: Any, attrs: dict[str, Any]) -> str:
@@ -899,6 +932,7 @@ def _parse_main_document(doc: ParsedLogDocument, rows: list[tuple[dict[str, Any]
                 or str(merged_attrs.get("Value") or "").strip()
                 or device_name
                 or (dev_info.get("title") if dev_info else "")
+                or _extract_name_from_part_id(part_id, designator=designator)
             )
         elif _GENERIC_RF_BAND_RE.match(name):
             for cand_name in (
@@ -1547,12 +1581,7 @@ def _parse_eprj3_directory(
 def parse_eprj3_project(project_path: str | Path, board: str | None = None) -> dict[str, Any]:
     """扫描并解析 .eprj3 文件夹工程或原生 .epro2 / .epru 归档，返回结构化工程摘要、文件清单与告警。"""
     target = Path(project_path)
-    if is_legacy_epro_path(target):
-        raise Epro2FormatError(
-            "检测到旧版嘉立创专业版 V2 .epro 文件，当前仅支持 V3/V4 .eprj3 文件夹与 .epro2 工程包，"
-            "请在嘉立创 EDA 专业版中另存为 .epro2 或 .eprj3 后重试。",
-            code="LEGACY_EPRO_UNSUPPORTED",
-        )
+    raise_if_legacy_project_path(target)
     if is_epro2_path(target):
         if not target.exists() or not target.is_file():
             raise FileNotFoundError(f"工程文件不存在: {target}")

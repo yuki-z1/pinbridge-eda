@@ -15,7 +15,13 @@ from typing import Any
 from xml.etree import ElementTree as ET
 
 from .eprj3_parser import _extract_attr_map, _extract_bus_entry_endpoints, _to_float as num, parse_eprj3_project
-from .epro2_loader import is_epro2_path, is_legacy_epro_path, open_epro2_as_eprj3_dir
+from .epro2_loader import (
+    is_epro2_path,
+    is_legacy_eprj2_path,
+    is_legacy_epro_path,
+    open_epro2_as_eprj3_dir,
+    raise_if_legacy_project_path,
+)
 from .firmware.storage_and_gate import _atomic_write_text, _guard_output_path
 from .llm_client import resolve_model_vision_capability
 from .pcb_layout import _Grid, _arc, _box, _corners, _documents, _expand, _paths, _records, _size, _union
@@ -326,9 +332,14 @@ class _Page:
 def inspect_and_render_schematic(project_path, out_dir=None, *, board=None, max_crops=4, provider_id=None,
                                  model=None, explicit_supports_vision=None, parsed_project=None) -> dict[str, Any]:
     """按解析器选板及图页顺序返回检查结果，指定输出目录时另存总览与局部 SVG。"""
+    raise_if_legacy_project_path(project_path)
     archive = is_epro2_path(project_path)
     with open_epro2_as_eprj3_dir(project_path) if archive else nullcontext(project_path) as root:
-        parsed = parsed_project if not archive and not is_legacy_epro_path(root) else None
+        parsed = (
+            parsed_project
+            if not archive and not is_legacy_epro_path(root) and not is_legacy_eprj2_path(root)
+            else None
+        )
         parsed = parsed or parse_eprj3_project(root, board=board)
         pages = parsed["schematics"] if parsed["project_health"]["has_schematics"] else []
         pages = [dict(s, components=list(filter(_valid, s["components"])),

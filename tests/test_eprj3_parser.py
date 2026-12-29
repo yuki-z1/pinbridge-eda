@@ -742,6 +742,86 @@ class TestEprj3Parser(unittest.TestCase):
             self.assertEqual(len(sch["short_bridges"]), 1)
             self.assertEqual(sch["short_bridges"][0]["id"], "sh1")
 
+    def test_empty_name_falls_back_to_part_id_safely(self) -> None:
+        """验证器件常规名称为空时仅安全回退非占位 partId 并剥离单个多单元后缀。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "part_id_fallback"
+            (proj / "sch" / "Main").mkdir(parents=True, exist_ok=True)
+            (proj / "PartIdFallback.eprj3").write_text(json.dumps({"name": "PartIdFallback"}), encoding="utf-8")
+
+            sch_lines = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_frame20"}|',
+                '{"type":"META","ticket":2,"id":"META"}||{"title":"Frame","docType":20}|',
+                '{"type":"DOCHEAD","ticket":3}||{"docType":"SYMBOL","uuid":"sym_pwr18"}|',
+                '{"type":"META","ticket":4,"id":"META"}||{"title":"PWR","docType":18}|',
+                '{"type":"DOCHEAD","ticket":5}||{"docType":"SYMBOL","uuid":"sym_short22"}|',
+                '{"type":"META","ticket":6,"id":"META"}||{"title":"Short-Symbol","docType":22}|',
+                '{"type":"DOCHEAD","ticket":10}||{"docType":"SCH_PAGE"}|',
+                '{"type":"META","ticket":11,"id":"META"}||{"title":"P1"}|',
+                # U1: Name/DeviceName 为空，partId 为带 .1 后缀的真实型号
+                '{"type":"COMPONENT","ticket":20,"id":"u1"}||{"x":0,"y":0,"partId":"STC12C5A60S2-35I-PDIP40.1"}|',
+                '{"type":"ATTR","ticket":21,"id":"u1a1"}||{"parentId":"u1","key":"Designator","value":"U1"}|',
+                '{"type":"ATTR","ticket":22,"id":"u1a2"}||{"parentId":"u1","key":"Name","value":""}|',
+                '{"type":"ATTR","ticket":23,"id":"u1a3"}||{"parentId":"u1","key":"DeviceName","value":"{\\"name\\":\\"\\"}"}|',
+                # U2: _1 多单元后缀
+                '{"type":"COMPONENT","ticket":30,"id":"u2"}||{"x":100,"y":0,"partId":"STC15W4K32S4_1"}|',
+                '{"type":"ATTR","ticket":31,"id":"u2a1"}||{"parentId":"u2","key":"Designator","value":"U2"}|',
+                # U3: 已有非空 Name 不被 partId 覆盖
+                '{"type":"COMPONENT","ticket":40,"id":"u3"}||{"x":200,"y":0,"partId":"WRONG_PART.1"}|',
+                '{"type":"ATTR","ticket":41,"id":"u3a1"}||{"parentId":"u3","key":"Designator","value":"U3"}|',
+                '{"type":"ATTR","ticket":42,"id":"u3a2"}||{"parentId":"u3","key":"Name","value":"STM32F103C8T6"}|',
+                # U4-U9: 无意义/UUID/hex/纯数字/等于位号/missing 均不回退
+                '{"type":"COMPONENT","ticket":50,"id":"u4"}||{"x":300,"y":0,"partId":"550e8400-e29b-41d4-a716-446655440000"}|',
+                '{"type":"ATTR","ticket":51,"id":"u4a1"}||{"parentId":"u4","key":"Designator","value":"U4"}|',
+                '{"type":"COMPONENT","ticket":52,"id":"u5"}||{"x":350,"y":0,"partId":"9585d853cf5e41308dac5cdc93dc3094"}|',
+                '{"type":"ATTR","ticket":53,"id":"u5a1"}||{"parentId":"u5","key":"Designator","value":"U5"}|',
+                '{"type":"COMPONENT","ticket":54,"id":"u6"}||{"x":400,"y":0,"partId":"u.1"}|',
+                '{"type":"ATTR","ticket":55,"id":"u6a1"}||{"parentId":"u6","key":"Designator","value":"U6"}|',
+                '{"type":"COMPONENT","ticket":56,"id":"u7"}||{"x":450,"y":0,"partId":"part_1"}|',
+                '{"type":"ATTR","ticket":57,"id":"u7a1"}||{"parentId":"u7","key":"Designator","value":"U7"}|',
+                '{"type":"COMPONENT","ticket":58,"id":"u8"}||{"x":500,"y":0,"partId":"12345.1"}|',
+                '{"type":"ATTR","ticket":59,"id":"u8a1"}||{"parentId":"u8","key":"Designator","value":"U8"}|',
+                '{"type":"COMPONENT","ticket":60,"id":"u9"}||{"x":550,"y":0,"partId":"U9.1"}|',
+                '{"type":"ATTR","ticket":61,"id":"u9a1"}||{"parentId":"u9","key":"Designator","value":"U9"}|',
+                '{"type":"COMPONENT","ticket":62,"id":"u10"}||{"x":600,"y":0,"partId":"missing"}|',
+                '{"type":"ATTR","ticket":63,"id":"u10a1"}||{"parentId":"u10","key":"Designator","value":"U10"}|',
+                # 图框、电源符与短接桥不受影响
+                '{"type":"COMPONENT","ticket":70,"id":"frm1"}||{"x":0,"y":100,"partId":"FRAME_MODEL.1"}|',
+                '{"type":"ATTR","ticket":71,"id":"frm1a1"}||{"parentId":"frm1","key":"Symbol","value":"sym_frame20"}|',
+                '{"type":"COMPONENT","ticket":72,"id":"pf1"}||{"x":50,"y":100,"partId":"PWR_PART.1"}|',
+                '{"type":"ATTR","ticket":73,"id":"pf1a1"}||{"parentId":"pf1","key":"Symbol","value":"sym_pwr18"}|',
+                '{"type":"ATTR","ticket":74,"id":"pf1a2"}||{"parentId":"pf1","key":"Global Net Name","value":"GND"}|',
+                '{"type":"COMPONENT","ticket":75,"id":"sh1"}||{"x":100,"y":100,"partId":"BRIDGE_PART.1"}|',
+                '{"type":"ATTR","ticket":76,"id":"sh1a1"}||{"parentId":"sh1","key":"Symbol","value":"sym_short22"}|',
+            ]
+            (proj / "sch" / "Main" / "P1.esch2").write_text("\n".join(sch_lines) + "\n", encoding="utf-8")
+
+            parsed = parse_eprj3_project(proj)
+            sch = parsed["schematics"][0]
+            by_des = {c["designator"]: c["name"] for c in sch["components"]}
+            self.assertEqual(by_des["U1"], "STC12C5A60S2-35I-PDIP40")
+            self.assertEqual(by_des["U2"], "STC15W4K32S4")
+            self.assertEqual(by_des["U3"], "STM32F103C8T6")
+            for empty_des in ("U4", "U5", "U6", "U7", "U8", "U9", "U10"):
+                self.assertEqual(by_des[empty_des], "", empty_des)
+            self.assertEqual(len(sch["drawing_frames"]), 1)
+            self.assertEqual(len(sch["net_flag_nodes"]), 1)
+            self.assertEqual(len(sch["short_bridges"]), 1)
+
+    def test_legacy_eprj2_rejected_with_clear_guidance(self) -> None:
+        """验证嘉立创 .eprj2 本地 SQLite 单文件明确抛出 LEGACY_EPRJ2_UNSUPPORTED 与友好引导。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            legacy_eprj2 = Path(tmp) / "legacy_local.eprj2"
+            legacy_eprj2.write_bytes(b"SQLite format 3\x00dummy")
+            with self.assertRaises(Epro2FormatError) as ctx:
+                parse_eprj3_project(legacy_eprj2)
+            self.assertEqual(ctx.exception.code, "LEGACY_EPRJ2_UNSUPPORTED")
+            msg = str(ctx.exception)
+            self.assertIn(".eprj2", msg)
+            self.assertIn("SQLite", msg)
+            self.assertIn("导出", msg)
+            self.assertIn(".epro2", msg)
+
 
 if __name__ == "__main__":
     unittest.main()

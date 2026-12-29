@@ -15,7 +15,7 @@ from pinbridge_eda.cli import _compact_analyze_payload
 from pinbridge_eda.cli_probe import probe_environment
 from pinbridge_eda.diff_engine import diff_projects, render_diff_markdown, write_diff_bundle
 from pinbridge_eda.eprj3_parser import _resolve_project_root
-from pinbridge_eda.epro2_loader import is_epro2_path, is_legacy_epro_path
+from pinbridge_eda.epro2_loader import Epro2FormatError, is_epro2_path, is_legacy_eprj2_path, is_legacy_epro_path
 from pinbridge_eda.firmware.storage_and_gate import _guard_pcb_outputs, _is_linked_output, _path_is_link_or_junction
 from pinbridge_eda.firmware_gen import (
     generate_firmware_bundle,
@@ -99,7 +99,7 @@ def _project_readonly_roots(project_path: Path) -> list[str]:
     roots: list[str] = []
     if project_path.is_symlink() and project_path.is_file():
         roots.append(_norm_real_path(project_path.resolve().parent))
-    if is_epro2_path(project_path) or is_legacy_epro_path(project_path):
+    if is_epro2_path(project_path) or is_legacy_epro_path(project_path) or is_legacy_eprj2_path(project_path):
         roots.append(_norm_real_path(project_path))
         roots.append(_norm_real_path(project_path.parent))
         return list(dict.fromkeys(roots))
@@ -686,6 +686,12 @@ def handle_rpc_request(msg: Any) -> dict[str, Any] | None:
         if exc.data is not None:
             err["data"] = exc.data
         return {"jsonrpc": "2.0", "id": req_id, "error": err}
+    except Epro2FormatError as exc:
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": {"code": JSONRPC_INVALID_PARAMS, "message": str(exc), "data": {"code": exc.code}},
+        }
     except (ValueError, FileNotFoundError, OSError) as exc:
         return {
             "jsonrpc": "2.0",
