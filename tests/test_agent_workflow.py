@@ -49,6 +49,13 @@ class GateTests(unittest.TestCase):
             status = main(["agent-gate", "--json", *map(str, args)])
         return status, json.loads(out.getvalue())
 
+    def test_swapped_keys_hold(self):
+        # CASE-010: identical counts and retained pins do not justify advancing.
+        for a, b in (("U1.1", "U1.3"), ("U1.3", "U1.1")):
+            row = self.gate(snapshot(topology_summary=dict(net_endpoints={"KEY1": [a], "KEY3": [b]})))
+        self.assertEqual(row["decision"], HOLD)
+        self.assertEqual(row["transition"]["functional_changes"][0]["kind"], "net_mapping_swapped")
+
     def test_four_rounds(self):
         for n in range(4):
             row = self.gate(snapshot("ABC"[n:]), label=str(self.root / "private"))

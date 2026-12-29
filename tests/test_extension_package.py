@@ -325,7 +325,7 @@ class TestExtension(unittest.TestCase):
           let text;
           const host = {sys_Dialog: {showInformationMessage(content) { text = content; }}};
           assert.equal((await bridge.showAboutPinBridge({host})).ok, true);
-          for (const term of ["PinBridge-EDA", "0.3.0", "MIT", "个人开源参赛作品", "非嘉立创", "ERC/DRC"])
+          for (const term of ["PinBridge-EDA", "0.3.1", "MIT", "个人开源参赛作品", "非嘉立创", "ERC/DRC"])
             assert.ok(text.includes(term));
           host.sys_Dialog.showInformationMessage = () => false;
           degraded(await bridge.showAboutPinBridge({host}), "ABOUT_FAILED");
@@ -446,7 +446,7 @@ class TestExtension(unittest.TestCase):
         self.assertIn(f'<meta http-equiv="Content-Security-Policy" content="{packer.PANEL_CSP}">', html)
         for term in ("个人开源参赛作品（MIT）", "工具 0 报错 ≠ 可直接打样通电", "未连接 · 待探测",
                      "pinbridge web", "PYTHONPATH=src python -m pinbridge_eda web", "PinBridge_Workbench.bat",
-                     "原生 DRC 复核", "一键体检", "一键复制返工单", "打开浏览器完整工作台", "v0.3.0"):
+                     "原生 DRC 复核", "一键体检", "一键复制返工单", "打开浏览器完整工作台", "v0.3.1"):
             self.assertIn(term, html)
         self.assertNotRegex(html, r"(?i)<link\b|<script[^>]*\bsrc=|@import|\burl\(|innerHTML")
         self.assertEqual(len(re.findall(r'id="(?:PCB|SCH)_\w+"', html)), 9)
@@ -613,7 +613,7 @@ class TestExtension(unittest.TestCase):
         for term in ("hostAdapter", "createEasyEdaHostAdapter", "runNativeDrcCheck", "12 项打包白名单", "CHANGELOG.md", "LICENSE"):
             self.assertIn(term, contract)
         changelog = (EXT / "CHANGELOG.md").read_text(encoding="utf-8")
-        for term in ("0.3.0", "V4.1.140", "功能演示图与 GIF 动图"):
+        for term in ("0.3.1", "V4.1.140", "功能演示图与 GIF 动图"):
             self.assertIn(term, changelog)
         self.assertEqual((EXT / "LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
         for text in (readme, contract, changelog):

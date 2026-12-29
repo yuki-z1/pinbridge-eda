@@ -5,7 +5,7 @@ from copy import deepcopy
 from threading import Lock
 
 from pinbridge_eda.convergence import (
-    _build_ledger, _clean, _parameters, _snapshot_row, analyze_convergence, render_convergence_svg,
+    _build_ledger, _check_meta, _clean, _parameters, _snapshot_row, analyze_convergence, render_convergence_svg,
 )
 from pinbridge_eda.html_report import build_html_report
 from pinbridge_eda.pin_overrides import normalize_project_key
@@ -28,7 +28,8 @@ def record_analysis_snapshot(project_path, analysis_payload, *, layout_check=Non
     brief = analysis_payload.get("repair_brief") or build_repair_brief(analysis, layout_check=layout_check)
     name = _clean(_safe_basename(analysis.get("project_name") or "未命名工程"))
     row = _snapshot_row(brief, _compact_analyze_payload(analysis), index=0, label=name,
-                        kind="session", elapsed_ms=elapsed_ms)
+                        kind="session", elapsed_ms=elapsed_ms,
+                        check_meta=_check_meta({**analysis, **analysis_payload}, brief, layout_check=layout_check))
     with _LOCK:
         history = _SESSION_SNAPSHOTS.setdefault(key, [])
         history.append(row)

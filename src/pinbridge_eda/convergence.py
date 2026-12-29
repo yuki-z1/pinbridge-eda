@@ -11,7 +11,7 @@ import tempfile
 import time
 import unicodedata
 import zipfile
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import contextmanager
 from html import escape
 from pathlib import Path
@@ -32,6 +32,14 @@ from .topology_engine import analyze_project, build_project_topology, parse_eprj
 _ARCHIVES = {".epro2", ".epru", ".zip"}
 _MAX_PLAIN_ZIP_ENTRIES = 512
 _MAX_PLAIN_ZIP_BYTES = loader.MAX_EPRO2_ARCHIVE_BYTES
+_THRESHOLDS = {
+    "clearance_mil": ("PCB_CLEARANCE_RISK", "PCB_NPTH_COPPER_INTRUSION"),
+    "min_power_mil": ("PCB_POWER_TRACE_THIN",),
+    "min_signal_mil": ("PCB_SIGNAL_TRACE_THIN",),
+}
+_PCB_DEEP_CODES = {"PCB_EDGE_CLEARANCE", "PCB_DECOUPLING_TOO_FAR", "PCB_CRYSTAL_TOO_FAR",
+                   "PCB_UNROUTED_NET", "PCB_DRILL_RING_RISK"}.union(*_THRESHOLDS.values())
+_PCB_LAYOUT_CODES = {"PCB_COMPONENT_OVERLAP_SUSPECT", "PCB_SILKSCREEN_ON_PAD", "PCB_SILKSCREEN_OVERLAP"}
 _DISCLAIMER = "收敛仅表示末轮静态问题清零，不能替代原厂数据手册核验、原生 ERC/DRC 与人工通电审查。"
 
 
@@ -301,6 +309,41 @@ def _topology_summary(data):
     return result
 
 
+def _net_changes(old_nets, new_nets):
+    current = {n: set(eps) for n, eps in new_nets.items()}
+    renamed_to, target_sources = {}, defaultdict(list)
+    for name, endpoints in sorted(old_nets.items()):
+        previous = set(endpoints)
+        if previous <= current.get(name, set()):
+            target_sources[name].append(name)
+            continue
+        matches = sorted(n for n, eps in current.items() if previous <= eps)
+        if not matches:
+            yield dict(kind="net_endpoint_lost", net=name, endpoints=endpoints,
+                       message=f"{name} 原端点未完整保留：" + "、".join(endpoints))
+            continue
+        renamed_to[name] = matches
+        for target in matches:
+            target_sources[target].append(name)
+
+    for name, matches in renamed_to.items():
+        for target in matches:
+            if name not in current and target not in old_nets:
+                continue
+            if name in renamed_to.get(target, ()):
+                if name < target:
+                    yield dict(kind="net_mapping_swapped", nets=[name, target],
+                               message=f"网络映射互换：{name} ↔ {target}（原端点集合已对调，请核对引脚与固件定义）")
+            else:
+                yield dict(kind="net_mapping_rebound", net=name, target_net=target, endpoints=old_nets[name],
+                           message=f"网络名复用：{name} 的原端点现接至 {target}，请核对引脚与固件定义。")
+    for target, sources in target_sources.items():
+        if len(sources) >= 2 and any(set(old_nets[a]).isdisjoint(old_nets[b])
+                                     for i, a in enumerate(sources) for b in sources[i+1:]):
+            yield dict(kind="nets_merged", nets=sources, target_net=target,
+                       message=f"网络合并：{'、'.join(sources)} 汇入 {target}，请核对连接。")
+
+
 def _functional_changes(old, new):
     changes = []
     common = old.keys() & new.keys()
@@ -315,18 +358,59 @@ def _functional_changes(old, new):
             if missing:
                 changes.append(dict(kind=kind, items=missing, message=label + "：" + "、".join(missing)))
     if "net_endpoints" in common and old.get("endpoint_scope") == new.get("endpoint_scope"):
-        current = {n: set(eps) for n, eps in new["net_endpoints"].items()}
-        for name, endpoints in sorted(old["net_endpoints"].items()):
-            previous = set(endpoints)
-            if previous <= current.get(name, set()) or any(previous <= eps for eps in current.values()):
-                continue
-            changes.append(dict(kind="net_endpoint_lost", net=name, endpoints=endpoints,
-                                message=f"{name} 原端点未完整保留：" + "、".join(endpoints)))
+        changes.extend(_net_changes(old["net_endpoints"], new["net_endpoints"]))
     if "effective_signal_count" in common:
         before, after = old["effective_signal_count"], new["effective_signal_count"]
         if after < before:
             changes.append(dict(kind="signal_count_decreased", message=f"有效信号脚减少：{before} → {after}"))
     return changes
+
+
+def _check_meta(payload, brief, *, layout_check=None, parameters=None):
+    """Keep missing evidence distinct from an explicitly skipped check."""
+    payload = payload if isinstance(payload, dict) else {}
+    if layout_check is None:
+        layout_check = payload.get("layout_check")
+    layout = layout_check if isinstance(layout_check, dict) else {}
+    has_pcb = payload.get("has_pcb", layout.get("has_pcb"))
+    meta = dict(has_pcb=has_pcb if isinstance(has_pcb, bool) else None,
+                pcb_deep_checked=None, pcb_layout_checked=None, check_parameters={})
+    if has_pcb is False:
+        return meta
+    status = next((states["pcb_deep_check"] for states in
+                   (payload.get("check_statuses"), brief.get("check_statuses"))
+                   if isinstance(states, dict) and "pcb_deep_check" in states), None)
+    deep = layout.get("deep_check", payload.get("deep_check"))
+    deep = deep if isinstance(deep, dict) else {}
+    absent = ((layout_check is None and "layout_check" in payload)
+              or layout.get("pcb_skipped") is True or payload.get("pcb_skipped") is True
+              or layout.get("render_failed") is True)
+    if absent or (has_pcb is True and not layout):
+        meta["pcb_layout_checked"] = False
+    elif isinstance(layout.get("issues"), list):
+        meta["pcb_layout_checked"] = True
+    if parameters is not None:
+        meta.update(pcb_deep_checked=True, pcb_layout_checked=True)
+    elif absent or status in ("SKIPPED", "UNAVAILABLE", "UNKNOWN") or deep.get("enabled") is False:
+        meta["pcb_deep_checked"] = False
+    elif deep.get("enabled") is True or isinstance(deep.get("issues"), list):
+        meta["pcb_deep_checked"] = True
+    elif has_pcb is True or layout:
+        meta["pcb_deep_checked"] = False
+    elif status in ("PASS", "FAIL"):
+        meta["pcb_deep_checked"] = True
+    if meta["pcb_deep_checked"] is not False:
+        for source in (payload, payload.get("check_parameters"), layout, deep, parameters):
+            if not isinstance(source, dict):
+                continue
+            for key in _THRESHOLDS:
+                if key not in source:
+                    continue
+                value = source[key]
+                if ((value is None and key == "min_signal_mil") or
+                        (type(value) in (int, float) and 0 < value <= 100)):
+                    meta["check_parameters"][key] = value
+    return meta
 
 
 def _saved(path):
@@ -338,6 +422,8 @@ def _saved(path):
     if isinstance(payload.get("compact"), dict):
         payload = {**payload["compact"], **payload}
     brief = payload.get("repair_brief")
+    # A rebuilt brief supplies default SKIPPED states absent from legacy JSON.
+    meta = _check_meta(payload, brief if isinstance(brief, dict) else {})
     if not (isinstance(brief, dict) and all(isinstance(brief.get(k), list)
                                            for k in ("p0_blockers", "p1_warnings"))):
         keys = ("diagnostics", "layout_check", "project_health")
@@ -352,7 +438,8 @@ def _saved(path):
         compact = {k: payload[k] for k in ("project_name", "mcu", "component_count", "net_count",
                                            "diagnostics", "layout_check", "project_health",
                                            "repair_brief") if k in payload}
-    return payload.get("project_name") or brief.get("project_name"), brief, compact, _topology_summary(payload)
+    return (payload.get("project_name") or brief.get("project_name"), brief, compact,
+            _topology_summary(payload), meta)
 
 
 def _inspect(path, parameters):
@@ -371,7 +458,8 @@ def _inspect(path, parameters):
         # before the temporary project is released, without changing its JSON contract.
         topology = build_project_topology(parse_eprj3_project(project))
         summary = _topology_summary(dict(topology, mcu=analysis.get("mcu")))
-        return analysis["project_name"], brief, _compact_analyze_payload(analysis), summary
+        meta = _check_meta(analysis, brief, layout_check=pcb, parameters=parameters if pcb is not None else None)
+        return analysis["project_name"], brief, _compact_analyze_payload(analysis), summary, meta
 
 
 def _indexed(snapshot):
@@ -384,17 +472,50 @@ def _indexed(snapshot):
     return result
 
 
+def _threshold_changes(before, after):
+    groups = defaultdict(list)
+    for key in _THRESHOLDS:
+        if key not in before or key not in after or before[key] == after[key]:
+            continue
+        # Widths are positive. Disabled signal checking is the weakest standard.
+        relaxed = (after[key] or 0) < (before[key] or 0)
+        groups[relaxed].append(dict(parameter=key, previous=before[key], current=after[key]))
+    for relaxed, changes in groups.items():
+        detail = "，".join(f"{c['parameter']} {c['previous'] or '关闭'} → {c['current'] or '关闭'}"
+                          for c in changes)
+        message = (f"检查标准已放宽（{detail}），请核对告警减少是否源于降阈值而非实质修复。" if relaxed
+                   else f"检查标准已收紧（{detail}），请核对新增告警。")
+        yield dict(kind="threshold_relaxed" if relaxed else "threshold_tightened", changes=changes,
+                   affected_codes=[code for c in changes for code in _THRESHOLDS[c["parameter"]]],
+                   message=message)
+
+
 def _transition(prev, curr):
     old, new = _indexed(prev), _indexed(curr)
     introduced = [item for key, item in new.items() if key not in old]
+    skipped = set()
+    if curr.get("pcb_deep_checked") is False:
+        skipped.update(_PCB_DEEP_CODES)
+    if curr.get("pcb_layout_checked") is False:
+        skipped.update(_PCB_LAYOUT_CODES)
+    resolved, unverified = [], []
+    for key, item in old.items():
+        if key not in new:
+            (unverified if item["code"] in skipped else resolved).append(item)
+    checks = list(_threshold_changes(prev.get("check_parameters", {}), curr.get("check_parameters", {})))
+    if unverified or (prev.get("pcb_deep_checked") and curr.get("pcb_deep_checked") is False):
+        checks.append(dict(kind="pcb_deep_check_skipped", skipped_count=len(unverified),
+                           message=f"本轮跳过部分 PCB 检查，{len(unverified)} 项未复核，请按原范围复检。"))
     changes = _functional_changes(prev.get("topology_summary", {}), curr.get("topology_summary", {}))
     return dict(functional_changes=changes, has_functional_regression=bool(changes),
+                check_changes=checks, has_check_standard_change=bool(checks),
+                has_threshold_relaxation=any(c["kind"] == "threshold_relaxed" for c in checks),
                 from_index=prev["index"], to_index=curr["index"],
                 from_label=prev["label"], to_label=curr["label"],
                 p0_delta=curr["p0_count"] - prev["p0_count"],
                 p1_delta=curr["p1_count"] - prev["p1_count"],
                 total_delta=curr["total_issues"] - prev["total_issues"],
-                resolved=[item for key, item in old.items() if key not in new],
+                resolved=resolved, unverified=unverified,
                 introduced=introduced, persisted=[item for key, item in new.items() if key in old],
                 has_regression=bool(introduced))
 
@@ -429,14 +550,14 @@ def analyze_convergence(snapshots, *, min_power_mil=DEFAULT_MIN_POWER_MIL, min_s
         if label is not None and not isinstance(label, str):
             raise ValueError("标签必须为文字")
         start = time.perf_counter()
-        name, brief, compact, topology = _saved(path) if kind == "json" else _inspect(path, parameters)
+        name, brief, compact, topology, meta = _saved(path) if kind == "json" else _inspect(path, parameters)
         project_name = project_name or (_clean(_safe_basename(str(name))) if name else "")
         rows.append(_snapshot_row(brief, compact, topology=topology, index=index, label=label or path.stem,
-                                  kind=kind, elapsed_ms=(time.perf_counter() - start) * 1000))
+                                  kind=kind, check_meta=meta, elapsed_ms=(time.perf_counter() - start) * 1000))
     return _build_ledger(project_name, rows, parameters)
 
 
-def _snapshot_row(brief, compact, *, index, label, kind, elapsed_ms, topology=None):
+def _snapshot_row(brief, compact, *, index, label, kind, elapsed_ms, topology=None, check_meta=None):
     p0 = [_normalize(item, "P0") for item in brief["p0_blockers"]]
     p1 = [_normalize(item, "P1") for item in brief["p1_warnings"]]
     size = len(json.dumps(compact, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
@@ -445,7 +566,35 @@ def _snapshot_row(brief, compact, *, index, label, kind, elapsed_ms, topology=No
                 status="blocked" if p0 else "warning_only" if p1 else "pass",
                 ready_for_firmware=not p0 and brief.get("ready_for_firmware") is True,
                 topology_summary=topology if topology is not None else _topology_summary(compact),
-                compact_bytes=size, elapsed_ms=round(elapsed_ms, 3), p0_items=p0, p1_items=p1)
+                compact_bytes=size, elapsed_ms=round(elapsed_ms, 3), p0_items=p0, p1_items=p1,
+                **(check_meta if check_meta is not None else _check_meta(compact, brief)))
+
+
+def _pending_rechecks(rows, steps):
+    """Remember skipped scopes and the strictest still-unresolved threshold per rule."""
+    pending, required, relaxed = set(), {}, set()
+    seen_deep = False
+    for i, row in enumerate(rows):
+        if i:
+            for item in steps[i-1]["unverified"]:
+                pending.add("pcb_deep_checked" if item["code"] in _PCB_DEEP_CODES else "pcb_layout_checked")
+        if row.get("pcb_deep_checked"):
+            seen_deep = True
+        elif seen_deep and row.get("pcb_deep_checked") is False:
+            pending.add("pcb_deep_checked")
+        pending = {key for key in pending if not row.get(key)}
+        codes = {item["code"] for item in row["p0_items"] + row["p1_items"]}
+        for key, threshold in row.get("check_parameters", {}).items():
+            for code in _THRESHOLDS[key]:
+                if (threshold or 0) < required.get(code, 0):
+                    relaxed.add(code)
+                    continue
+                relaxed.discard(code)
+                if code in codes and threshold:
+                    required[code] = threshold
+                else:
+                    required.pop(code, None)
+    return bool(pending or relaxed)
 
 
 def _build_ledger(project_name, rows, parameters, *, standalone=True):
@@ -454,12 +603,17 @@ def _build_ledger(project_name, rows, parameters, *, standalone=True):
                    final_p0=rows[-1]["p0_count"], final_p1=rows[-1]["p1_count"],
                    peak_p0=max(r["p0_count"] for r in rows), peak_p1=max(r["p1_count"] for r in rows),
                    total_resolved=sum(len(t["resolved"]) for t in steps),
+                   total_unverified=sum(len(t["unverified"]) for t in steps),
+                   has_check_standard_change=any(t["has_check_standard_change"] for t in steps),
+                   standard_changed_rounds=[t["to_index"] for t in steps if t["has_check_standard_change"]],
+                   unverified_rounds=[t["to_index"] for t in steps if t["unverified"]],
                    total_introduced=sum(len(t["introduced"]) for t in steps),
                    regression_rounds=[t["to_index"] for t in steps if t["has_regression"]],
                    total_elapsed_ms=round(sum(r["elapsed_ms"] for r in rows), 3))
     report = dict(schema_version="1.0", project_name=project_name or "未命名工程",
                   snapshot_count=len(rows), parameters=parameters, snapshots=rows, transitions=steps,
-                  summary=summary, converged=rows[-1]["total_issues"] == 0, disclaimer_zh=_DISCLAIMER)
+                  summary=summary, converged=not rows[-1]["total_issues"] and not _pending_rechecks(rows, steps),
+                  disclaimer_zh=_DISCLAIMER)
     report["markdown"] = render_convergence_markdown(report)
     report["svg"] = render_convergence_svg(report, standalone=standalone)
     return report
@@ -541,11 +695,22 @@ def render_convergence_svg(report, *, standalone=True) -> str:
     """Reserve separate lanes for annotations, totals, counts and round labels."""
     rows = report["snapshots"]
     width = max(860, 100 + len(rows) * 154)
+    annotations = defaultdict(list)
+    for step in report["transitions"]:
+        index = step["to_index"]
+        if step.get("has_functional_regression"):
+            annotations[index].append("功能变化")
+        if step.get("has_check_standard_change"):
+            annotations[index].append("标准变化")
+        if step.get("unverified") or any(c["kind"] == "pcb_deep_check_skipped"
+                                         for c in step.get("check_changes", [])):
+            annotations[index].append("未复核")
+    offset = 19 * (max([1, *map(len, annotations.values())]) - 1)
     peak = max(1, max(r["total_issues"] for r in rows))
     ns = ' xmlns="http://www.w3.org/2000/svg"' if standalone else ""
-    svg = [f'<svg{ns} role="img" aria-label="返工收敛趋势" viewBox="0 0 {width} 382" '
+    svg = [f'<svg{ns} role="img" aria-label="返工收敛趋势" viewBox="0 0 {width} {382+offset}" '
            'font-family="monospace" font-size="13" text-anchor="middle">',
-           f'<rect width="{width}" height="382" rx="16" fill="#0b1020"/>']
+           f'<rect width="{width}" height="{382+offset}" rx="16" fill="#0b1020"/>']
     red, gold, cyan, white = "#ff5d6c", "#f5a623", "#38bdf8", "#e2e8f0"
 
     def text(x, y, value, color=white):
@@ -555,11 +720,11 @@ def render_convergence_svg(report, *, standalone=True) -> str:
         svg.append(f'<circle cx="{x-30}" cy="32" r="5" fill="{color}"/>')
         text(x, 37, title, color)
     last = rows[-1]
-    closed = not last["total_issues"]
+    closed = report.get("converged", not last["total_issues"])
     color = "#34d399" if closed else red
     svg.append(f'<rect x="{width-338}" y="14" width="310" height="36" rx="18" '
                f'fill="#111827" stroke="{color}"/>')
-    state = "CONVERGED" if closed else "OPEN"
+    state = "CONVERGED" if closed else "OPEN" if last["total_issues"] else "UNVERIFIED"
     text(width-183, 37, f'{state} · P0={last["p0_count"]} P1={last["p1_count"]}', color)
     for tick in range(5):
         y = 260 - tick * 37
@@ -567,7 +732,6 @@ def render_convergence_svg(report, *, standalone=True) -> str:
     text(24, 117, peak, "#94a3b8")
     text(24, 265, 0, "#94a3b8")
     regressions = {t["to_index"]: len(t["introduced"]) for t in report["transitions"]}
-    functional = {t["to_index"] for t in report["transitions"] if t.get("has_functional_regression")}
     points = []
     for i, row in enumerate(rows, 1):
         x = round(60 + (width-100) * (i-.5) / len(rows))
@@ -582,16 +746,17 @@ def render_convergence_svg(report, *, standalone=True) -> str:
             svg.append(f'<rect x="{x+dx-15}" y="{260-height}" width="30" height="{height}" '
                        f'rx="3" fill="{color}" opacity=".83"/>')
             text(x + dx, 284, count, color)
-        if i in functional:
-            text(x, 311, f"R{i} · 功能变化", gold)
+        if i in annotations:
+            for j, note in enumerate(annotations[i]):
+                text(x, 311 + 19*j, f"R{i} · {note}", gold)
         else:
             text(x, 311, f"R{i}")
         lines = _wrap_svg_label(row["label"], max_units=13)
         if len(lines) == 1:
-            text(x, 336, lines[0], "#a5b4cc")
+            text(x, 336+offset, lines[0], "#a5b4cc")
         else:
             svg.append(
-                f'<text x="{x}" y="334" fill="#a5b4cc">'
+                f'<text x="{x}" y="{334+offset}" fill="#a5b4cc">'
                 f'<tspan x="{x}" dy="0">{escape(lines[0])}</tspan>'
                 f'<tspan x="{x}" dy="18">{escape(lines[1])}</tspan>'
                 f'</text>'
@@ -619,11 +784,15 @@ def render_convergence_markdown(report) -> str:
         lines.extend(("", f'## R{t["from_index"]} → R{t["to_index"]} '
                       f'· 已解决 {len(t["resolved"])} · 新增 {len(t["introduced"])} '
                       f'· 持续 {len(t["persisted"])}' + (" · 回归" if t["has_regression"] else ""), ""))
+        if t.get("check_changes"):
+            lines.append("**检查范围 / 标准变化提醒**")
+            lines.extend(f'- {cell(change["message"])}' for change in t["check_changes"])
         if t.get("has_functional_regression"):
             lines.append("**功能变化提醒，请核对设计意图（不计入 P0/P1）**")
             lines.extend(f'- {cell(change["message"])}' for change in t["functional_changes"])
-        for key, title in (("introduced", "新增"), ("resolved", "解决"), ("persisted", "持续")):
-            for item in t[key]:
+        for key, title in (("introduced", "新增"), ("resolved", "解决"), ("persisted", "持续"),
+                           ("unverified", "未复核（检查已跳过，禁判已解决）")):
+            for item in t.get(key, []):
                 location = " ".join(item["targets"] + [item["sheet"], item["side"]])
                 lines.append(f'- {title} · {item["severity"]} {cell(item["code"])} '
                              f'{cell(location)} · {cell(item["message_zh"])}')
