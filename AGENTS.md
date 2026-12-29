@@ -31,7 +31,7 @@
 
 ## 4. 四步闭环与「草稿交付 vs 上电放行」边界
 
-按需检查 PCB 重叠、丝印或局部图时运行 `python -m pinbridge_eda pcb-view "<工程路径>" --out-dir outputs/pcb_demo --json`。`pcb-view` 离线渲染 PCB 2D SVG 实图，按坐标初筛同面重叠与丝印压焊盘。Web 工作台可查看整板与局部异常裁剪图。模型支持看图但本轮未执行 AI 实图复核时显示 `info` 横幅，不支持或能力未知时显示 `warn`。生成 SVG 不代表 AI 已视觉复核，几何初筛后仍需原生 DRC 与人工图面复核。
+按需检查 PCB 重叠、丝印或局部图时运行 `python -m pinbridge_eda pcb-view "<工程路径>" --out-dir outputs/pcb_demo --json`。`pcb-view` 离线渲染 PCB 2D SVG 实图，按坐标初筛同面重叠、丝印压焊盘与同面丝印文字互叠。Web 工作台可查看整板与局部异常裁剪图。模型支持看图但本轮未执行 AI 实图复核时显示 `info` 横幅，不支持或能力未知时显示 `warn`。生成 SVG 不代表 AI 已视觉复核，几何初筛后仍需原生 DRC 与人工图面复核。
 
 离线 CLI 正常生成 `board_pins.h`、`bringup_test.c`、`report.md`。调用模型生成另含实际调用轨迹 `llm_trace.json`。Web 工作台导出按所选功能含 `verify_trace.log`。故障阻断仅出 `report.md`。PCB 图面检查输出整板及按问题裁剪的局部 SVG 与 JSON。Diff 输出 `diff_report.md` 与可选 `board_pins.patch`。
 
@@ -59,7 +59,7 @@
 
 ### 6.1 Python 运行环境与标准测试命令
 - **Python 运行环境**：零第三方依赖（见 [pyproject.toml](pyproject.toml)，`dependencies = []`、`requires-python >= 3.10`）；测试统一使用标准库 `unittest`（未依赖 `pytest`），直接通过 `python`（Linux/macOS 可用 `python3`）配合 `PYTHONPATH` 运行。
-- 在主仓库或 Worktree 根目录执行**全量单测**。当前 38 个模块共 844 项单测，验收要求 **`844/844`**。Pages 展台构建时从 README 速览表读取全量回归计数。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
+- 在主仓库或 Worktree 根目录执行**全量单测**。当前 38 个模块共 855 项单测，验收要求 **`855/855`**。Pages 展台构建时从 README 速览表读取全量回归计数。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
   ```powershell
   $env:PYTHONPATH = "$PWD\src"
   python -m unittest discover -s tests -p "test_*.py" -v
@@ -73,7 +73,7 @@
   - 晶体管低侧与高侧驱动用 `python -m unittest discover -s tests -p "test_polarity_lowside_drive.py" -v`（14 项），覆盖互补对管描述、控制脚识别、端接冲突、LED 回归与 STC51 HAL 关断电平。
   - 目标交叉编译用 `test_target_compile.py`（8 项离线模拟），CLI 与 MCP 分别为 21 项和 8 项。
   - PCB 深度体检与返工单分级用 `python -m unittest discover -s tests -p "test_pcb_deep_rules.py" -v`（77 项）。
-  - 原理图图面用 `python -m unittest discover -s tests -p "test_sch_layout_rules.py" -v`（24 项），覆盖图框解析、标题栏守卫、距离阈值、6 套公开样例、返工单与工作台定位。
+  - 原理图图面用 `python -m unittest discover -s tests -p "test_sch_layout_rules.py" -v`（31 项），覆盖图框解析、标题栏守卫、网络标签重叠/压器件、距离阈值、6 套公开样例、返工单与工作台定位。
   - 原理图 SVG 用 `python -m unittest discover -s tests -p "test_sch_render.py" -v`（25 项），覆盖图元与变换、多页与归档、疑点裁剪、安全守卫和三端契约。
   - 一键多模态双图审板包用 `python -m unittest discover -s tests -p "test_review_pack.py" -v`（16 项），覆盖导出清单 SHA-256、脱敏、写保护、CLI、MCP `sch_view_dir: null` 与 Pages 多层目录创建。
   - PCB 布局检查与 SVG 渲染回归：`python -m unittest discover -s tests -p "test_pcb_layout.py" -v`
@@ -87,7 +87,7 @@
   - `src/pinbridge_eda/epro2_loader.py`：`.epro2` / `.epru` 压缩包安全解包与格式校验，以及旧版 `.epro`（`LEGACY_EPRO_UNSUPPORTED`）与 `.eprj2`（`LEGACY_EPRJ2_UNSUPPORTED`）明确拦截引导
 - **拓扑、固件、校验与桥接**：
   - `src/pinbridge_eda/repair_brief.py` 汇总工程健康、解析告警、原理图诊断、L4 及可选 PCB 检查，输出脱敏 P0/P1 清单。使用压缩前的原始引脚数据，不修改输入。
-  - `src/pinbridge_eda/sch_layout_rules.py` 供诊断与工作台共用。3 项原理图图面检查分别为同页符号重叠 `SCH_SYMBOL_OVERLAP`、越出显式图框 `SCH_OUT_OF_FRAME` 和侵入标题栏 `SCH_IN_TITLE_BLOCK`。无图框时只检查重叠。三项均为 warning，返工单归 P1，不改变固件门禁。
+  - `src/pinbridge_eda/sch_layout_rules.py` 供诊断与工作台共用。4 项原理图图面检查分别为同页符号重叠 `SCH_SYMBOL_OVERLAP`、网络标签互叠或压器件本体 `SCH_LABEL_OVERLAP`、越出显式图框 `SCH_OUT_OF_FRAME` 和侵入标题栏 `SCH_IN_TITLE_BLOCK`。无图框时只检查重叠与标签。四项均为 warning，返工单归 P1，不改变固件门禁。
   - `src/pinbridge_eda/sch_render.py` 离线生成每页总览和疑点局部 SVG。用 `sch-view "<工程路径>" --out-dir outputs/sch --json`，或在 `analyze` 中追加 `--sch-view-dir outputs/sch`。MCP 复用 `pinbridge_analyze` 的 `sch_view_dir` 参数，工作台「图面体检 → 原理图」已接入 `sch_view` 多页切换、50%–300% 缩放、视觉提示横幅与局部裁剪图（`crop_image_url` 优先、无图回退 `crop_region`）。生成 SVG 后仍需人工复核。
   - `src/pinbridge_eda/review_pack.py` 提供 `pinbridge review-pack` 一键导出脱敏双图审板包（`compact.json`、`repair_brief.md`/`.json`、`sch/`、`pcb/`、`pinout_preview.svg`、`REVIEW_PROMPT.md` 与含 SHA-256 的 `manifest.json`），零本机绝对路径并隔离原工程写入。
   - `src/pinbridge_eda/topology_engine.py`（兼容门面）与 `src/pinbridge_eda/topology/`（Wave 1 模块化子包：`netlist_builder.py` / `signal_rules.py` / `mcu_classifier.py` / `polarity_analyzer.py` / `diagnostics_rules.py` / `project_analysis.py`）：原理图网表拓扑恢复、MCU 引脚角色识别、假连接与通电前体检（`analyze_project`）
@@ -104,13 +104,13 @@
 - **PCB 渲染与布局检查**：
   - `src/pinbridge_eda/pcb_connectivity.py`：纯标准库同网铜皮连通性检查（`_Grid` + 并查集 + 多环铺铜孤岛/内孔与热焊盘辐条）与 Prim 最小生成树（MST）飞线计算（规则 6：`PCB_UNROUTED_NET`，P0）。
   - `src/pinbridge_eda/pcb_deep_rules.py` 在 `deep_check` 默认独立报告 **7 项**深度体检：异网间距（支持 `clearance_mil` 参数化，默认 `4.5 mil`，P0）、同网断路飞线（P0）、钻孔与焊环红线 `PCB_DRILL_RING_RISK`（破环 P0、小孔/窄焊环 P1，跳过 NPTH 与 `SLOT` 槽孔对齐假破环）、板边距离与电源线宽（P1），以及传入原理图分析后加查的主控去耦与晶振距离（P1）。CLI（`--clearance-mil`）、MCP（`clearance_mil`）与 Web（`/api/analyze`、`/api/layout-check`、`/api/pcb/view`）均已透传。样例 04 加入 PCB 后返工单为 `blocked`（P0 1 项、P1 2 项）。
-  - `src/pinbridge_eda/pcb_layout.py`：mil 几何解析（`extract_pcb_layout`）、同面重叠/丝印压焊盘检测（`check_pcb_layout`）、离线 2D SVG 总览与局部裁剪渲染（`render_pcb_views`、`inspect_and_render_pcb_layout`）
+  - `src/pinbridge_eda/pcb_layout.py`：mil 几何解析（`extract_pcb_layout`）、同面重叠/丝印压焊盘/同面丝印文字互叠检测（`check_pcb_layout`）、离线 2D SVG 总览与局部裁剪渲染（`render_pcb_views`、`inspect_and_render_pcb_layout`）
 - **CLI 入口与工作台**：
   - `src/pinbridge_eda/cli.py` & `src/pinbridge_eda/__main__.py` 提供统一子命令入口（`doctor` / `probe` / `pcb-view` / `sch-view` / `review-pack` / `analyze` / `generate` / `verify` / `diff` / `highlight` / `bench` / `web` / `mcp`）
   - `src/pinbridge_eda/web/`：`server.py`、`service.py`（兼容门面）、`services/`（Wave 1 模块化工作台服务子包：`environment.py` / `models_store.py` / `analysis_pcb.py` / `firmware_pipeline.py` / `export_diff_bridge.py` / `_facade_deps.py`）、`storage.py` 及 `static/` 零依赖本地网页工作台
   - 工作台前端零构建，`web/static/` 下的经典脚本平铺存放，每个文件少于 1,000 行。`index.html` 依次加载 `app_core.js`、`app_svg.js`、`app_check.js`、`app_code.js`、`app_diff_layout.js`、`app_models.js`、`app_actions.js` 和启动入口 `app.js`。各脚本用独立 IIFE 封装，通过 `window.PinBridgeUI`（`PB`）共享状态和函数。
 - **轻量化交付外壳**：
-  - `python scripts/build_pages_demo.py` 从公开样例与脱敏账本重建零 CDN 展台 `site/index.html`（UTF-8、LF）。5 个标签页内可切换复制 02/04 返工单，查看 7 项 PCB 深度体检、3 项原理图图面检查和 16 块宽松许可开源大板的 17 行实测表。
+  - `python scripts/build_pages_demo.py` 从公开样例与脱敏账本重建零 CDN 展台 `site/index.html`（UTF-8、LF）。5 个标签页内可切换复制 02/04 返工单，查看 7 项 PCB 深度体检、4 项原理图图面检查和 16 块宽松许可开源大板的 17 行实测表。
   - `packaging/`：Windows 免安装便携包构建脚本（基于官方 Python Embeddable Package，含 `PinBridge_Workbench.bat`、`pinbridge-mcp.bat`、`smoke_test_portable.ps1` 与 `SHA256SUMS.txt`）
   - `extensions/easyeda-pro/` 保留独立 ES Module 桥接与 MCP 模板。扩展包由 `extension.json`、`dist/index.js`、`iframe/index.html`、`images/`（512×512 PNG 与 SVG）、演示图片、许可与说明文档组成（共 12 项白名单）。`createEasyEdaHostAdapter` 默认按官方公开 `eda.*` API 严格探测降级，显式 `options.hostAdapter` 优先，禁止猜测私有 API。用 `python extensions/easyeda-pro/pack_eext.py --check-only --json` 离线预检，发行包用 `--out` 写到仓外，严禁提交 `.eext`。
 - **报告 Schema 与契约定义位置**：

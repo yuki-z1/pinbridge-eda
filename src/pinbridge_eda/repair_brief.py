@@ -7,7 +7,9 @@ from typing import Any
 
 from .firmware.storage_and_gate import translate_drc_violations
 from .l4_pin_constraints import evaluate_l4_pin_constraints
-from .sch_layout_rules import SCH_IN_TITLE_BLOCK_CODE, SCH_OUT_OF_FRAME_CODE, SCH_SYMBOL_OVERLAP_CODE
+from .sch_layout_rules import (
+    SCH_IN_TITLE_BLOCK_CODE, SCH_LABEL_OVERLAP_CODE, SCH_OUT_OF_FRAME_CODE, SCH_SYMBOL_OVERLAP_CODE,
+)
 
 
 _DISCLAIMER = (
@@ -18,6 +20,7 @@ _DISCLAIMER = (
 _HEALTH_CODES = {"ORPHAN_INDEX_FILE", "MISSING_SCHEMATIC_FILES", "EMPTY_SCHEMATIC"}
 _SCH_LAYOUT_HINTS = {
     SCH_SYMBOL_OVERLAP_CODE: "拉开相邻符号，检查网名、位号和导线端点是否清晰可辨。",
+    SCH_LABEL_OVERLAP_CODE: "错开重叠网络标签或将其移出器件本体中心区，核对导线吸附与图面可读性。",
     SCH_OUT_OF_FRAME_CODE: "将越界对象移回图框或更换合适的图框，核对整页导出结果。",
     SCH_IN_TITLE_BLOCK_CODE: "将对象移出标题栏，核对连线及打印预览。",
 }

@@ -63,7 +63,7 @@ def _guard_pcb_outputs(directory: Path, max_crops: int) -> None:
     _guard_output_path(directory)
     if directory.is_dir():
         names = ["pcb_overview.svg"]
-        names.extend(f"crop_{i}_{tag}.svg" for i in range(1, max_crops + 1) for tag in ("silk", "overlap"))
+        names.extend(f"crop_{i}_{tag}.svg" for i in range(1, max_crops + 1) for tag in ("silk", "silktext", "overlap"))
         if any(_is_linked_output(directory / name) for name in names):
             raise PermissionError("PCB 输出文件禁止使用符号链接、硬链接或目录联接")
 
@@ -236,6 +236,7 @@ def translate_drc_violations(
     fix_map = {
         "PCB_COMPONENT_OVERLAP_SUSPECT": "请在嘉立创 EDA 中核对同面器件丝印、焊盘和 3D 封装高度间距，确认是否存在真实物理干涉。",
         "PCB_SILKSCREEN_ON_PAD": "微调丝印位号或字符位置以避开焊盘开窗区域，避免贴片或焊接污染、丝印断字影响可读性。",
+        "PCB_SILKSCREEN_OVERLAP": "移开同面互叠的丝印文字或适当缩小字号，确保贴片与焊接时位号和极性标注清晰可辨。",
         "NET_CASE_MISMATCH": "将大小写不一致的网络标签统一为完全相同的拼写（例如全部改为 VCC_3V3），防止原理图看似相连实则断路。",
         "NET_TYPO_SUSPECT": "核对这两个高度相似的网络名是否属于手抖拼错（如 UART_TX 误写为 URAT_TX），统一后重新检查连通性。",
         "SINGLE_PIN_NET": "该命名网络全板仅连了 1 个引脚，极可能是网络标签拼错或漏连了对端器件，请定位后补连或删去多余标签。",

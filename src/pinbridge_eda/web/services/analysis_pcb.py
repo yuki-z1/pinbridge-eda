@@ -12,13 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from pinbridge_eda.eda_bridge import (
-    LcedaBridgeError,
-    ensure_schematic_open,
-    fetch_netlist_and_drc,
-    find_matching_session,
-    has_client_project_profile,
-    list_sessions,
-    resolve_project_file,
+    LcedaBridgeError, ensure_schematic_open, fetch_netlist_and_drc,
+    find_matching_session, has_client_project_profile, list_sessions, resolve_project_file,
 )
 from pinbridge_eda.eprj3_parser import parse_eprj3_project
 from pinbridge_eda.epro2_loader import is_epro2_path
@@ -32,7 +27,7 @@ from pinbridge_eda.pin_overrides import apply_pin_overrides_to_analysis, build_p
 from pinbridge_eda.pinout_preview import build_pinout_preview
 from pinbridge_eda.repair_brief import build_repair_brief
 from pinbridge_eda.sch_layout_rules import (
-    SCH_IN_TITLE_BLOCK_CODE, SCH_OUT_OF_FRAME_CODE, SCH_SYMBOL_OVERLAP_CODE, check_schematic_layout,
+    SCH_IN_TITLE_BLOCK_CODE, SCH_LABEL_OVERLAP_CODE, SCH_OUT_OF_FRAME_CODE, SCH_SYMBOL_OVERLAP_CODE, check_schematic_layout,
 )
 from pinbridge_eda.sch_render import attach_sch_crop_urls, render_sch_for_web_session
 from pinbridge_eda.web.storage import load_models_store, load_pin_overrides, record_recent_project
@@ -76,8 +71,14 @@ def _build_smt_summary(analysis: dict[str, Any]) -> dict[str, Any]:
 
 _SCH_CARDS = {
     SCH_SYMBOL_OVERLAP_CODE: ("sch_overlap", "原理图符号疑似重叠", None),
+    SCH_LABEL_OVERLAP_CODE: ("sch_label_overlap", "原理图网络标签重叠/压器件", None),
     SCH_OUT_OF_FRAME_CODE: ("sch_out_of_frame", "原理图对象越出图框", "out_of_frame_count"),
     SCH_IN_TITLE_BLOCK_CODE: ("sch_title_block", "原理图对象侵入标题栏", "title_block_count"),
+}
+_PCB_ISSUE_TEXT = {
+    "PCB_COMPONENT_OVERLAP_SUSPECT": ("疑似同面重叠", "请核对器件外形与装配间距。"),
+    "PCB_SILKSCREEN_ON_PAD": ("丝印压焊盘", "请核对丝印与焊盘间距。"),
+    "PCB_SILKSCREEN_OVERLAP": ("丝印文字互叠", "请移开同面互叠的丝印文字或缩小字号。"),
 }
 
 def _split_diag_title_and_why(code: str, summary_zh: str, targets: list[str]) -> tuple[str, str]:
@@ -267,7 +268,7 @@ def _pcb_rule_options(clearance_mil=None, min_power_mil=None, min_signal_mil=Non
 
 def _empty_layout(vision=None, warnings=None, **options) -> dict[str, Any]:
     return dict(has_pcb=False, pcb_skipped=True, session_token=None, overview_url=None,
-                board_bbox=None, stats={}, issue_counts=dict(total=0, overlap=0, silkscreen_on_pad=0),
+                board_bbox=None, stats={}, issue_counts=dict(total=0, overlap=0, silkscreen_on_pad=0, silkscreen_overlap=0),
                 issues=[], crops=[], cropped_count=0, total_issue_count=0, deep_check=empty_deep_check(**options),
                 warnings=list(warnings or []), visual_review_executed=False, visual_review_status="skipped",
                 visual_review=dict(vision or service_function(resolve_model_vision_capability)(),
@@ -560,11 +561,9 @@ def run_layout_check(project_path: str, kind: str = "sch", *, clearance_mil=None
             return response
         for issue in lc["issues"]:
             bbox = issue["bbox"]
-            silk = issue["code"] == "PCB_SILKSCREEN_ON_PAD"
+            name, fix = _PCB_ISSUE_TEXT.get(issue["code"], _PCB_ISSUE_TEXT["PCB_COMPONENT_OVERLAP_SUSPECT"])
             items.append(dict(
-                id=f"pcb_{issue['index']}", name="丝印压焊盘" if silk else "疑似同面重叠",
-                severity="warn", hits=1, rule=issue["code"], what=issue["message"],
-                fix="请核对丝印与焊盘间距。" if silk else "请核对器件外形与装配间距。",
+                id=f"pcb_{issue['index']}", name=name, severity="warn", hits=1, rule=issue["code"], what=issue["message"], fix=fix,
                 crop_image_url=issue["crop_url"], crop_svg=None, crop_region=None,
                 crop_coord=f"{bbox['x1']:.1f}, {bbox['y1']:.1f} mil", crop_layer=issue["side"],
                 target_ref=next(iter(issue["targets"]), None), target_type="component",
@@ -643,7 +642,7 @@ def run_layout_check(project_path: str, kind: str = "sch", *, clearance_mil=None
             hits=sum(issue[count_field] for issue in matches) if count_field else len(matches),
             crop_image_url=None, crop_svg=None, crop_region=crop_region(target_sch, cx, cy, ref),
             crop_coord=f"({cx}, {cy})", crop_layer=f"原理图 · {first['sheet']}",
-            target_ref=ref, target_type="net" if target_kind == "net_flag" else "component",
+            target_ref=ref, target_type="net" if target_kind in ("net_flag", "net_label") else "component",
         ))
     if missing_fp:
         first_fp = missing_fp[0]

@@ -483,7 +483,7 @@ class TestExamplesAndBenchmark(unittest.TestCase):
                         ))
                     self.assertIs(result["has_pcb"], True)
                     self.assertEqual(result["issue_counts"], {
-                        "total": 2, "overlap": 1, "silkscreen_on_pad": 1,
+                        "total": 2, "overlap": 1, "silkscreen_on_pad": 1, "silkscreen_overlap": 0,
                     })
                     overlap, silk = result["issues"]
                     self.assertEqual(overlap["code"], "PCB_COMPONENT_OVERLAP_SUSPECT")
