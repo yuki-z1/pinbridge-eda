@@ -59,7 +59,7 @@
 
 ### 6.1 Python 运行环境与标准测试命令
 - **Python 运行环境**：零第三方依赖（见 [pyproject.toml](pyproject.toml)，`dependencies = []`、`requires-python >= 3.10`）；测试统一使用标准库 `unittest`（未依赖 `pytest`），直接通过 `python`（Linux/macOS 可用 `python3`）配合 `PYTHONPATH` 运行。
-- 在主仓库或 Worktree 根目录执行**全量单测**。当前 38 个模块共 855 项单测，验收要求 **`855/855`**。Pages 展台构建时从 README 速览表读取全量回归计数。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
+- 在主仓库或 Worktree 根目录执行**全量单测**。当前 38 个模块共 859 项单测，验收要求 **`859/859`**。Pages 展台构建时从 README 速览表读取全量回归计数。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
   ```powershell
   $env:PYTHONPATH = "$PWD\src"
   python -m unittest discover -s tests -p "test_*.py" -v
@@ -73,7 +73,7 @@
   - 晶体管低侧与高侧驱动用 `python -m unittest discover -s tests -p "test_polarity_lowside_drive.py" -v`（14 项），覆盖互补对管描述、控制脚识别、端接冲突、LED 回归与 STC51 HAL 关断电平。
   - 目标交叉编译用 `test_target_compile.py`（8 项离线模拟），CLI 与 MCP 分别为 21 项和 8 项。
   - PCB 深度体检与返工单分级用 `python -m unittest discover -s tests -p "test_pcb_deep_rules.py" -v`（77 项）。
-  - 原理图图面用 `python -m unittest discover -s tests -p "test_sch_layout_rules.py" -v`（31 项），覆盖图框解析、标题栏守卫、网络标签重叠/压器件、距离阈值、6 套公开样例、返工单与工作台定位。
+  - 原理图图面用 `python -m unittest discover -s tests -p "test_sch_layout_rules.py" -v`（35 项），覆盖图框解析、标题栏守卫、网络标签保守文字展开矩形互叠/压器件与连环团簇合并、外侧背离放行与竖排旋转、距离阈值、6 套公开样例、返工单与工作台定位。
   - 原理图 SVG 用 `python -m unittest discover -s tests -p "test_sch_render.py" -v`（25 项），覆盖图元与变换、多页与归档、疑点裁剪、安全守卫和三端契约。
   - 一键多模态双图审板包用 `python -m unittest discover -s tests -p "test_review_pack.py" -v`（16 项），覆盖导出清单 SHA-256、脱敏、写保护、CLI、MCP `sch_view_dir: null` 与 Pages 多层目录创建。
   - PCB 布局检查与 SVG 渲染回归：`python -m unittest discover -s tests -p "test_pcb_layout.py" -v`

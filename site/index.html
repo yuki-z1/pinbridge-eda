@@ -1572,7 +1572,7 @@ hidden><article class="switcher pcb"><div class="badge">纯手写 MIT 合成演�
 <p><samp>SCH_SYMBOL_OVERLAP</samp></p>图页 接口页 的异网端口疑似重叠，KEY_UP (390.0, 568.0) 与 RST (385.0, 570.0) 中心间距 5.39。
 <p>异网端口中心间距小于 8.5 或不同位号器件中心间距小于 5 时提醒。</p></div><div class="inset"><span class="tag P1">P1</span><b>网络标签互叠 / 压器件</b>
 <p><samp>SCH_LABEL_OVERLAP</samp></p>图页 接口页 的异网网络标签锚点过近疑似重叠，SCL (224.0, 422.0) 与 SDA (220.0, 420.0) 间距 4.47。
-<p>异网标签锚点间距小于 6.5、同网极近重影或压在器件本体中心区时提醒。</p></div><div class="inset"><span class="tag P1">P1</span><b>越出显式图框</b>
+<p>按保守文字展开矩形（字高 < 10）检出锚点过近、横/竖排互叠（连环压字合并）及压穿器件本体；引脚外侧展开豁免。</p></div><div class="inset"><span class="tag P1">P1</span><b>越出显式图框</b>
 <p><samp>SCH_OUT_OF_FRAME</samp></p>图页 接口页 的 A4 图框（1170 × 825）范围为 X [0.0, 1170.0]、Y [0.0, 825.0]，1 个器件、1 个端口越界，例如 R1 (1520.0, 450.0)。
 <p>模板名为 A4。即使属性写成 A3，仍按 A4 范围加 2 个单位的容差检查。</p></div><div class="inset"><span class="tag P1">P1</span><b>侵入标题栏</b>
 <p><samp>SCH_IN_TITLE_BLOCK</samp></p>图页 接口页 的 1 个器件、0 个端口侵入标题栏 X [459.5, 1160.5]、Y [7.0, 190.5]，例如 C1 (800.0, 100.0)。
@@ -1644,7 +1644,7 @@ python scripts/build_pages_demo.py &amp;&amp; Start-Process site/index.html</pre
 <p>在仓库根目录设置 PYTHONPATH=src 后运行。零第三方依赖，仅静态检查可选工具链与 MCP stdio 能力，不拉起 lceda-pro 客户端。</p>
 <pre id="doctor-cmd" tabindex="0">python -m pinbridge_eda doctor --json</pre>
 <p>v0.2.1 开发快照 · 四大模块拆分完成 · topology/、web/services/、firmware/、web/static/app*.js（8 模块）</p>
-<p>6 套公开样例 · 38 个模块 · 855 项单测 · 离线原理图 SVG 渲染 · pinbridge doctor · Diff 6 桶统计 · L4 规则库覆盖 25 个 MCU 家族/子系</p>
+<p>6 套公开样例 · 38 个模块 · 859 项单测 · 离线原理图 SVG 渲染 · pinbridge doctor · Diff 6 桶统计 · L4 规则库覆盖 25 个 MCU 家族/子系</p>
 <p>运行 <code>analyze --compact --json</code> 可查看与 MCP 一致的 <code>l4_summary</code>。引脚复用与耐压请按具体料号复核。</p>
 <p>本页展示公开样例的构建快照，交互全部在浏览器内完成。外部链接需联网。</p></footer>
 <div id="notice" role="status" hidden></div>

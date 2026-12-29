@@ -5,7 +5,7 @@
 
 | 维度 | 核心指标速览 |
 | :--- | :--- |
-| **零依赖 MIT + 双系统 CI** | 全量回归含 38 个模块、855 项单测，覆盖拓扑、工作台、固件、画板返工单、一键多模态双图审板包（`review-pack`）、7 项 PCB 深度体检、同面丝印文字互叠（`PCB_SILKSCREEN_OVERLAP`）、4 项原理图图面检查与离线 SVG 渲染（含工作台多页/缩放/局部裁剪预览）、主控引脚连接预演、嘉立创专业版扩展与真实大板。Pages 展台页脚同步显示全量计数。 |
+| **零依赖 MIT + 双系统 CI** | 全量回归含 38 个模块、859 项单测，覆盖拓扑、工作台、固件、画板返工单、一键多模态双图审板包（`review-pack`）、7 项 PCB 深度体检、同面丝印文字互叠（`PCB_SILKSCREEN_OVERLAP`）、4 项原理图图面检查与离线 SVG 渲染（含工作台多页/缩放/局部裁剪预览）、主控引脚连接预演、嘉立创专业版扩展与真实大板。Pages 展台页脚同步显示全量计数。 |
 | **跨芯片覆盖** | 25 个具名 MCU 家族（覆盖 STM32F1、立创梁山派 GD32、地猛星 STM32G0、天猛星 MSPM0、ESP32 全系、CH32V、STC8H/12/15/32G 等）、6 套公开样例、5 套独立 HAL 分级真编/实板存证 |
 | **精度与可靠性** | 33 板网表压缩 99.66%、47 页参考板 PCB 疑似重叠误报下降 84.6%、改版 Diff 6 类分级 + 255 组红队对抗 & 10/10 变异全杀 |
 | **多模型双轨实测（严格分账）** | 路径 A（6 厂商 9/9 按量 API 首轮 100% + SDCC 通过）+ 路径 B（8 款编程宿主模型独立目录闭卷留证全员首轮 0 返工 + SDCC 通过，双轨合计覆盖 11 家主流模型厂商） |
@@ -77,7 +77,7 @@ python3 -m pinbridge_eda pcb-view examples/04_pcb_layout_demo --out-dir outputs/
 
 `pcb-view` 和 MCP `pinbridge_pcb_view` 在 `deep_check` 中默认单列 **7 项**离线 PCB 深度体检：同层异网间距（支持 `clearance_mil` 参数化，默认 `4.5 mil`，P0）、同网断路/未布通飞线（`PCB_UNROUTED_NET`，含多环铺铜孤岛/内孔与热焊盘辐条连通及总览洋红虚线飞线，P0）、钻孔与焊环红线（`PCB_DRILL_RING_RISK`：破环 P0、小孔/窄焊环 P1，自动跳过 NPTH 与 `SLOT` 槽孔对齐假破环）、板边距离与电源线宽（P1），以及在 `analyze --pcb-view-dir` 或工作台体检传入原理图后加查的主控去耦电容与晶振距离（P1）。CLI（`--clearance-mil`）、MCP（`clearance_mil`）与 Web（`/api/analyze`、`/api/layout-check`、`/api/pcb/view`）均已透传。样例 04 的 `NRST` 走线与 `C3.1`（`GND`）间距为 `-3.0 mil`，可查看 `crop_deep_1_clearance.svg`，返工单为 `blocked`（含 1 项 P0 和原布局的 2 项 P1，断路与钻孔均为 0）。
 
-`analyze` 和工作台共用 [sch_layout_rules.py](src/pinbridge_eda/sch_layout_rules.py) 做 **4 项原理图图面检查**。同页异网端口中心间距小于 8.5 或不同位号器件中心间距小于 5 时，`SCH_SYMBOL_OVERLAP` 列出双方坐标。异网网络标签锚点间距小于 6.5、同网重复标签极近偏移（0.01 < d < 4.5）或标签压在器件本体中心区时，`SCH_LABEL_OVERLAP` 报 P1。对象中心越出显式图框超过 2 个原图单位时，`SCH_OUT_OF_FRAME` 按页汇总器件数和端口数。器件或端口中心落入右下角标题栏时，`SCH_IN_TITLE_BLOCK` 按页汇总。没有显式图框时只检查重叠与标签。四项都是 P1，可在工作台查看局部位置，单独出现时不阻断固件草稿生成。
+`analyze` 和工作台共用 [sch_layout_rules.py](src/pinbridge_eda/sch_layout_rules.py) 做 **4 项原理图图面检查**。同页异网端口中心间距小于 8.5 或不同位号器件中心间距小于 5 时，`SCH_SYMBOL_OVERLAP` 列出双方坐标。`SCH_LABEL_OVERLAP` 结合标签旋转、对齐、可选字号与 Y 轴方向估算保守文字展开矩形（字高严格小于标准 `10` 网格引脚间距），检出锚点过近、文字矩形互叠（≥3 个连环压字自动合并为团簇）及压穿器件核心本体（引脚端点朝外侧背离展开自动放行）并报 P1。对象中心越出显式图框超过 2 个原图单位时，`SCH_OUT_OF_FRAME` 按页汇总器件数和端口数。器件或端口中心落入右下角标题栏时，`SCH_IN_TITLE_BLOCK` 按页汇总。没有显式图框时只检查重叠与标签。四项都是 P1，可在工作台查看局部位置，单独出现时不阻断固件草稿生成。
 
 **导出原理图 SVG**。运行 `python -m pinbridge_eda sch-view examples/01_normal_stm32_board --out outputs/sch --json`。每页生成一张 `sch_overview_p1.svg`、`sch_overview_p2.svg` 等总览图。红色虚框标出重叠，橙色虚框标出越界。默认按疑点顺序最多生成 4 张局部图，`--max-crops 0` 仅保存总览，`--board` 可选板。符号缺少几何时会补画示意轮廓，请结合原图人工复核。
 
@@ -487,12 +487,12 @@ SYNTAX_FALLBACK: {"ok": true, "compiler": null, "compiler_checked": false, "comp
 
 | 回归范围 | 结果 |
 | --- | --- |
-| 当前回归套件（38 个模块） | 855 项单测，验收目标 `855/855` |
+| 当前回归套件（38 个模块） | 859 项单测，验收目标 `859/859` |
 | 原理图渲染与驱动极性 | 离线原理图 SVG 渲染 25 项、晶体管开关极性与 STC51 关断电平 14 项 |
 | 本地工作台 | Web 接口与交互 53 项、服务结构 4 项、前端结构 8 项 |
 | 画板返工单与打包 | 三端返工单及链接写入保护 28 项，打包与桥接壳 6 项 |
 | 其中红队回归专项（棒 7 核心层 + 棒 9 接口与服务层） | 核心解析 / PCB / Diff / 拓扑 53 项 + 模型客户端 / MCP / 桥接 / 引脚确认 / 固件与 Web 服务 37 项 |
-| 其中八个专项模块 | 原理图图面 24 项、主控引脚连接预演 20 项、Pages 展台 22 项、真实 PCB 几何边界 14 项、拓扑结构 1 项、L4 引脚约束 38 项、固件结构 4 项、跨芯片校验边界 39 项 |
+| 其中八个专项模块 | 原理图图面 35 项、主控引脚连接预演 20 项、Pages 展台 22 项、真实 PCB 几何边界 14 项、拓扑结构 1 项、L4 引脚约束 38 项、固件结构 4 项、跨芯片校验边界 39 项 |
 
 表中统计 unittest 发现的测试用例数。Windows 便携包测试需要 PowerShell 允许调用脚本解析器。实测范围和待复验项见[验收表](docs/acceptance_matrix.md)。
 
@@ -629,7 +629,7 @@ pinbridge-eda/
 │               ├── firmware_pipeline.py # 固件生成与校验
 │               ├── export_diff_bridge.py # 导出、改版与画布高亮
 │               └── _facade_deps.py      # 门面依赖解析
-├── tests/                         # 38 个测试模块（855 项单测）
+├── tests/                         # 38 个测试模块（859 项单测）
 ├── .gitignore
 ├── LICENSE                        # MIT 开源协议
 ├── pyproject.toml

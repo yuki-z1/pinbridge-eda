@@ -12,6 +12,7 @@ from pinbridge_eda.sch_layout_rules import (
     SCH_LABEL_OVERLAP_CODE as LABEL_OVERLAP,
     SCH_OUT_OF_FRAME_CODE as OUTSIDE,
     SCH_SYMBOL_OVERLAP_CODE as OVERLAP,
+    _label_bbox,
     check_schematic_layout,
     resolve_sheet_frame_bounds,
 )
@@ -311,13 +312,13 @@ class SchematicLabelOverlapTests(unittest.TestCase):
         self.assertEqual(hit["coords"]["x"], 102.0)
         self.assertEqual(hit["coords"]["y"], 101.5)
         self.assertIn("SIG_A", hit["message"])
-        # 间距 >= 6.5（含 5x5 对角 7.07）豁免
-        for dx, dy in ((6.5, 0), (5.0, 5.0), (10.0, 0)):
+        # 锚点间距 >= 6.5 且文字矩形纵向/斜向错开时豁免
+        for dx, dy in ((0.0, 6.5), (0.0, 10.0), (5.0, 5.0)):
             r_ok = [
                 self._rec("ATTR", "a1", key="NET", value="SIG_A", x=100, y=100, valueVisible=True),
                 self._rec("ATTR", "a2", key="NET", value="SIG_B", x=100 + dx, y=100 + dy, valueVisible=True),
             ]
-            self.assertEqual(issues(self._page(records=r_ok)), [])
+            self.assertEqual(issues(self._page(records=r_ok)), [], (dx, dy))
 
     def test_same_net_label_exact_duplicate_exempt_and_offset_hit(self):
         exact = [
@@ -325,9 +326,10 @@ class SchematicLabelOverlapTests(unittest.TestCase):
             self._rec("ATTR", "a2", key="NET", value="UART_TX", x=50, y=50, valueVisible=True),
         ]
         self.assertEqual(issues(self._page(records=exact)), [])
+        # 同 X 纵向错开 6.5（大于字高 5.5 且锚点间距 >= 4.5）豁免
         far = [
             self._rec("ATTR", "a1", key="NET", value="UART_TX", x=50, y=50, valueVisible=True),
-            self._rec("ATTR", "a2", key="NET", value="UART_TX", x=54.5, y=50, valueVisible=True),
+            self._rec("ATTR", "a2", key="NET", value="UART_TX", x=50, y=56.5, valueVisible=True),
         ]
         self.assertEqual(issues(self._page(records=far)), [])
         near = [
@@ -368,9 +370,16 @@ class SchematicLabelOverlapTests(unittest.TestCase):
         self.assertEqual((hit["code"], hit["subkind"], hit["targets"]),
                          (LABEL_OVERLAP, "label_on_component", ["SPI_SCK", "U1"]))
         self.assertEqual(hit["severity"], "warning")
-        # 紧贴左侧引脚端点做引脚名对齐偏移豁免
-        at_pin = [self._rec("ATTR", "a1", key="NET", value="SPI_SCK", x=162, y=200, valueVisible=True)]
-        self.assertEqual(issues(self._page(records=at_pin, components=[comp], symbols=sym)), [])
+        # 紧贴左侧引脚端点且朝外侧展开（RIGHT_BOTTOM）豁免
+        at_pin_out = [self._rec("ATTR", "a1", key="NET", value="SPI_SCK", x=160, y=200,
+                                align="RIGHT_BOTTOM", valueVisible=True)]
+        self.assertEqual(issues(self._page(records=at_pin_out, components=[comp], symbols=sym)), [])
+        # 紧贴左侧引脚端点但长标签向右展开压穿 IC 核心本体时命中
+        at_pin_in = [self._rec("ATTR", "a1", key="NET", value="VERY_LONG_SPI_SCK", x=160, y=200,
+                               align="LEFT_BOTTOM", valueVisible=True)]
+        hit_in, = issues(self._page(records=at_pin_in, components=[comp], symbols=sym))
+        self.assertEqual((hit_in["code"], hit_in["subkind"], hit_in["targets"]),
+                         (LABEL_OVERLAP, "label_on_component", ["VERY_LONG_SPI_SCK", "U1"]))
 
     def test_label_on_two_pin_passive_body_vs_pin_tip_exempt(self):
         sym = {"r": {"pins": [dict(x=-20, y=0, part_id=""), dict(x=20, y=0, part_id="")]}}
@@ -379,9 +388,101 @@ class SchematicLabelOverlapTests(unittest.TestCase):
         hit, = issues(self._page(records=center, components=[comp], symbols=sym))
         self.assertEqual((hit["code"], hit["subkind"], hit["targets"]),
                          (LABEL_OVERLAP, "label_on_component", ["LED_CTRL", "R1"]))
-        # 引脚端（x=80）及合理外侧偏移豁免
-        tip = [self._rec("ATTR", "a1", key="NET", value="LED_CTRL", x=80, y=100, valueVisible=True)]
-        self.assertEqual(issues(self._page(records=tip, components=[comp], symbols=sym)), [])
+        # 左端朝外（RIGHT_BOTTOM）与右端朝外（LEFT_BOTTOM）均豁免
+        tip_left_out = [self._rec("ATTR", "a1", key="NET", value="LED_CTRL", x=80, y=100,
+                                  align="RIGHT_BOTTOM", valueVisible=True)]
+        tip_right_out = [self._rec("ATTR", "a1", key="NET", value="LED_CTRL", x=120, y=100,
+                                   align="LEFT_BOTTOM", valueVisible=True)]
+        self.assertEqual(issues(self._page(records=tip_left_out, components=[comp], symbols=sym)), [])
+        self.assertEqual(issues(self._page(records=tip_right_out, components=[comp], symbols=sym)), [])
+        # 左端却默认向右展开压穿电阻本体时精准命中
+        tip_left_in = [self._rec("ATTR", "a1", key="NET", value="LED_CTRL", x=80, y=100,
+                                 align="LEFT_BOTTOM", valueVisible=True)]
+        hit_in, = issues(self._page(records=tip_left_in, components=[comp], symbols=sym))
+        self.assertEqual((hit_in["code"], hit_in["subkind"], hit_in["targets"]),
+                         (LABEL_OVERLAP, "label_on_component", ["LED_CTRL", "R1"]))
+        self.assertIn("压穿器件核心本体", hit_in["message"])
+
+    def test_horizontal_row_overlap_pair_and_cluster_merge(self):
+        pair_recs = [
+            self._rec("ATTR", "a1", key="NET", value="LCD_D0", x=100, y=200, rotation=0, align="LEFT_BOTTOM", valueVisible=True),
+            self._rec("ATTR", "a2", key="NET", value="LCD_D1", x=110, y=200, rotation=0, align="LEFT_BOTTOM", valueVisible=True),
+        ]
+        hit, = issues(self._page(records=pair_recs))
+        self.assertEqual((hit["code"], hit["subkind"], hit["targets"], hit["distance"]),
+                         (LABEL_OVERLAP, "label_pair", ["LCD_D0", "LCD_D1"], 10.0))
+        self.assertGreaterEqual(hit["overlap"]["x"], 3.0)
+        self.assertGreaterEqual(hit["overlap"]["y"], 2.5)
+        self.assertIn("文字展开矩形交叠", hit["message"])
+
+        cluster_recs = [
+            self._rec("ATTR", f"c{i}", key="NET", value=f"BUS_D{i}", x=100 + i * 10, y=200,
+                      rotation=0, align="LEFT_BOTTOM", valueVisible=True)
+            for i in range(6)
+        ]
+        cl, = issues(self._page(records=cluster_recs))
+        self.assertEqual((cl["code"], cl["subkind"], cl["label_count"]), (LABEL_OVERLAP, "label_cluster", 6))
+        self.assertEqual(len(cl["samples"]), 6)
+        self.assertEqual(cl["coords"]["a"]["name"], "BUS_D0")
+        self.assertEqual(cl["coords"]["b"]["name"], "BUS_D5")
+        self.assertIn("连环压字", cl["message"])
+
+    def test_vertical_pin_column_spacing_10_zero_false_positive(self):
+        recs = [
+            self._rec("ATTR", f"v{i}", key="NET", value=f"VERY_LONG_SIGNAL_NAME_{i}", x=100, y=100 + i * 10,
+                      rotation=0, align="LEFT_BOTTOM", valueVisible=True)
+            for i in range(12)
+        ]
+        self.assertEqual(issues(self._page(records=recs)), [])
+
+    def test_vertical_rotated_labels_and_yaxis_direction(self):
+        # 竖排 90° 同 Y 间隔 10 的标签：横排紧挨时宽 5.5 < 10，不应误报
+        ok_rot90 = [
+            self._rec("ATTR", f"r{i}", key="NET", value=f"LONG_NET_{i}", x=100 + i * 10, y=200,
+                      rotation=90, align="LEFT_BOTTOM", yAxisDirection="up", valueVisible=True)
+            for i in range(4)
+        ]
+        self.assertEqual(issues(self._page(records=ok_rot90)), [])
+        # 同 X 竖排 90°（yAxisDirection="up" 向上展开）间距 10 时发生真实叠字
+        bad_rot90 = [
+            self._rec("ATTR", "r1", key="NET", value="MCU_RST_N", x=100, y=200,
+                      rotation=90, align="LEFT_BOTTOM", yAxisDirection="up", valueVisible=True),
+            self._rec("ATTR", "r2", key="NET", value="MCU_RST_N", x=100, y=210,
+                      rotation=90, align="LEFT_BOTTOM", yAxisDirection="up", valueVisible=True),
+        ]
+        hit, = issues(self._page(records=bad_rot90))
+        self.assertEqual((hit["code"], hit["subkind"]), (LABEL_OVERLAP, "label_pair"))
+
+        # 竖放二极管（两脚在 y=290 与 y=330），up 坐标系下 rot=90 从下端 290 向上展开压穿本体；rot=270 向下展开朝外放行
+        sym = {"d": {"pins": [dict(x=-20, y=0, part_id=""), dict(x=20, y=0, part_id="")]}}
+        comp = dict(designator="D1", x=200, y=310, rotation=90, is_mirror=False,
+                    y_axis_direction="up", symbol_uuid="d", part_id="")
+        outward = [self._rec("ATTR", "d_out", key="NET", value="SIG_DRV", x=200, y=290,
+                             rotation=270, align="LEFT_BOTTOM", yAxisDirection="up", valueVisible=True)]
+        self.assertEqual(issues(self._page(records=outward, components=[comp], symbols=sym)), [])
+        inward = [self._rec("ATTR", "d_in", key="NET", value="SIG_DRV", x=200, y=290,
+                            rotation=90, align="LEFT_BOTTOM", yAxisDirection="up", valueVisible=True)]
+        hit_d, = issues(self._page(records=inward, components=[comp], symbols=sym))
+        self.assertEqual((hit_d["code"], hit_d["subkind"], hit_d["targets"]),
+                         (LABEL_OVERLAP, "label_on_component", ["SIG_DRV", "D1"]))
+
+    def test_label_bbox_align_modes_and_fontsize_guard(self):
+        # CENTER 对齐且 y_axis_direction="down"
+        bc = _label_bbox(dict(name="ABCD", x=100, y=100, rotation=0, align="CENTER", font_size=None), "down")
+        self.assertAlmostEqual(bc[0], 91.0)
+        self.assertAlmostEqual(bc[2], 109.0)
+        self.assertAlmostEqual(bc[3] - bc[1], 5.5)
+        # RIGHT_TOP 对齐（down 坐标系下顶部在 anchor 上方，+v 向下翻为 -y，TOP 即 -h -> +y）
+        brt = _label_bbox(dict(name="AB", x=100, y=100, rotation=0, align="RIGHT_TOP", font_size=100), "down")
+        self.assertAlmostEqual(brt[2], 100.0)
+        self.assertAlmostEqual(brt[0], 91.0)
+        # 超大 fontSize 仍被限幅至 <= 6.2（严格 < 10 保护纵向引脚间距）
+        self.assertAlmostEqual(brt[3] - brt[1], 6.2)
+        self.assertLess(brt[3] - brt[1], 10.0)
+        # rotation=180 翻转水平展开方向
+        b180 = _label_bbox(dict(name="ABCD", x=100, y=100, rotation=180, align="LEFT_BOTTOM"), "up")
+        self.assertAlmostEqual(b180[2], 100.0)
+        self.assertLess(b180[0], 90.0)
 
     def test_label_on_pinless_component_center_and_sheet_isolation(self):
         comp = dict(designator="U2", x=300, y=300, rotation=0, is_mirror=False, symbol_uuid="", part_id="")
