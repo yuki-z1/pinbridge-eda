@@ -44,6 +44,132 @@ class ConvergenceTests(unittest.TestCase):
                     nets={net: dict(pins=pins)}, diagnostics=dict(issues=[]), component_count=len(refs))
         return self.save(label, dict(data, **extra))
 
+    def checked_board(self, name, *codes, **params):
+        deep = dict(enabled=True, issues=[], **params)
+        return self.save(name, dict(has_pcb=True, layout_check=dict(issues=[], deep_check=deep),
+                                    repair_brief=dict(p0_blockers=[], p1_warnings=[dict(code=c) for c in codes])))
+
+    def test_skipped_checks_and_recovery(self):
+        # CASE-008: a skipped check provides no evidence of repair.
+        first = self.checked_board("first", "PCB_POWER_TRACE_THIN", "PCB_SILKSCREEN_ON_PAD")
+        last = self.checked_board("last")
+        cases = [
+            (dict(layout_check=None), 2),
+            (dict(layout_check=dict(pcb_skipped=True, issues=[])), 2),
+            (dict(layout_check=dict(issues=[], deep_check=dict(enabled=False, issues=[]))), 1),
+        ]
+        for state in ("SKIPPED", "UNAVAILABLE", "UNKNOWN"):
+            layout = dict(issues=[], deep_check=dict(enabled=True, issues=[]))
+            cases.append((dict(check_statuses=dict(pcb_deep_check=state), layout_check=layout), 1))
+        for skipped, count in cases:
+            with self.subTest(skipped=skipped):
+                middle = self.save("skip", dict(has_pcb=True, repair_brief=dict(
+                    p0_blockers=[], p1_warnings=[]), **skipped))
+                report = analyze_convergence([first, middle])
+                t, = report["transitions"]
+                self.assertFalse(report["converged"])
+                self.assertEqual(len(t["unverified"]), count)
+                self.assertEqual(len(t["resolved"]), 2-count)
+                self.assertEqual(t["unverified"][0]["code"], "PCB_POWER_TRACE_THIN")
+                self.assertEqual(t["check_changes"][0]["kind"], "pcb_deep_check_skipped")
+                self.assertEqual(report["summary"]["unverified_rounds"], [2])
+                self.assertEqual(report["summary"]["total_unverified"], count)
+                self.assertIn("未复核（检查已跳过，禁判已解决）", report["markdown"])
+                self.assertIn("R2 · 未复核", report["svg"])
+                self.assertIn("UNVERIFIED · P0=0 P1=0", report["svg"])
+                ET.fromstring(report["svg"])
+                self.assertFalse(analyze_convergence([first, middle, middle])["converged"])
+                self.assertTrue(analyze_convergence([first, middle, last])["converged"])
+
+    def test_skip_after_clean_and_legacy_coverage(self):
+        # CASE-008
+        clean = self.checked_board("ok")
+        skip = self.save("skip", dict(has_pcb=True, diagnostics=dict(issues=[])))
+        self.assertFalse(analyze_convergence([clean, skip])["converged"])
+        r = analyze_convergence([self.empty, EXAMPLES / "01_normal_stm32_board"])
+        for row in r["snapshots"]:
+            self.assertIsNone(row["pcb_deep_checked"])
+            self.assertIsNone(row["pcb_layout_checked"])
+
+    def test_relaxed_widths_require_original_standard(self):
+        # CASE-009
+        strict = dict(min_power_mil=12, min_signal_mil=6)
+        first = self.checked_board("first", "PCB_POWER_TRACE_THIN", "PCB_SIGNAL_TRACE_THIN", **strict)
+        weak = self.checked_board("weak", min_power_mil=8, min_signal_mil=None)
+        restored = self.checked_board("restored", **strict)
+        r = analyze_convergence([first, weak])
+        step, = r["transitions"]
+        change, = step["check_changes"]
+        self.assertEqual(change["kind"], "threshold_relaxed")
+        self.assertEqual(change["affected_codes"], ["PCB_POWER_TRACE_THIN", "PCB_SIGNAL_TRACE_THIN"])
+        self.assertTrue(step["has_check_standard_change"] and step["has_threshold_relaxation"])
+        self.assertEqual(r["summary"]["standard_changed_rounds"], [2])
+        self.assertIn("检查范围 / 标准变化提醒", r["markdown"])
+        self.assertIn("检查标准已放宽", r["markdown"])
+        self.assertIn("R2 · 标准变化", r["svg"])
+        self.assertFalse(r["converged"])
+        self.assertFalse(analyze_convergence([first, weak, weak])["converged"])
+        r = analyze_convergence([first, weak, restored])
+        self.assertTrue(r["converged"])
+        self.assertFalse(r["transitions"][-1]["has_threshold_relaxation"])
+        self.assertEqual(r["transitions"][-1]["check_changes"][0]["kind"], "threshold_tightened")
+        self.assertTrue(analyze_convergence([first, restored, weak])["converged"])
+
+    def test_clearance_after_skipped_round(self):
+        # CASE-009: compare against unresolved earlier findings, even across a gap.
+        skipped = self.save("skip", dict(has_pcb=True, layout_check=None, diagnostics=dict(issues=[])))
+        weak = self.checked_board("weak", clearance_mil=3)
+        for code in ("PCB_CLEARANCE_RISK", "PCB_NPTH_COPPER_INTRUSION", "PCB_POWER_TRACE_THIN"):
+            first = self.checked_board("first", code, clearance_mil=4.5)
+            for paths in ([first, weak], [first, skipped, weak]):
+                self.assertEqual(analyze_convergence(paths)["converged"], code == "PCB_POWER_TRACE_THIN")
+
+    def test_session_check_metadata(self):
+        # CASE-009: preserve the actual web checks when compacting history.
+        from pinbridge_eda.web.services.report_convergence import (
+            clear_session_snapshots, get_session_convergence, record_analysis_snapshot,
+        )
+        key = str(self.private)
+        self.addCleanup(clear_session_snapshots, key)
+        for value in (6, 4):
+            data = json.loads(self.checked_board("web", min_signal_mil=value).read_text("utf-8"))
+            record_analysis_snapshot(key, data)
+        report = get_session_convergence(key)
+        self.assertTrue(report["transitions"][0]["has_threshold_relaxation"])
+        self.assertTrue(report["converged"])
+
+    def compare_keys(self, old, new):
+        return analyze_convergence([self.save(label, dict(diagnostics=dict(issues=[]),
+            topology_summary=dict(net_endpoints=nets))) for label, nets in (("old", old), ("new", new))])
+
+    def test_swapped_key_mappings(self):
+        # CASE-010
+        for a, b in ((["U1.1"], ["U1.3"]), (["U1.1", "SW1.1"], ["U1.3", "SW3.1"])):
+            r = self.compare_keys(dict(KEY1=a, KEY3=b), dict(KEY1=b, KEY3=a))
+            t, = r["transitions"]
+            self.assertTrue(t["has_functional_regression"])
+            change, = t["functional_changes"]
+            self.assertEqual((change["kind"], change["nets"]), ("net_mapping_swapped", ["KEY1", "KEY3"]))
+            self.assertIn("功能变化", r["markdown"])
+            self.assertIn("功能变化", r["svg"])
+            self.assertTrue(r["converged"])
+
+    def test_rebound_and_merged(self):
+        # CASE-010
+        a, b = ["U1.1"], ["U1.3"]
+        for nets, kind in ((dict(KEY1=["U1.5"], KEY3=b, BTN1=a), "net_mapping_rebound"),
+                           (dict(KEY1=a+b), "nets_merged"), (dict(BTN=a+b), "nets_merged")):
+            step, = self.compare_keys(dict(KEY1=a, KEY3=b), nets)["transitions"]
+            self.assertTrue(step["has_functional_regression"])
+            self.assertIn(kind, [c["kind"] for c in step["functional_changes"]])
+
+    def test_pure_key_rename(self):
+        # CASE-012
+        a, b = ["U1.1", "SW1.1"], ["U1.3", "SW3.1"]
+        step, = self.compare_keys(dict(KEY1=a, KEY3=b), dict(BTN1=a, BTN3=b))["transitions"]
+        self.assertFalse(step["has_functional_regression"])
+        self.assertEqual(step["functional_changes"], [])
+
     def test_replaced_component_and_mcu_with_unchanged_totals(self):
         a = self.circuit("old")
         b = self.circuit("new", refs=("U1", "R2", "D1"), peers=("R2", "D1"),

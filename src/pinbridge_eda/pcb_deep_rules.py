@@ -391,6 +391,19 @@ def _npth_item(p, via):
     return p, axis, radius, _expand(_box(axis), radius)
 
 
+def _npth_fill_item(h):
+    pts = h.get("points")
+    if h.get("kind") == "circle" or not pts:
+        x, y, r = h.get("cx"), h.get("cy"), h.get("radius")
+        if _valid([(x, y, r)]) and r > 0:
+            return h, [(x, y), (x, y)], r, _expand(_box([(x, y)]), r)
+    elif _valid_path(pts) and len(pts) >= 3:
+        closed = pts if pts[0] == pts[-1] else [*pts, pts[0]]
+        if _poly_area(closed) > 0:
+            return h, closed, 0.0, _box(closed)
+    return None
+
+
 def _ellipse_gap(hole, pad):
     """Exact axis-to-ellipse distance in pad coordinates, including tangent slots."""
     _, axis, radius, _ = hole
@@ -431,11 +444,11 @@ def _ellipse_gap(hole, pad):
 
 
 def _npth_intrusions(layout, pads, layers, limit):
-    """Screen drilled holes against traces and pads/vias only. 未覆盖铺铜轮廓及三维紧固件。"""
+    """Screen drills and layer-12 cutouts. 未覆盖铺铜轮廓 (pours) 及三维紧固件。"""
     holes, grid = [], _Grid()
-    for group in ("pads", "vias"):
+    for group in ("pads", "vias", "npth_holes"):
         for p in layout.get(group, []):
-            item = _npth_item(p, group == "vias")
+            item = _npth_fill_item(p) if group == "npth_holes" else _npth_item(p, group == "vias")
             if item:
                 grid.add(12, _expand(item[3], limit), len(holes))
                 holes.append(item)
@@ -459,7 +472,7 @@ def _npth_intrusions(layout, pads, layers, limit):
             hole = holes[i]
             if not _intersection(_expand(hole[3], limit), box):
                 continue
-            gap, a, b = _ellipse_gap(hole, owner) if ellipse else _gap(hole, item)
+            gap, a, b = _ellipse_gap(hole, owner) if ellipse and len(hole[1]) == 2 else _gap(hole, item)
             if gap >= limit - 1e-9:
                 continue
             for layer in (layers or [12]) if owner["layer"] == 12 else [owner["layer"]]:
@@ -470,9 +483,10 @@ def _npth_intrusions(layout, pads, layers, limit):
         hit = gap <= 1e-9
         message = ("铜侵入 NPTH 孔，钻孔可能切断走线或引发短路。" if hit else
                    f"铜距 NPTH 孔边小于 {limit:g} mil，存在接触金属紧固件的风险。")
+        hole_id = holes[i][0].get("id")
         yield _issue("NPTH_COPPER_INTRUSION", layer, [_net(owner)] if _net(owner) else [],
                      [holes[i][0], owner], _expand(_box([a, b]), 18), gap, message,
-                     severity="error" if hit else "warning")
+                     severity="error" if hit else "warning", **({"hole_id": hole_id} if hole_id else {}))
 
 
 def _drill_geometry(p, via):

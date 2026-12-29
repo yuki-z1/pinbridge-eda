@@ -307,11 +307,8 @@ def _path(data):
     return points
 
 
-def _paths(data):
+def _rings(data):
     """Distinguish a point list from an array of independent contours."""
-    if not isinstance(data, list) or not data:
-        return []
-    result = []
     stack = [data]
     while stack:
         ring = stack.pop()
@@ -322,10 +319,40 @@ def _paths(data):
         ):
             stack.extend(reversed(ring))
             continue
+        yield ring
+
+
+def _paths(data):
+    result = []
+    for ring in _rings(data):
         points = _path(ring)
         if len(points) >= 2 and all(_safe_coord(v) for p in points for v in p):
             result.append(points)
     return result
+
+
+def _fill_holes(data, world, metadata):
+    for ring in _rings(data):
+        if ring[0] == "CIRCLE":
+            if len(ring) < 4:
+                continue
+            x, y, r = (num(v, math.nan) for v in ring[1:4])
+            if not all(map(_safe_coord, (x, y, r))) or r <= 0:
+                continue
+            x, y = world(x, y)
+            if _safe_coord(x) and _safe_coord(y):
+                yield dict(metadata, kind="circle", cx=x, cy=y, radius=r, angle=0.0,
+                           hole_width=2*r, hole_height=2*r, bbox=_expand(_box([(x, y)]), r))
+            continue
+        points = _path(ring)
+        if len(points) < 3 or not all(map(_safe_coord, chain.from_iterable(points))) or not _has_area(points):
+            continue
+        points = [world(*p) for p in points]
+        if not all(map(_safe_coord, chain.from_iterable(points))):
+            continue
+        if points[-1] != points[0]:
+            points.append(points[0])
+        yield dict(metadata, kind="polygon", points=points, bbox=_box(points))
 
 
 def _has_area(points):
@@ -598,7 +625,7 @@ def extract_pcb_layout(project_path: str | Path, board: str | None = None) -> di
     else:
         root, _ = _resolve_project_root(target)
         index = target if target.is_file() else next(root.glob("*.eprj3"), None)
-    layout = dict(has_pcb=False, pcb_skipped=True, warnings=[], board_bbox=None,
+    layout = dict(has_pcb=False, pcb_skipped=True, warnings=[], board_bbox=None, npth_holes=[],
                   **{key: [] for key in GROUPS})
     profile = {}
     if index:
@@ -653,7 +680,7 @@ def extract_pcb_layout(project_path: str | Path, board: str | None = None) -> di
                 candidates.append(records)
         for board_records in candidates:
             _populate(layout, board_records, footprints, devices)
-            if any(layout[k] for k in GROUPS):
+            if any(layout[k] for k in GROUPS) or layout.get("npth_holes"):
                 layout.update(has_pcb=True, pcb_skipped=False)
                 return layout
             layout["board_bbox"] = None
@@ -739,7 +766,8 @@ def _populate(layout, records, footprints, devices=None):
     _geometry(layout, records)
     layout["outlines"] = list(_join_outlines(layout["outlines"]))
     closed = [g for g in layout["outlines"] if g["points"][0] == g["points"][-1]]
-    bounds = closed or layout["outlines"] or list(chain.from_iterable(layout[k] for k in GROUPS))
+    bounds = closed or layout["outlines"] or list(chain.from_iterable(
+        layout.get(k, []) for k in (*GROUPS, "npth_holes")))
     layout["board_bbox"] = _union(g["bbox"] for g in bounds) if bounds else _box([(0, 0)])
 
 
@@ -771,6 +799,15 @@ def _geometry(layout, records, comp=None):
                 continue
             owner = comp["id"] if comp else d.get("parentId")
             g = dict(layer=layer, layerId=layer, owner=owner, id=key)
+            if kind == "FILL" and layer == 12:
+                # Require an explicit layer, not the fallback for missing layerId.
+                if (num(d.get("layerId")) == 12 and d.get("fill", True) is not False
+                        and not str(d.get("netName") or d.get("net") or "").strip()):
+                    g.update(designator=comp["designator"] if comp else "",
+                             source="footprint_fill_l12" if comp else "board_fill_l12")
+                    layout.setdefault("npth_holes", []).extend(
+                        _fill_holes(d.get("path") or d.get("points"), world, g))
+                continue
             angle = rotation + sign*num(d.get("padAngle", d.get("angle", d.get("rotation"))))
             if kind in ("PAD", "VIA"):
                 x, y = world(d.get("centerX", d.get("x")), d.get("centerY", d.get("y")))
@@ -1265,7 +1302,7 @@ def _draw(path, layout, view, markers, title, *, is_crop: bool = False, ratsnest
         rect(panel, layout["board_bbox"], fill="#1e293b")
 
     def visible(group):
-        for g in layout[group]:
+        for g in layout.get(group, []):
             if not _Grid._box_finite(g["bbox"]) or not _intersection(g["bbox"], view):
                 continue
             if not all(_safe_coord(g[k]) for k in ("cx", "cy", "angle", "width", "height", "radius",
@@ -1313,6 +1350,12 @@ def _draw(path, layout, view, markers, title, *, is_crop: bool = False, ratsnest
             if p["hole_width"]:
                 put(panel,"ellipse",rx=p["hole_width"]/2,ry=p["hole_height"]/2,
                     fill="#0f172a",transform=transform)
+    for hole in visible("npth_holes"):
+        style = dict(fill="#0f172a", stroke="#64748b")
+        if hole["kind"] == "circle":
+            put(panel, "circle", cx=hole["cx"], cy=-hole["cy"], r=hole["radius"], **style)
+        else:
+            put(panel, "polygon", points=" ".join(f"{a},{-b}" for a, b in hole["points"]), **style)
     for c in visible("components"):
         rect(panel, c["bbox"], stroke="#94a3b8", stroke_width=.07*unit, fill="none", opacity=.38)
         bw, bh = _size(c["bbox"])
@@ -1405,7 +1448,8 @@ def render_pcb_views(layout: dict[str, Any], check_result: dict[str, Any],
         _guard_output_path(path)
         crops.append((i, issue, tag, path))
     directory.mkdir(parents=True, exist_ok=True)
-    boxes = [g["bbox"] for group in GROUPS for g in layout[group] if _Grid._box_finite(g["bbox"])]
+    boxes = [g["bbox"] for group in (*GROUPS, "npth_holes") for g in layout.get(group, [])
+             if _Grid._box_finite(g["bbox"])]
     bounds = _union(boxes) if boxes else layout["board_bbox"]
     _draw(overview, layout, _viewport(bounds, False), markers, "PCB  /  OVERVIEW", ratsnest=ratsnest)
     result["overview_svg"] = str(overview)

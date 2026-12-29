@@ -1431,7 +1431,7 @@ hidden><article class="danger"><samp>02_faulty_diagnostics_board</samp><h1>安�
 <p class="warning">本返工单仅基于当前图纸网表与静态规则生成：P0 为必须修复的硬阻断项，P1 为风险提前说明（是否修改由设计者或上游画板 Agent 决定）；本工具不担保任何物理或电气安全，不替代原厂数据手册核验与原生 ERC/DRC。</p></div></article>
 <article class="trio">
 <div class="title"><h2>TRIO 多轮返工收敛实证</h2><samp>pinbridge convergence</samp></div>
-<p>第 2 轮改焊环后新增 1 项 P0。第 3 轮修复间距后，P0 与 P1 连续两轮为 0。</p>
+<p>v0.3.1 补齐封装 layerId=12 定位孔检测后，第 1 轮命中 3 处穿孔 P0 与 1 处焊环 P1。第 2 轮改焊环后留存 1 项间距 P0 与 1 项 P1。第 3 轮修复后，P0 与 P1 连续两轮为 0。</p>
 <div class="scroll"><svg role="img" aria-label="返工收敛趋势" viewBox="0 0 860 382" font-family="monospace" font-size="13" text-anchor="middle">
 <rect width="860" height="382" rx="16" fill="#0b1020"/>
 <circle cx="30" cy="32" r="5" fill="#ff5d6c"/>
@@ -1447,19 +1447,19 @@ hidden><article class="danger"><samp>02_faulty_diagnostics_board</samp><h1>安�
 <path d="M48 186H828" stroke="#24314a"/>
 <path d="M48 149H828" stroke="#24314a"/>
 <path d="M48 112H828" stroke="#24314a"/>
-<text x="24" y="117" fill="#94a3b8">2</text>
+<text x="24" y="117" fill="#94a3b8">4</text>
 <text x="24" y="265" fill="#94a3b8">0</text>
-<text x="155" y="175" fill="#38bdf8">1</text>
-<rect x="108" y="260" width="30" height="0" rx="3" fill="#ff5d6c" opacity=".83"/>
-<text x="123" y="284" fill="#ff5d6c">0</text>
-<rect x="172" y="186" width="30" height="74" rx="3" fill="#f5a623" opacity=".83"/>
+<text x="155" y="101" fill="#38bdf8">4</text>
+<rect x="108" y="149" width="30" height="111" rx="3" fill="#ff5d6c" opacity=".83"/>
+<text x="123" y="284" fill="#ff5d6c">3</text>
+<rect x="172" y="223" width="30" height="37" rx="3" fill="#f5a623" opacity=".83"/>
 <text x="187" y="284" fill="#f5a623">1</text>
 <text x="155" y="311" fill="#e2e8f0">R1</text>
 <text x="155" y="336" fill="#a5b4cc">04 初版布线</text>
-<text x="345" y="101" fill="#38bdf8">2</text>
-<rect x="298" y="186" width="30" height="74" rx="3" fill="#ff5d6c" opacity=".83"/>
+<text x="345" y="175" fill="#38bdf8">2</text>
+<rect x="298" y="223" width="30" height="37" rx="3" fill="#ff5d6c" opacity=".83"/>
 <text x="313" y="284" fill="#ff5d6c">1</text>
-<rect x="362" y="186" width="30" height="74" rx="3" fill="#f5a623" opacity=".83"/>
+<rect x="362" y="223" width="30" height="37" rx="3" fill="#f5a623" opacity=".83"/>
 <text x="377" y="284" fill="#f5a623">1</text>
 <text x="345" y="311" fill="#e2e8f0">R2</text>
 <text x="345" y="334" fill="#a5b4cc"><tspan x="345" dy="0">04r1</tspan><tspan x="345" dy="18">改焊环回归</tspan></text>
@@ -1477,18 +1477,18 @@ hidden><article class="danger"><samp>02_faulty_diagnostics_board</samp><h1>安�
 <text x="757" y="284" fill="#f5a623">0</text>
 <text x="725" y="311" fill="#e2e8f0">R4</text>
 <text x="725" y="336" fill="#a5b4cc">05 终版签核</text>
-<polyline points="155,186 345,112 535,260 725,260" fill="none" stroke="#38bdf8" stroke-width="2.5" stroke-dasharray="6 4"/>
-<circle cx="155" cy="186" r="4" fill="#38bdf8"/>
-<circle cx="345" cy="112" r="4" fill="#38bdf8"/>
+<polyline points="155,112 345,186 535,260 725,260" fill="none" stroke="#38bdf8" stroke-width="2.5" stroke-dasharray="6 4"/>
+<circle cx="155" cy="112" r="4" fill="#38bdf8"/>
+<circle cx="345" cy="186" r="4" fill="#38bdf8"/>
 <circle cx="535" cy="260" r="4" fill="#38bdf8"/>
 <circle cx="725" cy="260" r="4" fill="#38bdf8"/>
 </svg>
 </div><div class="scroll"><table class="trio-rounds"><thead><tr><th>轮次</th><th>改版</th><th>P0</th><th>P1</th></tr></thead><tbody>
-<tr><td>R1</td><td>04 初版布线</td><td>0</td><td>1</td></tr>
+<tr><td>R1</td><td>04 初版布线</td><td>3</td><td>1</td></tr>
 <tr><td>R2</td><td>04r1 改焊环回归</td><td>1</td><td>1</td></tr>
 <tr><td>R3</td><td>04r3 修复间距</td><td>0</td><td>0</td></tr>
 <tr><td>R4</td><td>05 终版签核</td><td>0</td><td>0</td></tr></tbody></table></div>
-<p>仅展示四轮脱敏静态计数。签核前仍需人工复核电气设计和原生 ERC/DRC。</p></article>
+<p>仅展示四轮脱敏静态计数（含 v0.3.1 封装 layerId=12 孔检复测）。签核前仍需人工复核电气设计和原生 ERC/DRC。</p></article>
 <article><div class="title"><h2>先修这三处</h2></div>
 <ol><li><b>恢复损坏的图纸记录</b><p>检查 P1.esch2 第 162 行。先备份，再从完好的工程重新导出，别直接删行。</p></li>
 <li><b>核对电源标签的大小写</b><p>确认 VCC_3V3 和 Vcc_3V3 应属于同一条电源网后，统一拼写，再高亮检查每个供电脚。</p></li>
@@ -1619,13 +1619,13 @@ hidden><article class="switcher pcb"><div class="badge">纯手写 MIT 合成演�
 <div class="scroll"><table class="deep-rules"><thead><tr><th>检查项</th><th>规则</th><th>返工级别</th><th>检出</th></tr></thead><tbody>
 <tr><td>异网间距 · 可配 4.5 / 4.0 mil</td><td>PCB_CLEARANCE_RISK</td><td>P0</td><td>1</td></tr>
 <tr><td>同网断路飞线</td><td>PCB_UNROUTED_NET</td><td>P0</td><td>0</td></tr>
-<tr><td>明确 NPTH 圆孔 / 旋转槽孔 · 侵入 / 过近</td><td>PCB_NPTH_COPPER_INTRUSION</td><td>P0 / P1</td><td>0</td></tr>
+<tr><td>NPTH 圆孔 / 槽孔（含第 12 层无网络 FILL）· 侵入 / 过近</td><td>PCB_NPTH_COPPER_INTRUSION</td><td>P0 / P1</td><td>0</td></tr>
 <tr><td>钻孔与焊环 · 破环 / 小孔或窄焊环</td><td>PCB_DRILL_RING_RISK</td><td>P0 / P1</td><td>0</td></tr>
 <tr><td>板边退让</td><td>PCB_EDGE_CLEARANCE</td><td>P1</td><td>0</td></tr>
 <tr><td>电源线宽</td><td>PCB_POWER_TRACE_THIN</td><td>P1</td><td>0</td></tr>
 <tr><td>主控去耦距离</td><td>PCB_DECOUPLING_TOO_FAR</td><td>P1</td><td>0</td></tr>
 <tr><td>晶振距离</td><td>PCB_CRYSTAL_TOO_FAR</td><td>P1</td><td>0</td></tr></tbody></table></div>
-<p>间距阈值为 4.5 mil。去耦与晶振距离需要原理图信息。NPTH 只检查走线、焊盘与过孔，未覆盖铺铜轮廓。检出为 0 也可能是没有适用对象。</p>
+<p>间距阈值为 4.5 mil。去耦与晶振距离需要原理图信息。NPTH 包含封装及板级 layerId=12 无网络 FILL 圆孔与槽孔，只检查走线、焊盘与过孔，未覆盖铺铜轮廓及三维紧固件。检出为 0 也可能是没有适用对象。</p>
 </div><div class="inset">
 <span class="tag P0">P0</span><b>C3 · C3.1 · GND · NRST</b>
 <p>顶层异网铜间距 <strong>-3.0 mil</strong>（-0.0762 mm），负值表示几何相交。</p>
@@ -1707,8 +1707,8 @@ python scripts/build_pages_demo.py &amp;&amp; Start-Process site/index.html</pre
 <div class="row"><h2>pinbridge doctor · 零弹窗离线诊断</h2><button class="copy" data-copy="doctor-cmd">复制命令</button></div>
 <p>在仓库根目录设置 PYTHONPATH=src 后运行。零第三方依赖，仅静态检查可选工具链与 MCP stdio 能力，不拉起 lceda-pro 客户端。</p>
 <pre id="doctor-cmd" tabindex="0">python -m pinbridge_eda doctor --json</pre>
-<p>v0.3.0 开发快照 · 接口审计、收敛追踪与离线 HTML 签核报告 · topology/、web/services/、firmware/、web/static/app*.js（9 模块）</p>
-<p>6 套公开样例 · 43 个模块 · 980 项单测 · 离线原理图 SVG 渲染 · pinbridge doctor · Diff 6 桶统计 · L4 规则库覆盖 25 个 MCU 家族/子系</p>
+<p>v0.3.1 开发快照 · 接口审计、收敛追踪与离线 HTML 签核报告 · topology/、web/services/、firmware/、web/static/app*.js（9 模块）</p>
+<p>6 套公开样例 · 43 个模块 · 993 项单测 · 离线原理图 SVG 渲染 · pinbridge doctor · Diff 6 桶统计 · L4 规则库覆盖 25 个 MCU 家族/子系</p>
 <p>运行 <code>analyze --compact --json</code> 可查看与 MCP 一致的 <code>l4_summary</code>。引脚复用与耐压请按具体料号复核。</p>
 <p>本页展示公开样例的构建快照，交互全部在浏览器内完成。外部链接需联网。</p></footer>
 <div id="notice" role="status" hidden></div>

@@ -263,7 +263,7 @@ def repair_panel(fault, pcb):
 
 def trio_convergence():
     # Published counts only. No source project or per-issue identities are embedded.
-    rounds = (("04 初版布线", 0, 1), ("04r1 改焊环回归", 1, 1),
+    rounds = (("04 初版布线", 3, 1), ("04r1 改焊环回归", 1, 1),
               ("04r3 修复间距", 0, 0), ("05 终版签核", 0, 0))
     rows = [dict(label=label, p0_count=p0, p1_count=p1, total_issues=p0 + p1)
             for label, p0, p1 in rounds]
@@ -273,9 +273,9 @@ def trio_convergence():
                    "trio-rounds")
     return f"""<article class="trio">
 {title("TRIO 多轮返工收敛实证", "<samp>pinbridge convergence</samp>")}
-<p>第 2 轮改焊环后新增 1 项 P0。第 3 轮修复间距后，P0 与 P1 连续两轮为 0。</p>
+<p>v0.3.1 补齐封装 layerId=12 定位孔检测后，第 1 轮命中 3 处穿孔 P0 与 1 处焊环 P1。第 2 轮改焊环后留存 1 项间距 P0 与 1 项 P1。第 3 轮修复后，P0 与 P1 连续两轮为 0。</p>
 <div class="scroll">{svg}</div>{counts}
-<p>仅展示四轮脱敏静态计数。签核前仍需人工复核电气设计和原生 ERC/DRC。</p></article>"""
+<p>仅展示四轮脱敏静态计数（含 v0.3.1 封装 layerId=12 孔检复测）。签核前仍需人工复核电气设计和原生 ERC/DRC。</p></article>"""
 
 
 def faulty_board(tmp, pcb_brief):
@@ -345,7 +345,7 @@ def deep_panel(deep):
     rules = [
         ("CLEARANCE_RISK", "异网间距 · 可配 4.5 / 4.0 mil", "P0"),
         ("UNROUTED_NET", "同网断路飞线", "P0"),
-        ("NPTH_COPPER_INTRUSION", "明确 NPTH 圆孔 / 旋转槽孔 · 侵入 / 过近", "P0 / P1"),
+        ("NPTH_COPPER_INTRUSION", "NPTH 圆孔 / 槽孔（含第 12 层无网络 FILL）· 侵入 / 过近", "P0 / P1"),
         ("DRILL_RING_RISK", "钻孔与焊环 · 破环 / 小孔或窄焊环", "P0 / P1"),
         ("EDGE_CLEARANCE", "板边退让", "P1"),
         ("POWER_TRACE_THIN", "电源线宽", "P1"),
@@ -361,7 +361,7 @@ def deep_panel(deep):
 {title("8 项离线 PCB 深度体检", "<samp>deep_check · 样例 04</samp>")}
 <div class="deep-grid"><div>
 {table(["检查项", "规则", "返工级别", "检出"], rows, "deep-rules")}
-<p>间距阈值为 {deep["clearance_mil"]} mil。去耦与晶振距离需要原理图信息。NPTH 只检查走线、焊盘与过孔，未覆盖铺铜轮廓。检出为 0 也可能是没有适用对象。</p>
+<p>间距阈值为 {deep["clearance_mil"]} mil。去耦与晶振距离需要原理图信息。NPTH 包含封装及板级 layerId=12 无网络 FILL 圆孔与槽孔，只检查走线、焊盘与过孔，未覆盖铺铜轮廓及三维紧固件。检出为 0 也可能是没有适用对象。</p>
 </div><div class="inset">
 <span class="tag P0">P0</span><b>{escape(" · ".join(issue["targets"]))}</b>
 <p>顶层异网铜间距 <strong>{issue["metric_mil"]} mil</strong>（{issue["metric_mm"]} mm），负值表示几何相交。</p>
@@ -902,7 +902,7 @@ aria-selected="{str(index == 0).lower()}" tabindex="{-1 if index else 0}">
 <div class="row"><h2>pinbridge doctor · 零弹窗离线诊断</h2>{copy_button("doctor-cmd","复制命令")}</div>
 <p>在仓库根目录设置 PYTHONPATH=src 后运行。零第三方依赖，仅静态检查可选工具链与 MCP stdio 能力，不拉起 lceda-pro 客户端。</p>
 {code("python -m pinbridge_eda doctor --json","doctor-cmd")}
-<p>v0.3.0 开发快照 · 接口审计、收敛追踪与离线 HTML 签核报告 · topology/、web/services/、firmware/、web/static/app*.js（9 模块）</p>
+<p>v0.3.1 开发快照 · 接口审计、收敛追踪与离线 HTML 签核报告 · topology/、web/services/、firmware/、web/static/app*.js（9 模块）</p>
 <p>6 套公开样例 · {snapshot[1]} 个模块 · {snapshot[2]} 项单测 · 离线原理图 SVG 渲染 · pinbridge doctor · Diff 6 桶统计 · L4 规则库覆盖 {len(list_supported_l4_profiles())} 个 MCU 家族/子系</p>
 <p>运行 <code>analyze --compact --json</code> 可查看与 MCP 一致的 <code>l4_summary</code>。引脚复用与耐压请按具体料号复核。</p>
 <p>本页展示公开样例的构建快照，交互全部在浏览器内完成。外部链接需联网。</p></footer>

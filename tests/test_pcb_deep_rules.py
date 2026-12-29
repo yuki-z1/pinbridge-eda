@@ -187,6 +187,68 @@ class ConnectivityTests(unittest.TestCase):
         self.assertFalse(find_unrouted_nets(board(pads=pads+[dict(via, ref="J1")], traces=copper)))
 
 
+class FillHoleTests(unittest.TestCase):
+    """CASE-006: NPTHs represented by board and footprint FILLs."""
+
+    def footprint(self, path, **placement):
+        fp = {"CANVAS": [("c", dict(originX=10, originY=20))],
+              "FILL": [("e55", dict(layerId=12, path=path))]}
+        comp = dict(designator="J1", x=30, y=60, footprintUuid="fp", **placement)
+        layout = board()
+        pcb_layout._populate(layout, defaultdict(list, COMPONENT=[("j", comp)]), {"fp": fp})
+        return layout
+
+    def hits(self, layout, **groups):
+        result = run_pcb_deep_checks(dict(layout, **groups))
+        return [i for i in result["issues"] if i["code"] == "PCB_NPTH_COPPER_INTRUSION"]
+
+    def test_mirrored_rotated_circle_clearance(self):
+        circle = ["CIRCLE", 14, 28, 5]
+        for path, placement, x, y in (
+                ([circle], dict(angle=90, layerId=2), 38, 64),
+                (circle, dict(angle=180, isMirror=True), 26, 68),
+                (circle, dict(angle=90, layerId=1), 22, 64)):
+            with self.subTest(placement=placement):
+                layout = self.footprint(path, **placement)
+                hole, = layout["npth_holes"]
+                self.assertAlmostEqual(hole["cx"], x)
+                self.assertAlmostEqual(hole["cy"], y)
+                self.assertEqual((hole["source"], hole["owner"]), ("footprint_fill_l12", "j"))
+                for dy, severity in ((0, "error"), (8, "error"), (10, "warning")):
+                    hit, = self.hits(layout, traces=[line(y=y+dy)])
+                    self.assertEqual((hit["severity"], hit["hole_id"], hit["components"]),
+                                     (severity, "e55", ["J1"]))
+                self.assertFalse(self.hits(layout, traces=[line(y=y+12.5)]))
+
+    def test_slot_paths_and_ellipse(self):
+        layout = self.footprint([["R", 0, 25, 20, 10, 0, 2]], angle=90, layerId=2)
+        hit, = self.hits(layout, traces=[line(y=60)])
+        self.assertEqual(hit["severity"], "error")
+        hit, = self.hits(layout, pads=[pad(42, 60, "ELLIPSE", 10, 6)])
+        self.assertEqual((hit["severity"], hit["metric_mil"]), ("warning", 2))
+        for arc in ("ARC", "CARC"):
+            path = ["M", -10, 5, "L", 10, 5, arc, 180, 10, -5, "L", -10, -5, "Z"]
+            layout = board()
+            pcb_layout._geometry(layout, {"FILL": [("slot", dict(layerId=12, points=[[path]]))]})
+            hole, = layout["npth_holes"]
+            self.assertEqual((hole["source"], hole["kind"]), ("board_fill_l12", "polygon"))
+            self.assertEqual(hole["points"][0], hole["points"][-1])
+            hit, = self.hits(layout, traces=[line(points=[(-3, 0), (0, 0)])])
+            self.assertEqual(hit["severity"], "error")
+
+    def test_excluded_layers_nets_and_degenerate_shapes(self):
+        d = dict(layerId=12, path=["CIRCLE", 0, 0, 5])
+        fills = [dict(d, layerId=n) for n in (1, 2, 7, 49, 50)]
+        fills.extend([dict(d, netName="A"), dict(d, net="B"), dict(d, fill=False),
+                      dict(d, path=[["CIRCLE", math.nan, 0, 5], ["CIRCLE", 1, 2, 0],
+                                    [0, 0, 1, 1, 2, 2]])])
+        layout = board()
+        pcb_layout._geometry(layout, dict(FILL=list(enumerate(fills)), REGION=[("a", d)], POUR=[("b", d)]))
+        self.assertFalse(layout.get("npth_holes"))
+        self.assertEqual(len(layout["traces"]), 2)
+
+
+
 class NpthTests(unittest.TestCase):
     def hits(self, hole=None, pads=(), **groups):
         hole = hole or pad(net="", layer=12, hole_width=10)
@@ -571,6 +633,19 @@ class IntegrationTests(unittest.TestCase):
         self.project = self.root / "project"
         self.project.mkdir()
         self.stack.enter_context(patch.object(pcb_layout, "extract_pcb_layout", return_value=self.layout))
+
+    def test_fill_holes_visible_in_crop(self):
+        # CASE-006: one FILL may contain multiple cutouts.
+        self.layout["traces"] = [line()]
+        rings = [["CIRCLE", 0, 0, 5], ["CIRCLE", 20, 0, 5], ["R", -20, 5, 8, 10]]
+        pcb_layout._geometry(self.layout, {"FILL": [("holes", dict(layerId=12, path=rings))]})
+        result = pcb_layout.inspect_and_render_pcb_layout(self.project, self.out)
+        self.assertEqual(set(result["stats"]), set(pcb_layout.GROUPS))
+        crops = result["deep_check"]["crops"]
+        self.assertEqual(len(crops), 3)
+        elements = [e for e in ET.parse(crops[0]["path"]).iter() if e.get("stroke") == "#64748b"]
+        self.assertEqual({e.tag.split("}")[-1] for e in elements}, {"circle", "polygon"})
+        self.assertTrue(all("id" not in e.attrib and e.get("fill") == "#0f172a" for e in elements))
 
     def test_npth_crop_and_brief(self):
         hole = pad(net="", layer=12, ref="MH1", shape="CIRCLE", points=[], angle=0, hole_width=10, hole_height=10,
