@@ -61,7 +61,7 @@
 
 ### 6.1 Python 运行环境与标准测试命令
 - **Python 运行环境**：零第三方依赖（见 [pyproject.toml](pyproject.toml)，`dependencies = []`、`requires-python >= 3.10`）；测试统一使用标准库 `unittest`（未依赖 `pytest`），直接通过 `python`（Linux/macOS 可用 `python3`）配合 `PYTHONPATH` 运行。
-- 在主仓库或 Worktree 根目录执行**全量单测**。当前 41 个模块共 932 项单测，验收要求 **`932/932`**。Pages 展台构建时从 README 速览表读取全量回归计数。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
+- 在主仓库或 Worktree 根目录执行**全量单测**。当前 42 个模块共 958 项单测，验收要求 **`958/958`**。Pages 展台构建时从 README 速览表读取全量回归计数。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
   ```powershell
   $env:PYTHONPATH = "$PWD\src"
   python -m unittest discover -s tests -p "test_*.py" -v
@@ -73,8 +73,8 @@
   - 画板返工单三端与链接保护用 `python -m unittest discover -s tests -p "test_repair_brief.py" -v`（30 项），打包契约与桥接壳用 `test_packaging_and_bridge_shell.py`（6 项）。
   - 扩展广场用 `python -m unittest discover -s tests -p "test_extension_package.py" -v`（46 项），覆盖扩展清单、512×512 图标、菜单导出、`createEasyEdaHostAdapter` 官方公开 API 适配、`/iframe/index.html` 零 CDN 面板、回环限制、高亮回退、原生 DRC 降级和 12 项白名单离线打包。
   - 晶体管低侧与高侧驱动用 `python -m unittest discover -s tests -p "test_polarity_lowside_drive.py" -v`（14 项），覆盖互补对管描述、控制脚识别、端接冲突、LED 回归与 STC51 HAL 关断电平。
-  - 目标交叉编译用 `test_target_compile.py`（8 项离线模拟），CLI 与 MCP 分别为 25 项和 9 项。
-  - PCB 深度体检与返工单分级用 `python -m unittest discover -s tests -p "test_pcb_deep_rules.py" -v`（77 项）。
+  - 目标交叉编译用 `test_target_compile.py`（9 项离线模拟），CLI 与 MCP 分别为 26 项和 9 项。
+  - PCB 深度体检与返工单分级用 `python -m unittest discover -s tests -p "test_pcb_deep_rules.py" -v`（85 项）。
   - 原理图图面用 `python -m unittest discover -s tests -p "test_sch_layout_rules.py" -v`（35 项），覆盖图框解析、标题栏守卫、网络标签保守文字展开矩形互叠/压器件与连环团簇合并、外侧背离放行与竖排旋转、距离阈值、6 套公开样例、返工单与工作台定位。
   - 原理图 SVG 用 `python -m unittest discover -s tests -p "test_sch_render.py" -v`（25 项），覆盖图元与变换、多页与归档、疑点裁剪、安全守卫和三端契约。
   - 一键多模态双图审板包用 `python -m unittest discover -s tests -p "test_review_pack.py" -v`（16 项），覆盖导出清单 SHA-256、脱敏、写保护、CLI、MCP `sch_view_dir: null` 与 Pages 多层目录创建。
@@ -106,14 +106,14 @@
   - `src/pinbridge_eda/llm_client.py`：多厂商 OpenAI 兼容客户端、视觉能力判断与自修复闭环
 - **PCB 渲染与布局检查**：
   - `src/pinbridge_eda/pcb_connectivity.py`：纯标准库同网铜皮连通性检查（`_Grid` + 并查集 + 多环铺铜孤岛/内孔与热焊盘辐条）与 Prim 最小生成树（MST）飞线计算（规则 6：`PCB_UNROUTED_NET`，P0）。
-  - `src/pinbridge_eda/pcb_deep_rules.py` 在 `deep_check` 默认独立报告 **7 项**深度体检：异网间距（支持 `clearance_mil` 参数化，默认 `4.5 mil`，P0）、同网断路飞线（P0）、钻孔与焊环红线 `PCB_DRILL_RING_RISK`（破环 P0、小孔/窄焊环 P1，跳过 NPTH 与 `SLOT` 槽孔对齐假破环）、板边距离与电源线宽（P1），以及传入原理图分析后加查的主控去耦与晶振距离（P1）。CLI（`--clearance-mil`）、MCP（`clearance_mil`）与 Web（`/api/analyze`、`/api/layout-check`、`/api/pcb/view`）均已透传。样例 04 加入 PCB 后返工单为 `blocked`（P0 1 项、P1 2 项）。
+  - `src/pinbridge_eda/pcb_deep_rules.py` 在 `deep_check` 默认独立报告 **8 项**深度体检：异网间距（支持 `clearance_mil` 参数化，默认 `4.5 mil`，P0）、同网断路飞线（P0）、钻孔与焊环红线 `PCB_DRILL_RING_RISK`（破环 P0、小孔/窄焊环 P1，跳过 NPTH 与 `SLOT` 槽孔对齐假破环）、显式 NPTH 孔边铜距（P0/P1）、板边距离与电源线宽（P1），以及传入原理图分析后加查的主控去耦与晶振距离（P1）。CLI（`--clearance-mil`）、MCP（`clearance_mil`）与 Web（`/api/analyze`、`/api/layout-check`、`/api/pcb/view`）均已透传。样例 04 加入 PCB 后返工单为 `blocked`（P0 1 项、P1 2 项）。
   - `src/pinbridge_eda/pcb_layout.py`：mil 几何解析（`extract_pcb_layout`）、同面重叠/丝印压焊盘/同面丝印文字互叠检测（`check_pcb_layout`）、离线 2D SVG 总览与局部裁剪渲染（`render_pcb_views`、`inspect_and_render_pcb_layout`）
 - **CLI 入口与工作台**：
   - `src/pinbridge_eda/cli.py` & `src/pinbridge_eda/__main__.py` 提供统一子命令入口（`doctor` / `probe` / `pcb-view` / `sch-view` / `review-pack` / `convergence` / `report` / `analyze` / `generate` / `verify` / `diff` / `highlight` / `bench` / `web` / `mcp`）
   - `src/pinbridge_eda/web/`：`server.py`、`service.py`（兼容门面）、`services/`（Wave 1 模块化工作台服务子包：`environment.py` / `models_store.py` / `analysis_pcb.py` / `firmware_pipeline.py` / `export_diff_bridge.py` / `_facade_deps.py`）、`storage.py` 及 `static/` 零依赖本地网页工作台
   - 工作台前端零构建，共 9 个脚本模块，`web/static/` 下的经典脚本平铺存放，每个文件少于 1,000 行。`index.html` 依次加载 `app_core.js`、`app_svg.js`、`app_check.js`、`app_code.js`、`app_diff_layout.js`、`app_models.js`、`app_actions.js`、`app_report.js` 和启动入口 `app.js`。各脚本用独立 IIFE 封装，通过 `window.PinBridgeUI`（`PB`）共享状态和函数。
 - **轻量化交付外壳**：
-  - `python scripts/build_pages_demo.py` 从公开样例与脱敏账本重建零 CDN 展台 `site/index.html`（UTF-8、LF）。5 个标签页内可切换复制 02/04 返工单，查看 7 项 PCB 深度体检、4 项原理图图面检查和 16 块宽松许可开源大板的 17 行实测表。
+  - `python scripts/build_pages_demo.py` 从公开样例与脱敏账本重建零 CDN 展台 `site/index.html`（UTF-8、LF）。5 个标签页内可切换复制 02/04 返工单，查看 8 项 PCB 深度体检、4 项原理图图面检查和 16 块宽松许可开源大板的 17 行实测表。
   - `packaging/`：Windows 免安装便携包构建脚本（基于官方 Python Embeddable Package，含 `PinBridge_Workbench.bat`、`pinbridge-mcp.bat`、`smoke_test_portable.ps1` 与 `SHA256SUMS.txt`）
   - [嘉立创扩展广场 · PinBridge-EDA](https://jlc-ext.com/item/eda_wlpvltbk/pinbridge-eda-bridge)。`extensions/easyeda-pro/` 保留独立 ES Module 桥接与 MCP 模板。扩展包由 `extension.json`、`dist/index.js`、`iframe/index.html`、`images/`（512×512 PNG 与 SVG）、演示图片、许可与说明文档组成（共 12 项白名单）。`createEasyEdaHostAdapter` 默认按官方公开 `eda.*` API 严格探测降级，显式 `options.hostAdapter` 优先，禁止猜测私有 API。用 `python extensions/easyeda-pro/pack_eext.py --check-only --json` 离线预检，发行包用 `--out` 写到仓外，严禁提交 `.eext`。
 - **报告 Schema 与契约定义位置**：
@@ -140,3 +140,15 @@
 `pcb-view` 和 `analyze --pcb-view-dir outputs/pcb` 支持 `--min-power-mil`（默认 8）和 `--min-signal-mil`（默认关闭），范围均为 0.5–100 mil。启用信号检查后，`PCB_SIGNAL_TRACE_THIN` 按网络和板面汇总为 P1，定位最窄段。MCP 和 Web 使用同名下划线参数。
 
 `verify --target-compile` 按 `--hal` 或主控型号选工具链，优先编译 `--hal-source`，否则编译 `--source`。单独查看 `target_compile.status`。缺工具链或 SDK 头文件不阻断宿主校验，编译错误会阻断。目标对象编译通过仍需核对芯片配置、链接和实板行为。
+
+## v0.3.0 维护与报告规则
+
+- **孔边铜距**。第 8 项 PCB 深度体检 `PCB_NPTH_COPPER_INTRUSION` 测量走线、铜焊盘和过孔到显式 NPTH 圆孔或旋转槽孔边的最小距离。距离 `<= 0` 记 P0，正距离 `< clearance_mil` 记 P1。无网 PTH 仍是金属化孔。检查不覆盖铺铜区域轮廓（`pours`）、独立未知 `HOLE` 图元及螺丝头、垫圈、外壳的三维干涉。
+  30 个入口只读校准结果为 `8 SKIPPED + 22 PASS`，识别 135 个显式 NPTH，样本内 0 误报。抽查最小孔边铜距 `>= 9.92 mil`，默认阈值仍为 `4.5 mil`。
+- **检查执行状态**。`verify`、`analyze`、`repair_brief` 和 `html_report` 保留原字段，顶层新增 `check_statuses` 与 `all_requested_checks_passed`。报告顶部用五态徽章区分 `PASS / FAIL / SKIPPED / UNAVAILABLE / UNKNOWN`（通过、失败、跳过、不可用、未知）。`ok=true` 表示命令正常完成。仅当已请求的检查均执行且通过时，`all_requested_checks_passed=true`。未请求项可跳过。只要有非 `PASS` 项，就逐项说明，不能笼统写“全部检查通过”。
+- **最小功能保持**。`convergence.py` 比较脱敏拓扑摘要，提示主控变更、器件位号增删（含总数不变的替换）、主控已连脚断连或改标 NC、固件有效信号数减少。比较完整网络端点集合可区分纯改名与改名时外设掉线。`convergence.md`、`convergence.svg` 和 Web 收敛面板突出显示提醒，不阻断，也不计入 P0/P1。
+- **色标与拼写**。`NET_TYPO_SUSPECT` 仅在 `_`、`-` 等分隔边界上恰有一段不同、该段两侧均为 `{R, G, B, W, Y}` 中的单字母且两网各连至少 2 脚时豁免色标变体。保留 `LED_CTRL`/`LED_CRTL`、`LED_RED`/`LED_RDE`、`LED_ON`/`LED_NO` 和单脚悬空的 `LED_R`/`LED_G` 告警。
+
+**验证范围**。宿主机基线为 42 个模块共 958 项单测（`958/958`）。路径 A 按量 API 实测 6 家，首轮 9/9。路径 B 的 Agent 宿主实测 8 款独立留证，不并入路径 A。内置适配模板覆盖 11 家，CLI `bench --list-providers` 列出 12 个提供方 ID。
+
+四端零门槛交付（GitHub / PyPI / 零 CDN 在线展台 / 嘉立创扩展广场）+ Windows 免装便携包 + 演示视频。

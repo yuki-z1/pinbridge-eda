@@ -6,7 +6,7 @@
 
 - **确定性真值优先，LLM 负责语义推理**：所有器件清单、引脚编号、网络连通性、电气规则结果均由 `.eprj3`/`.epro2` 源码解析器与 `lceda-pro` 原生 API 确定性提供；大模型只负责外设角色归类、极性解释、固件代码生成与改版风险总结，不让模型凭空猜测硬件连接。
 - **可校验闭环**：大模型输出的每一条引脚映射与代码宏定义，必须经过“网表一致性校验门禁”反向核对（确认主控引脚存在、网络名称一致、无重复冲突、GPIO 派生宏成套且位宽安全），不通过则自动修正或阻断告警。
-- **低 Token 消耗与多模型兼容**：将冗余坐标与图元噪音在本地拓扑提取层全部剪枝，仅向 LLM 发送精简结构化网表摘要，降低 API 消耗；当前预设支持 12 家提供方 ID（示例评测矩阵 17 项），统一通过 OpenAI 兼容或 Anthropic 协议调用。
+- **低 Token 消耗与多模型兼容**：将冗余坐标与图元噪音在本地拓扑提取层全部剪枝，仅向 LLM 发送精简结构化网表摘要，降低 API 消耗；当前预设支持 12 个提供方 ID（示例评测矩阵 17 项），统一通过 OpenAI 兼容或 Anthropic 协议调用。
 
 ## 2. 分层架构图
 
@@ -81,10 +81,10 @@
 
 ### PCB 深度体检
 
-`pcb_layout.py` 把 `PAD_NET` 与封装焊盘关联，优先匹配器件、脚号、焊盘 ID，再按脚号回退，并自动识别 `POURED.pourFill` 的 10-mil 坐标比例与已解算热焊盘辐条（保留 `ARC`/`CARC` 扫角与 `R` 旋转角不变）。`pcb_deep_rules.py` 复用 200 mil 网格默认执行 **7 项**离线几何与工艺红线检查（`pcb_connectivity.py` 负责同网连通、多环铺铜孤岛/内孔判定与 MST 最短飞线）：
+`pcb_layout.py` 把 `PAD_NET` 与封装焊盘关联，优先匹配器件、脚号、焊盘 ID，再按脚号回退，并自动识别 `POURED.pourFill` 的 10-mil 坐标比例与已解算热焊盘辐条（保留 `ARC`/`CARC` 扫角与 `R` 旋转角不变）。`pcb_deep_rules.py` 复用 200 mil 网格默认执行 **8 项**离线几何与工艺红线检查（`pcb_connectivity.py` 负责同网连通、多环铺铜孤岛/内孔判定与 MST 最短飞线）：
 
-- **P0 必改项**：同层异网间距风险 `PCB_CLEARANCE_RISK`（默认 `clearance_mil=4.5`，支持 `0.5–50.0` 参数化）、同网断路/未布通飞线 `PCB_UNROUTED_NET`、金属化钻孔/过孔破环 `PCB_DRILL_RING_RISK`（`annular_ring <= 0`，自动跳过 NPTH 与 `SLOT` 槽孔对齐假破环）。
-- **P1 风险提醒**：板边退让 `PCB_EDGE_CLEARANCE`、电源线宽 `PCB_POWER_TRACE_THIN`、小孔或窄焊环 `PCB_DRILL_RING_RISK`（`< 7.5 mil` 或 `0 < ring < 3.0 mil`），以及传入原理图主控后检查的去耦 `PCB_DECOUPLING_TOO_FAR` 与晶振距离 `PCB_CRYSTAL_TOO_FAR`。
+- **P0 必改项**：显式 NPTH 孔边铜距不大于零（`PCB_NPTH_COPPER_INTRUSION`）、同层异网间距风险 `PCB_CLEARANCE_RISK`（默认 `clearance_mil=4.5`，支持 `0.5–50.0` 参数化）、同网断路/未布通飞线 `PCB_UNROUTED_NET`、金属化钻孔/过孔破环 `PCB_DRILL_RING_RISK`（`annular_ring <= 0`，自动跳过 NPTH 与 `SLOT` 槽孔对齐假破环）。
+- **P1 风险提醒**：显式 NPTH 孔边铜距为正但低于 `clearance_mil`、板边退让 `PCB_EDGE_CLEARANCE`、电源线宽 `PCB_POWER_TRACE_THIN`、小孔或窄焊环 `PCB_DRILL_RING_RISK`（`< 7.5 mil` 或 `0 < ring < 3.0 mil`），以及传入原理图主控后检查的去耦 `PCB_DECOUPLING_TOO_FAR` 与晶振距离 `PCB_CRYSTAL_TOO_FAR`。
 
 `deep_check` 独立计数（保留原 5 键与 `total` 并新增 `unrouted_net`、`drill_ring_risk` 与 `clearance_mil`），最多生成 4 张间距局部图与 4 张断路飞线局部图，并在总览图叠加高对比洋红 `RATSNEST` 虚线飞线，不改变原有 `issues`、`issue_counts` 或 `crops`。CLI（`--clearance-mil`）、MCP（`clearance_mil`）与 Web（`/api/analyze`、`/api/layout-check`、`/api/pcb/view`）均已无损透传。距离按平面几何估算，不表示实际布线长度。
 
@@ -191,7 +191,7 @@ L4 覆盖 25 个具名家族，STM32F103 优先匹配 `stm32f1`，STM32L431 等�
    - **正常板体检**展示 05 的 `ch32v`（10/10）和 06 的 `esp32_classic`（8/8）信号脚覆盖率、L4 冲突与提醒。构建时检查 `esp32_hal.c` 中 GPIO34 的 `can_output=0` 映射及输出初始化、写电平拦截。05、06 是纯手写 MIT 教学与门禁验证样例，禁止直接打样或通电。
    - **连接预演**复用样例 01 和 06 的分析结果。内嵌 SVG 无节点 ID，逐脚详情保存在各视图的 `data-*` 属性中，由页面唯一的脚本处理切换、点击和键盘选择。
    - **故障阻断**用 `build_repair_brief` 生成样例 02 和 04 的返工单。访客可以切换 P0/P1 清单并复制对应的脱敏 Markdown。
-   - **PCB 定位**与返工单共用样例 04 的原理图分析和 PCB 渲染结果。7 项 PCB 深度体检表与间距裁剪图使用 `deep_check`，4 项原理图图面检查以合成页调用 `check_schematic_layout`。板图标记仅挂载在 `#overview` 内。
+   - **PCB 定位**与返工单共用样例 04 的原理图分析和 PCB 渲染结果。8 项 PCB 深度体检表与间距裁剪图使用 `deep_check`，4 项原理图图面检查以合成页调用 `check_schematic_layout`。板图标记仅挂载在 `#overview` 内。
    - **实证评测**按编号关联[公开账本](open_hardware_validation.md)的来源表和双档间距检查表，列出 16 块宽松许可开源大板的 17 个检查入口。第 10 号的两次检查分别计入间距风险总数。上游仓库名按纯文本展示。
    - **改版 Diff**从 `summary_counts` 读取 6 桶统计，分别展示高风险换脚、料号失配、立创 C 码变更、封装变更、阻容值变更和已忽略平移。
    - **页脚**提供 `pinbridge doctor` 零弹窗离线诊断命令。用户在本地运行 `python -m pinbridge_eda doctor --json` 即可静态检查可选工具链和 MCP stdio 能力，无需拉起 `lceda-pro`。展台只提供命令文本，构建时不采集本机诊断输出。
@@ -199,7 +199,7 @@ L4 覆盖 25 个具名家族，STM32F103 优先匹配 `stm32f1`，STM32L431 等�
 3. [`site/index.html`](../site/index.html) 内联 CSS、JavaScript 和 SVG。标签切换、局部图查看与复制均在浏览器内完成，无外部 CDN 或运行时 API 请求。页面只展示构建快照，不能分析访客工程。
 4. [CI](../.github/workflows/ci.yml) 使用 `--output`（等价于 `--output-dir`）指定临时目录，将新生成的 `index.html` 与仓库文件逐字节比较。样例或构建逻辑改变时需同步重建。CI 不负责发布。
 
-Pages 展台构建时从 README 速览表读取全量回归计数，并在页脚展示离线原理图 SVG 渲染能力。当前 41 个模块共 932 项单测，验收目标为 `932/932`。其中 `test_review_pack.py` 有 16 项，`test_extension_package.py` 有 46 项，`test_sch_render.py` 有 25 项，`test_polarity_lowside_drive.py` 有 14 项，`test_web_server.py` 有 58 项，`test_web_frontend_structure.py` 有 8 项，`test_pcb_deep_rules.py` 有 77 项，`test_pcb_layout.py` 有 30 项，`test_sch_layout_rules.py` 有 35 项，`test_repair_brief.py` 有 30 项，`test_packaging_and_bridge_shell.py` 有 6 项，`test_pinout_preview.py` 有 20 项，`test_pages_demo.py` 有 23 项。实测结果见[验收表](acceptance_matrix.md)。编译、链接与实板验证的适用范围见[已知限制](KNOWN_LIMITATIONS.md)。
+Pages 展台构建时从 README 速览表读取全量回归计数，并在页脚展示离线原理图 SVG 渲染能力。当前 42 个模块共 958 项单测，验收目标为 `958/958`。其中 `test_review_pack.py` 有 16 项，`test_extension_package.py` 有 46 项，`test_sch_render.py` 有 25 项，`test_polarity_lowside_drive.py` 有 14 项，`test_web_server.py` 有 58 项，`test_web_frontend_structure.py` 有 8 项，`test_pcb_deep_rules.py` 有 85 项，`test_pcb_layout.py` 有 30 项，`test_sch_layout_rules.py` 有 35 项，`test_repair_brief.py` 有 30 项，`test_packaging_and_bridge_shell.py` 有 6 项，`test_pinout_preview.py` 有 20 项，`test_pages_demo.py` 有 23 项。实测结果见[验收表](acceptance_matrix.md)。编译、链接与实板验证的适用范围见[已知限制](KNOWN_LIMITATIONS.md)。
 
 
 ## chunked 离线回归与真机边界
@@ -211,3 +211,15 @@ Pages 展台构建时从 README 速览表读取全量回归计数，并在页脚
 `pcb-view` 和 `analyze --pcb-view-dir outputs/pcb` 支持 `--min-power-mil`（默认 8）和 `--min-signal-mil`（默认关闭），范围均为 0.5–100 mil。启用信号检查后，`PCB_SIGNAL_TRACE_THIN` 按网络和板面汇总为 P1，定位最窄段。MCP 和 Web 使用同名下划线参数。
 
 `verify --target-compile` 按 `--hal` 或主控型号选工具链，优先编译 `--hal-source`，否则编译 `--source`。单独查看 `target_compile.status`。缺工具链或 SDK 头文件不阻断宿主校验，编译错误会阻断。目标对象编译通过仍需核对芯片配置、链接和实板行为。
+
+## v0.3.0 规则与报告接口
+
+- **孔边铜距**。第 8 项 PCB 深度体检 `PCB_NPTH_COPPER_INTRUSION` 测量走线、铜焊盘和过孔到显式 NPTH 圆孔或旋转槽孔边的最小距离。距离 `<= 0` 记 P0，正距离 `< clearance_mil` 记 P1。无网 PTH 仍是金属化孔。检查不覆盖铺铜区域轮廓（`pours`）、独立未知 `HOLE` 图元及螺丝头、垫圈、外壳的三维干涉。
+  30 个入口只读校准结果为 `8 SKIPPED + 22 PASS`，识别 135 个显式 NPTH，样本内 0 误报。抽查最小孔边铜距 `>= 9.92 mil`，默认阈值仍为 `4.5 mil`。
+- **检查执行状态**。`verify`、`analyze`、`repair_brief` 和 `html_report` 保留原字段，顶层新增 `check_statuses` 与 `all_requested_checks_passed`。报告顶部用五态徽章区分 `PASS / FAIL / SKIPPED / UNAVAILABLE / UNKNOWN`（通过、失败、跳过、不可用、未知）。`ok=true` 表示命令正常完成。仅当已请求的检查均执行且通过时，`all_requested_checks_passed=true`。未请求项可跳过。只要有非 `PASS` 项，就逐项说明，不能笼统写“全部检查通过”。
+- **最小功能保持**。`convergence.py` 比较脱敏拓扑摘要，提示主控变更、器件位号增删（含总数不变的替换）、主控已连脚断连或改标 NC、固件有效信号数减少。比较完整网络端点集合可区分纯改名与改名时外设掉线。`convergence.md`、`convergence.svg` 和 Web 收敛面板突出显示提醒，不阻断，也不计入 P0/P1。
+- **色标与拼写**。`NET_TYPO_SUSPECT` 仅在 `_`、`-` 等分隔边界上恰有一段不同、该段两侧均为 `{R, G, B, W, Y}` 中的单字母且两网各连至少 2 脚时豁免色标变体。保留 `LED_CTRL`/`LED_CRTL`、`LED_RED`/`LED_RDE`、`LED_ON`/`LED_NO` 和单脚悬空的 `LED_R`/`LED_G` 告警。
+
+**验证范围**。宿主机基线为 42 个模块共 958 项单测（`958/958`）。路径 A 按量 API 实测 6 家，首轮 9/9。路径 B 的 Agent 宿主实测 8 款独立留证，不并入路径 A。内置适配模板覆盖 11 家，CLI `bench --list-providers` 列出 12 个提供方 ID。
+
+四端零门槛交付（GitHub / PyPI / 零 CDN 在线展台 / 嘉立创扩展广场）+ Windows 免装便携包 + 演示视频。

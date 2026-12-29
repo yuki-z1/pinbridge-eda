@@ -1614,17 +1614,18 @@ hidden><article class="switcher pcb"><div class="badge">纯手写 MIT 合成演�
 <p>异常边界 (mil) · (1304.0, 302.0) → (1336.0, 338.0)</p>
 <svg viewBox="1210.0 -443.2 220.0 246.4"><rect x="1210.0" y="-443.2" width="220.0" height="246.4" fill="#0f172a" /><text x="1212.2" y="-436.6" font-size="5.06" fill="#f8fafc" font-family="sans-serif" dominant-baseline="central">#2  /  SILK  /  TOP</text><text x="1324.4" y="-436.6" font-size="4.18" fill="#ef4444" font-family="sans-serif" dominant-baseline="central">TOP</text><text x="1346.4" y="-436.6" font-size="4.18" fill="#60a5fa" font-family="sans-serif" dominant-baseline="central">BOT</text><text x="1368.4" y="-436.6" font-size="4.18" fill="#ef4444" font-family="sans-serif" dominant-baseline="central">OVERLAP</text><text x="1405.8" y="-436.6" font-size="4.18" fill="#fb923c" font-family="sans-serif" dominant-baseline="central">SILK</text><svg x="1210.0" y="-430.0" width="220.0" height="220.0" viewBox="1210.0 -430.0 220.0 220.0" overflow="hidden"><rect x="0.0" y="-1400.0" width="2000.0" height="1400.0" fill="#1e293b" /><polyline points="1115.00000,-625.00000 1320.00000,-420.00000" fill="none" fill-rule="evenodd" stroke="#ef4444" stroke-width="10.0" stroke-linejoin="round" stroke-linecap="round" opacity="0.9" /><polyline points="1320.00000,-420.00000 1320.00000,-320.00000" fill="none" fill-rule="evenodd" stroke="#ef4444" stroke-width="10.0" stroke-linejoin="round" stroke-linecap="round" opacity="0.9" /><polyline points="1380.00000,-320.00000 1450.00000,-320.00000" fill="none" fill-rule="evenodd" stroke="#ef4444" stroke-width="10.0" stroke-linejoin="round" stroke-linecap="round" opacity="0.9" /><polyline points="0.00000,-0.00000 2000.00000,-0.00000 2000.00000,-1400.00000 0.00000,-1400.00000 0.00000,-0.00000" fill="none" fill-rule="evenodd" stroke="#eab308" stroke-width="10.0" stroke-linejoin="round" stroke-linecap="round" opacity="1" /><rect x="-16.0" y="-18.0" width="32.0" height="36.0" rx="0.0" fill="#fda4af" opacity="0.92" transform="translate(1320.0 -320.0) rotate(-0.0)" /><rect x="-16.0" y="-18.0" width="32.0" height="36.0" rx="0.0" fill="#fda4af" opacity="0.92" transform="translate(1380.0 -320.0) rotate(-0.0)" /><rect x="1304.0" y="-338.0" width="92.0" height="36.0" stroke="#94a3b8" stroke-width="0.15400000000000003" fill="none" opacity="0.38" /><text x="1304.0" y="-340.2" font-size="3.3000000000000003" fill="#e2e8f0" font-family="sans-serif" dominant-baseline="central" opacity="0.92">R3</text><text x="0" y="0" font-size="24.599999999999998" fill="#fff" font-family="sans-serif" dominant-baseline="central" opacity="0.92" transform="translate(1320.0 -320.0) rotate(-0.0)" text-anchor="middle">R3</text><rect x="1303.01" y="-338.99" width="33.98000000000002" height="37.98000000000002" fill="none" stroke="#fb923c" stroke-width="0.77" stroke-dasharray="2.2 1.1" /><text x="1303.01" y="-341.85" font-size="5.06" fill="#fb923c" font-family="sans-serif" dominant-baseline="central" font-weight="bold">#2</text></svg><line x1="1212.2" x2="1251.57007874" y1="-203.4" y2="-203.4" stroke="#fff" stroke-width="0.8800000000000001" /><text x="1253.7700787400001" y="-203.4" font-size="4.4" fill="#fff" font-family="sans-serif" dominant-baseline="central">1 mm</text></svg></div></div></article>
 <article class="deep">
-<div class="title"><h2>7 项离线 PCB 深度体检</h2><samp>deep_check · 样例 04</samp></div>
+<div class="title"><h2>8 项离线 PCB 深度体检</h2><samp>deep_check · 样例 04</samp></div>
 <div class="deep-grid"><div>
 <div class="scroll"><table class="deep-rules"><thead><tr><th>检查项</th><th>规则</th><th>返工级别</th><th>检出</th></tr></thead><tbody>
 <tr><td>异网间距 · 可配 4.5 / 4.0 mil</td><td>PCB_CLEARANCE_RISK</td><td>P0</td><td>1</td></tr>
 <tr><td>同网断路飞线</td><td>PCB_UNROUTED_NET</td><td>P0</td><td>0</td></tr>
+<tr><td>明确 NPTH 圆孔 / 旋转槽孔 · 侵入 / 过近</td><td>PCB_NPTH_COPPER_INTRUSION</td><td>P0 / P1</td><td>0</td></tr>
 <tr><td>钻孔与焊环 · 破环 / 小孔或窄焊环</td><td>PCB_DRILL_RING_RISK</td><td>P0 / P1</td><td>0</td></tr>
 <tr><td>板边退让</td><td>PCB_EDGE_CLEARANCE</td><td>P1</td><td>0</td></tr>
 <tr><td>电源线宽</td><td>PCB_POWER_TRACE_THIN</td><td>P1</td><td>0</td></tr>
 <tr><td>主控去耦距离</td><td>PCB_DECOUPLING_TOO_FAR</td><td>P1</td><td>0</td></tr>
 <tr><td>晶振距离</td><td>PCB_CRYSTAL_TOO_FAR</td><td>P1</td><td>0</td></tr></tbody></table></div>
-<p>间距阈值为 4.5 mil。去耦与晶振距离需要原理图信息。检出数仅反映本次静态检查。</p>
+<p>间距阈值为 4.5 mil。去耦与晶振距离需要原理图信息。NPTH 只检查走线、焊盘与过孔，未覆盖铺铜轮廓。检出为 0 也可能是没有适用对象。</p>
 </div><div class="inset">
 <span class="tag P0">P0</span><b>C3 · C3.1 · GND · NRST</b>
 <p>顶层异网铜间距 <strong>-3.0 mil</strong>（-0.0762 mm），负值表示几何相交。</p>
@@ -1707,7 +1708,7 @@ python scripts/build_pages_demo.py &amp;&amp; Start-Process site/index.html</pre
 <p>在仓库根目录设置 PYTHONPATH=src 后运行。零第三方依赖，仅静态检查可选工具链与 MCP stdio 能力，不拉起 lceda-pro 客户端。</p>
 <pre id="doctor-cmd" tabindex="0">python -m pinbridge_eda doctor --json</pre>
 <p>v0.3.0 开发快照 · 接口审计、收敛追踪与离线 HTML 签核报告 · topology/、web/services/、firmware/、web/static/app*.js（9 模块）</p>
-<p>6 套公开样例 · 41 个模块 · 932 项单测 · 离线原理图 SVG 渲染 · pinbridge doctor · Diff 6 桶统计 · L4 规则库覆盖 25 个 MCU 家族/子系</p>
+<p>6 套公开样例 · 42 个模块 · 958 项单测 · 离线原理图 SVG 渲染 · pinbridge doctor · Diff 6 桶统计 · L4 规则库覆盖 25 个 MCU 家族/子系</p>
 <p>运行 <code>analyze --compact --json</code> 可查看与 MCP 一致的 <code>l4_summary</code>。引脚复用与耐压请按具体料号复核。</p>
 <p>本页展示公开样例的构建快照，交互全部在浏览器内完成。外部链接需联网。</p></footer>
 <div id="notice" role="status" hidden></div>
