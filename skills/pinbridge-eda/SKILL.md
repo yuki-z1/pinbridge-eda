@@ -177,7 +177,7 @@ description: >-
 
 ## 统一 CLI 命令速查（`pinbridge` 或 `python -m pinbridge_eda`）
 
-`analyze --compact --json` 按实际字段 `component_count`、`net_count`、`schematic_count`、`pcb_count`、`mcu`、`diagnostics` 与 `power_on_review` 读取。需要排查重叠、丝印压焊盘或查看局部图时使用 `pcb-view`。
+`analyze --compact --json` 按实际字段 `component_count`、`net_count`、`schematic_count`、`pcb_count`、`mcu`、`diagnostics` 与 `power_on_review` 读取。需要排查重叠、丝印压焊盘、同面丝印文字互叠或查看局部图时使用 `pcb-view`。
 
 离线 CLI 正常生成 `board_pins.h`、`bringup_test.c`、`report.md`（支持 `--hal generic|stm32` 输出独立 HAL 适配骨架与 7 行分项验证矩阵）。调用模型生成另含实际调用轨迹 `llm_trace.json`。Web 工作台导出按所选功能含 `verify_trace.log`。故障阻断仅出 `report.md`。PCB 图面检查输出整板及按问题裁剪的局部 SVG 与 JSON。Diff 输出 `diff_report.md` 与可选 `board_pins.patch`。
 

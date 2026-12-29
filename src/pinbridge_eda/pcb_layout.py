@@ -28,6 +28,7 @@ from .firmware.storage_and_gate import _guard_output_path
 MIL_PER_MM = 39.37007874
 FLIP = {1: 2, 2: 1, 3: 4, 4: 3, 9: 10, 10: 9}
 GROUPS = ("components", "pads", "vias", "outlines", "traces", "silk_texts", "silk_lines", "shapes")
+PCB_SILKSCREEN_OVERLAP_CODE = "PCB_SILKSCREEN_OVERLAP"
 
 
 def _box(points):
@@ -1065,8 +1066,88 @@ class _Grid:
         return dict.fromkeys(chain(chain.from_iterable(buckets), self.wide[layer]))
 
 
+def _is_large_ic(comp):
+    if not comp or not _Grid._box_finite(comp.get("body_bbox")):
+        return False
+    bw, bh = _size(comp["body_bbox"])
+    return min(bw, bh) >= 140.0 and (max(bw, bh) >= 240.0 or len(comp.get("pads") or []) >= 8)
+
+
+def _on_own_large_ic_center(glyph, comp):
+    if not _is_large_ic(comp):
+        return False
+    if glyph.get("text", "").strip().upper() != str(comp.get("designator") or "").strip().upper():
+        return False
+    b = comp["body_bbox"]
+    bw, bh = _size(b)
+    inner = _expand(b, -0.12 * bw, -0.12 * bh)
+    return inner["x1"] <= glyph["cx"] <= inner["x2"] and inner["y1"] <= glyph["cy"] <= inner["y2"]
+
+
+def _silk_text_overlaps(layout):
+    comps = {c["id"]: c for c in layout["components"]}
+    texts = [
+        g for g in layout["silk_texts"]
+        if g.get("layer") in (3, 4) and str(g.get("text") or "").strip()
+        and _Grid._box_finite(g.get("bbox"))
+        and _safe_coord(g.get("cx")) and _safe_coord(g.get("cy"))
+        and g.get("width", 0) > 0 and g.get("height", 0) > 0
+    ]
+    grid = _Grid()
+    for i, g in enumerate(texts):
+        grid.add(g["layer"], g["bbox"], i)
+    findings = []
+    for i, a in enumerate(texts):
+        ta = str(a["text"]).strip()
+        for j in sorted(grid.query(a["layer"], a["bbox"])):
+            if j <= i:
+                continue
+            b = texts[j]
+            tb = str(b["text"]).strip()
+            if a.get("id") == b.get("id") and a.get("owner") == b.get("owner"):
+                continue
+            if ta == tb and math.hypot(a["cx"] - b["cx"], a["cy"] - b["cy"]) <= max(4.0, 0.2 * min(a["height"], b["height"])):
+                continue
+            if a.get("owner") and a.get("owner") == b.get("owner"):
+                owner_comp = comps.get(a["owner"])
+                if _is_large_ic(owner_comp) or _on_own_large_ic_center(a, owner_comp) or _on_own_large_ic_center(b, owner_comp):
+                    continue
+            if not _intersection(a["bbox"], b["bbox"]):
+                continue
+            wa, ha = 0.85 * a["width"], 0.78 * a["height"]
+            wb, hb = 0.85 * b["width"], 0.78 * b["height"]
+            pa = _rect(a["cx"], a["cy"], wa, ha, a.get("angle", 0))[:-1]
+            pb = _rect(b["cx"], b["cy"], wb, hb, b.get("angle", 0))[:-1]
+            min_depth = max(8.0, 0.25 * min(a["height"], b["height"]))
+            min_area = max(120.0, 0.15 * min(wa * ha, wb * hb))
+            hit = _poly_overlap(pa, pb, min_depth, min_area)
+            if not hit:
+                continue
+            hit_box, ov_area = hit
+            first, second = sorted(((ta, a), (tb, b)), key=lambda item: (item[0], item[1]["cx"], item[1]["cy"]))
+            t1, g1 = first
+            t2, g2 = second
+            labels = []
+            for label_text, glyph in ((t1, g1), (t2, g2)):
+                comp = comps.get(glyph.get("owner"))
+                target = comp["designator"] if comp and comp.get("designator") else label_text
+                if target not in labels:
+                    labels.append(target)
+            side = "top" if a["layer"] == 3 else "bottom"
+            findings.append(dict(
+                code=PCB_SILKSCREEN_OVERLAP_CODE, severity="warning", side=side,
+                components=labels, targets=labels, silk_texts=[t1, t2], silk_samples=[t1, t2],
+                bbox=hit_box, overlap_area_mil2=round(ov_area, 2),
+                message=f"{side} 面丝印文字 {t1} 与 {t2} 疑似互叠（交叠面积 {ov_area:.1f} mil²）",
+            ))
+    return findings
+
+
 def _priority(issue):
-    return ("pad_nums" in issue, -issue.get("overlap_area_mil2", len(issue.get("pad_nums", []))))
+    code = issue.get("code")
+    if code == PCB_SILKSCREEN_OVERLAP_CODE:
+        return (2, -issue.get("overlap_area_mil2", 0))
+    return (1 if "pad_nums" in issue else 0, -issue.get("overlap_area_mil2", len(issue.get("pad_nums", []))))
 
 
 def check_pcb_layout(layout: dict[str, Any]) -> dict[str, Any]:
@@ -1122,9 +1203,12 @@ def check_pcb_layout(layout: dict[str, Any]) -> dict[str, Any]:
                 if len(issue["silk_samples"]) < 6 and sample not in issue["silk_samples"]:
                     issue["silk_samples"].append(sample)
     issues.extend(groups.values())
+    silk_text_issues = _silk_text_overlaps(layout)
+    issues.extend(silk_text_issues)
     issues.sort(key=_priority)
     return dict(has_pcb=layout["has_pcb"], pcb_skipped=layout["pcb_skipped"], issues=issues,
-                issue_counts=dict(total=len(issues), overlap=overlap, silkscreen_on_pad=len(groups)),
+                issue_counts=dict(total=len(issues), overlap=overlap, silkscreen_on_pad=len(groups),
+                                  silkscreen_overlap=len(silk_text_issues)),
                 stats={k:len(layout[k]) for k in GROUPS}, warnings=layout["warnings"],
                 board_bbox=layout["board_bbox"])
 
@@ -1262,7 +1346,7 @@ def _draw(path, layout, view, markers, title, *, is_crop: bool = False, ratsnest
         if not _Grid._box_finite(issue["bbox"]):
             continue
         b = _expand(issue["bbox"], .45*unit)
-        color = "#fb923c" if "pad_nums" in issue else "#ff3344"
+        color = "#fb923c" if ("pad_nums" in issue or issue.get("code") == PCB_SILKSCREEN_OVERLAP_CODE) else "#ff3344"
         if issue.get("code") == "PCB_UNROUTED_NET":
             color = "#e879f9"
         rect(panel,b,fill="none",stroke=color,stroke_width=.35*unit,stroke_dasharray=f"{unit} {unit/2}")
@@ -1302,7 +1386,12 @@ def render_pcb_views(layout: dict[str, Any], check_result: dict[str, Any],
     markers = list(enumerate(sorted(result["issues"], key=_priority), 1))
     crops = []
     for i, issue in markers[:max(0, max_crops)]:
-        tag = "silk" if "pad_nums" in issue else "overlap"
+        if "pad_nums" in issue:
+            tag = "silk"
+        elif issue.get("code") == PCB_SILKSCREEN_OVERLAP_CODE:
+            tag = "silktext"
+        else:
+            tag = "overlap"
         path = directory / f"crop_{i}_{tag}.svg"
         _guard_output_path(path)
         crops.append((i, issue, tag, path))

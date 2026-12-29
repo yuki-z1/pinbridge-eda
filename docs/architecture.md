@@ -36,9 +36,9 @@
 +-------------------------------------------------------------------+
 | 3. 确定性硬件拓扑、PCB 几何与 Diff 引擎                           |
 |    - topology_engine.py 兼容门面与 topology/ 六个实现模块         |
-|    - sch_layout_rules.py 同页符号重叠、越界与标题栏初筛           |
+|    - sch_layout_rules.py 同页符号重叠、标签压字、越界与标题栏初筛 |
 |    - sch_render.py 原理图 SVG 总览、局部视口与只读会话            |
-|    - pcb_layout.py：mil 几何解析、SAT 碰撞初筛与 2D SVG 渲染      |
+|    - pcb_layout.py：mil 几何解析、SAT 碰撞/丝印互叠初筛与 SVG 渲染 |
 |    - diff_engine.py：语义 Diff、换封装忘改 C 码与 .patch 生成     |
 +-------------------------------------------------------------------+
           ▲                                         │ 高亮/检查指令
@@ -62,13 +62,14 @@
 
 ### 原理图图面检查
 
-`eprj3_parser.py` 将图框单独存入每页的 `drawing_frames`，保留符号标题、`PART.BBOX`、实例原点与尺寸属性。图框不参与器件和网络统计。`sch_layout_rules.py` 兼容旧解析结果中的 `COMPONENT` 和 `ATTR` 记录，统一执行 3 项原理图图面检查。
+`eprj3_parser.py` 将图框单独存入每页的 `drawing_frames`，保留符号标题、`PART.BBOX`、实例原点与尺寸属性。图框不参与器件和网络统计。`sch_layout_rules.py` 兼容旧解析结果中的 `COMPONENT` 和 `ATTR` 记录，统一执行 4 项原理图图面检查。
 
 - `SCH_SYMBOL_OVERLAP` 在同一图页的相邻网格中找候选对，再用欧氏距离判断。异网端口间距小于 8.5 或不同位号器件间距小于 5 时，记录双方名称、中心坐标、间距和中点。单位沿用原图。
+- `SCH_LABEL_OVERLAP` 汇总可见的 `ATTR(NET/_NETLABEL_)`、`NETLABEL` 与 `floating_net_labels`（自动去重并忽略 `valueVisible=false`）：异网标签锚点间距小于 6.5 或同网重复标签极近偏移（`0.01 < d < 4.5`，豁免完全重合合法单点）时提醒；同时检测标签是否落入多脚芯片/两脚器件本体中心区（豁免紧贴引脚端点的正常对齐标签）。
 - `SCH_OUT_OF_FRAME` 检查对象中心，每边容差为 2。标准模板按名称限定宽高，匹配竖版的属性可调换方向。若所有对象均低于原点 Y 减 1，图框向负 Y 方向展开。没有可用的显式图框时跳过此项。有越界时每页报告一次，最多附 6 个样本。
 - `SCH_IN_TITLE_BLOCK` 将未旋转、未镜像图框的 `part_bbox` 按图框左下角平移。矩形须严格在图框内，面积不超过整页的 35%，完全位于下半页，中心偏右，右边和底边分别靠近页面右侧和底部（各在 1/4 页以内）。仅统计中心严格落在矩形内的器件与端口，每页汇总一次。
 
-`topology/diagnostics_rules.py` 将三项追加到 `diagnostics.issues`，`repair_brief.py` 将图页和修复提示写入 P1。工作台 `/api/layout-check` 的 `sch_overlap` 按冲突对计数，`sch_out_of_frame` 和 `sch_title_block` 分别按越界和侵入标题栏的对象计数。SVG 报告的 `issue_counts` 按告警条数统计，`out_of_frame` 和 `title_block` 分别计页。三项均不改变 P0 门禁。
+`topology/diagnostics_rules.py` 将四项追加到 `diagnostics.issues`，`repair_brief.py` 将图页和修复提示写入 P1。工作台 `/api/layout-check` 的 `sch_overlap` 和 `sch_label_overlap` 按条计数，`sch_out_of_frame` 和 `sch_title_block` 分别按越界和侵入标题栏的对象计数。SVG 报告的 `issue_counts` 按告警条数统计（新增 `label_overlap`），`out_of_frame` 和 `title_block` 分别计页。四项均不改变 P0 门禁。
 
 ### 原理图 SVG
 
@@ -182,7 +183,7 @@ L4 覆盖 25 个具名家族，STM32F103 优先匹配 `stm32f1`，STM32L431 等�
    - **正常板体检**展示 05 的 `ch32v`（10/10）和 06 的 `esp32_classic`（8/8）信号脚覆盖率、L4 冲突与提醒。构建时检查 `esp32_hal.c` 中 GPIO34 的 `can_output=0` 映射及输出初始化、写电平拦截。05、06 是纯手写 MIT 教学与门禁验证样例，禁止直接打样或通电。
    - **连接预演**复用样例 01 和 06 的分析结果。内嵌 SVG 无节点 ID，逐脚详情保存在各视图的 `data-*` 属性中，由页面唯一的脚本处理切换、点击和键盘选择。
    - **故障阻断**用 `build_repair_brief` 生成样例 02 和 04 的返工单。访客可以切换 P0/P1 清单并复制对应的脱敏 Markdown。
-   - **PCB 定位**与返工单共用样例 04 的原理图分析和 PCB 渲染结果。7 项 PCB 深度体检表与间距裁剪图使用 `deep_check`，3 项原理图图面检查以合成页调用 `check_schematic_layout`。板图标记仅挂载在 `#overview` 内。
+   - **PCB 定位**与返工单共用样例 04 的原理图分析和 PCB 渲染结果。7 项 PCB 深度体检表与间距裁剪图使用 `deep_check`，4 项原理图图面检查以合成页调用 `check_schematic_layout`。板图标记仅挂载在 `#overview` 内。
    - **实证评测**按编号关联[公开账本](open_hardware_validation.md)的来源表和双档间距检查表，列出 16 块宽松许可开源大板的 17 个检查入口。第 10 号的两次检查分别计入间距风险总数。上游仓库名按纯文本展示。
    - **改版 Diff**从 `summary_counts` 读取 6 桶统计，分别展示高风险换脚、料号失配、立创 C 码变更、封装变更、阻容值变更和已忽略平移。
    - **页脚**提供 `pinbridge doctor` 零弹窗离线诊断命令。用户在本地运行 `python -m pinbridge_eda doctor --json` 即可静态检查可选工具链和 MCP stdio 能力，无需拉起 `lceda-pro`。展台只提供命令文本，构建时不采集本机诊断输出。
@@ -190,7 +191,7 @@ L4 覆盖 25 个具名家族，STM32F103 优先匹配 `stm32f1`，STM32L431 等�
 3. [`site/index.html`](../site/index.html) 内联 CSS、JavaScript 和 SVG。标签切换、局部图查看与复制均在浏览器内完成，无外部 CDN 或运行时 API 请求。页面只展示构建快照，不能分析访客工程。
 4. [CI](../.github/workflows/ci.yml) 使用 `--output`（等价于 `--output-dir`）指定临时目录，将新生成的 `index.html` 与仓库文件逐字节比较。样例或构建逻辑改变时需同步重建。CI 不负责发布。
 
-Pages 展台构建时从 README 速览表读取全量回归计数，并在页脚展示离线原理图 SVG 渲染能力。当前 38 个模块共 844 项单测，验收目标为 `844/844`。其中 `test_review_pack.py` 有 16 项，`test_extension_package.py` 有 46 项，`test_sch_render.py` 有 25 项，`test_polarity_lowside_drive.py` 有 14 项，`test_web_server.py` 有 53 项，`test_web_frontend_structure.py` 有 8 项，`test_pcb_deep_rules.py` 有 77 项，`test_sch_layout_rules.py` 有 24 项，`test_repair_brief.py` 有 28 项，`test_packaging_and_bridge_shell.py` 有 6 项，`test_pinout_preview.py` 有 20 项，`test_pages_demo.py` 有 22 项。实测结果见[验收表](acceptance_matrix.md)。编译、链接与实板验证的适用范围见[已知限制](KNOWN_LIMITATIONS.md)。
+Pages 展台构建时从 README 速览表读取全量回归计数，并在页脚展示离线原理图 SVG 渲染能力。当前 38 个模块共 855 项单测，验收目标为 `855/855`。其中 `test_review_pack.py` 有 16 项，`test_extension_package.py` 有 46 项，`test_sch_render.py` 有 25 项，`test_polarity_lowside_drive.py` 有 14 项，`test_web_server.py` 有 53 项，`test_web_frontend_structure.py` 有 8 项，`test_pcb_deep_rules.py` 有 77 项，`test_pcb_layout.py` 有 30 项，`test_sch_layout_rules.py` 有 31 项，`test_repair_brief.py` 有 28 项，`test_packaging_and_bridge_shell.py` 有 6 项，`test_pinout_preview.py` 有 20 项，`test_pages_demo.py` 有 22 项。实测结果见[验收表](acceptance_matrix.md)。编译、链接与实板验证的适用范围见[已知限制](KNOWN_LIMITATIONS.md)。
 
 
 ## chunked 离线回归与真机边界

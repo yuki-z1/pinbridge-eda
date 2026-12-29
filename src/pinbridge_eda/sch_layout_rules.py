@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import math
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import Any
+
+from .topology.netlist_builder import transform_pin_tip
 
 
 SCH_SYMBOL_OVERLAP_CODE = "SCH_SYMBOL_OVERLAP"
+SCH_LABEL_OVERLAP_CODE = "SCH_LABEL_OVERLAP"
 SCH_OUT_OF_FRAME_CODE = "SCH_OUT_OF_FRAME"
 SCH_IN_TITLE_BLOCK_CODE = "SCH_IN_TITLE_BLOCK"
 STANDARD_FRAME_SIZES = {
@@ -145,6 +148,112 @@ def _near_pairs(objects):
         grid[kind, col, row].append(obj)
 
 
+def _net_labels(sch):
+    labels = []
+    seen_floating = Counter()
+    records = sch.get("records") or {}
+    entries = records.values() if isinstance(records, dict) else records
+    for rec in entries:
+        if not isinstance(rec, dict):
+            continue
+        kind = rec.get("type")
+        data = rec.get("data") or {}
+        if kind == "ATTR" and data.get("key") in ("NET", "_NETLABEL_"):
+            if data.get("valueVisible") is False:
+                continue
+            val = str(data.get("value") or "").strip()
+            x, y = _number(data.get("x")), _number(data.get("y"))
+            if val and x is not None and y is not None:
+                labels.append(dict(kind="net_label", name=val, x=x, y=y))
+                if data.get("key") == "_NETLABEL_":
+                    seen_floating[(val, x, y)] += 1
+        elif kind == "NETLABEL":
+            val = str(data.get("net") or data.get("name") or data.get("text") or "").strip()
+            x, y = _number(data.get("x")), _number(data.get("y"))
+            if val and x is not None and y is not None:
+                labels.append(dict(kind="net_label", name=val, x=x, y=y))
+    for fl in sch.get("floating_net_labels") or []:
+        val = str(fl.get("value") or fl.get("name") or fl.get("net") or "").strip()
+        x, y = _number(fl.get("x")), _number(fl.get("y"))
+        if not val or x is None or y is None:
+            continue
+        key = (val, x, y)
+        if seen_floating[key] > 0:
+            seen_floating[key] -= 1
+            continue
+        labels.append(dict(kind="net_label", name=val, x=x, y=y))
+    return labels
+
+
+def _near_label_pairs(labels):
+    grid = defaultdict(list)
+    bucket = 6.5
+    for obj in labels:
+        x, y = obj["x"], obj["y"]
+        col, row = math.floor(x / bucket), math.floor(y / bucket)
+        for i in range(col - 1, col + 2):
+            for j in range(row - 1, row + 2):
+                for other in grid.get((i, j), ()):
+                    distance = math.hypot(x - other["x"], y - other["y"])
+                    same = obj["name"] == other["name"]
+                    if (same and 0.01 < distance < 4.5) or (not same and distance < 6.5):
+                        a, b = sorted((obj, other), key=lambda p: (p["name"], p["x"], p["y"]))
+                        yield a, b, distance
+        grid[col, row].append(obj)
+
+
+def _labels_on_component_body(sch, labels):
+    if not labels:
+        return
+    syms = sch.get("embedded_symbols") or {}
+    default_axis = sch.get("y_axis_direction") or "down"
+    for comp in sch.get("components") or []:
+        des = str(comp.get("designator") or "").strip()
+        cx, cy = _number(comp.get("x")), _number(comp.get("y"))
+        if not des or cx is None or cy is None:
+            continue
+        sym = syms.get(comp.get("symbol_uuid") or "") or {}
+        part_id = comp.get("part_id") or ""
+        pins = [p for p in (sym.get("pins") or []) if not part_id or not p.get("part_id") or p.get("part_id") == part_id]
+        rot = _number(comp.get("rotation", 0)) or 0.0
+        mir = bool(comp.get("is_mirror"))
+        axis = comp.get("y_axis_direction") or default_axis
+        pin_pts = []
+        for pin in pins:
+            px, py = _number(pin.get("x")), _number(pin.get("y"))
+            if px is not None and py is not None:
+                pin_pts.append(transform_pin_tip(px, py, cx, cy, rot, mir, axis))
+        for lbl in labels:
+            lx, ly = lbl["x"], lbl["y"]
+            if any(math.hypot(lx - px, ly - py) < 10.0 for px, py in pin_pts):
+                continue
+            ref = None
+            if len(pin_pts) >= 3:
+                xs, ys = [p[0] for p in pin_pts], [p[1] for p in pin_pts]
+                x1, x2, y1, y2 = min(xs), max(xs), min(ys), max(ys)
+                w, h = x2 - x1, y2 - y1
+                if w >= 24.0 and h >= 24.0:
+                    mx, my = max(12.0, 0.22 * w), max(12.0, 0.22 * h)
+                    if x1 + mx < lx < x2 - mx and y1 + my < ly < y2 - my:
+                        ref = ((x1 + x2) / 2, (y1 + y2) / 2)
+            elif len(pin_pts) == 2:
+                (p0x, p0y), (p1x, p1y) = pin_pts
+                span = math.hypot(p1x - p0x, p1y - p0y)
+                if span >= 16.0:
+                    mx, my = (p0x + p1x) / 2, (p0y + p1y) / 2
+                    ux, uy = (p1x - p0x) / span, (p1y - p0y) / span
+                    dx, dy = lx - mx, ly - my
+                    along = abs(dx * ux + dy * uy)
+                    perp = abs(-dx * uy + dy * ux)
+                    if along <= min(6.0, 0.25 * span) and perp <= 4.5:
+                        ref = (mx, my)
+            elif not pin_pts and math.hypot(lx - cx, ly - cy) < 5.0:
+                ref = (cx, cy)
+            if ref is not None:
+                rx, ry = ref
+                yield lbl, dict(kind="component", name=des, x=rx, y=ry), math.hypot(lx - rx, ly - ry)
+
+
 def _point(obj):
     return {key: obj[key] for key in ("name", "x", "y")}
 
@@ -177,6 +286,26 @@ def check_schematic_layout(parsed_project: dict[str, Any]) -> list[dict[str, Any
                 coords=coords, distance=round(distance, 2),
                 message=f"图页 {sheet} 的{label}疑似重叠，{_location(a)} 与 {_location(b)} 中心间距 {distance:.2f}。",
                 fix_hint_zh=f"拉开两个{label}的位置，核对网名、位号及导线端点，避免误读或误连。",
+            ))
+
+        labels = _net_labels(sch)
+        for a, b, distance in _near_label_pairs(labels):
+            coords = dict(x=(a["x"] + b["x"]) / 2, y=(a["y"] + b["y"]) / 2, a=_point(a), b=_point(b))
+            desc = "同网重复标签" if a["name"] == b["name"] else "异网网络标签"
+            issues.append(dict(
+                **common, code=SCH_LABEL_OVERLAP_CODE, kind="net_label", subkind="label_pair",
+                targets=list(dict.fromkeys([a["name"], b["name"]])), coords=coords, distance=round(distance, 2),
+                message=f"图页 {sheet} 的{desc}锚点过近疑似重叠，{_location(a)} 与 {_location(b)} 间距 {distance:.2f}。",
+                fix_hint_zh="错开重叠网络标签并核对导线吸附位置，避免文字堆叠误读。",
+            ))
+
+        for lbl, comp_pt, distance in _labels_on_component_body(sch, labels):
+            coords = dict(x=lbl["x"], y=lbl["y"], a=_point(lbl), b=_point(comp_pt))
+            issues.append(dict(
+                **common, code=SCH_LABEL_OVERLAP_CODE, kind="net_label", subkind="label_on_component",
+                targets=[lbl["name"], comp_pt["name"]], coords=coords, distance=round(distance, 2),
+                message=f"图页 {sheet} 的网络标签 {_location(lbl)} 疑似压在器件本体 {_location(comp_pt)} 中心区。",
+                fix_hint_zh="将网络标签移出器件本体中心区并对齐外侧导线端点，避免压字遮挡位号或引脚。",
             ))
 
         frame, source = _resolve_sheet_frame(sch)

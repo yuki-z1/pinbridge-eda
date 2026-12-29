@@ -263,7 +263,7 @@ class LayoutTests(unittest.TestCase):
         elapsed = time.perf_counter() - start
         self.assertLess(elapsed, 1.5)
         self.assertEqual(result["stats"]["components"], 600)
-        self.assertEqual(result["issue_counts"], dict(total=4, overlap=2, silkscreen_on_pad=2))
+        self.assertEqual(result["issue_counts"], dict(total=4, overlap=2, silkscreen_on_pad=2, silkscreen_overlap=0))
         self.assertCountEqual([(h["side"], h.get("reason", h["code"]), sorted(h["components"]))
                                for h in result["issues"]],
                               [("top", "pad_overlap", ["U0", "U2"]),
@@ -446,3 +446,92 @@ class LayoutTests(unittest.TestCase):
             self.assertFalse(result["visual_reviewed"])
         self.assertEqual(resolve_model_vision_capability("openai","custom")["supports_vision"],"unknown")
         self.assertIs(resolve_model_vision_capability("deepseek","deepseek-v4",True)["supports_vision"],True)
+
+    def test_silk_text_overlap_top_bottom_and_rotated(self):
+        anchor = part("R99", x=900, y=900)
+        t1 = row("STRING", "t1", layerId=3, x=100, y=100, text="R10", fontSize=40)
+        t2 = row("STRING", "t2", layerId=3, x=110, y=104, text="C12", fontSize=40)
+        b1 = row("STRING", "b1", layerId=4, x=100, y=100, text="R10", fontSize=40)
+        # 不同面不误报
+        self.assertFalse(self.check(anchor, t1, b1))
+        # 同面明显互叠命中
+        hits = self.check(anchor, t1, t2)
+        hit, = [h for h in hits if h["code"] == "PCB_SILKSCREEN_OVERLAP"]
+        self.assertEqual((hit["severity"], hit["side"]), ("warning", "top"))
+        self.assertEqual(hit["silk_texts"], ["C12", "R10"])
+        self.assertGreater(hit["overlap_area_mil2"], 120.0)
+        # 底面旋转文本互叠
+        br1 = row("STRING", "br1", layerId=4, x=200, y=200, text="U1_RX", fontSize=36, angle=45)
+        br2 = row("STRING", "br2", layerId=4, x=205, y=202, text="U2_TX", fontSize=36, angle=-45)
+        bhit, = [h for h in self.check(anchor, br1, br2) if h["code"] == "PCB_SILKSCREEN_OVERLAP"]
+        self.assertEqual(bhit["side"], "bottom")
+
+    def test_silk_text_overlap_exempts_blank_duplicate_multiline_and_slight_touch(self):
+        anchor = part("R99", x=900, y=900)
+        # 空白文字与重复图层副本
+        blank = row("STRING", "blk", layerId=3, x=100, y=100, text="   ", fontSize=40)
+        s1 = row("STRING", "s1", layerId=3, x=100, y=100, text="LED1", fontSize=40)
+        dup = row("STRING", "s2", layerId=3, x=102, y=101, text="LED1", fontSize=40)
+        self.assertFalse(self.check(anchor, blank, s1, dup))
+        # 同一多行文本拆分子行
+        multi = row("STRING", "m1", layerId=3, x=300, y=300, text="LINE1\nLINE2", fontSize=40)
+        self.assertFalse(self.check(anchor, multi))
+        # 轻微擦边（垂直穿透深度 < 10 mil，低于 0.25 * 40）
+        e1 = row("STRING", "e1", layerId=3, x=500, y=100, text="R1", fontSize=40)
+        e2 = row("STRING", "e2", layerId=3, x=500, y=126, text="R2", fontSize=40)
+        self.assertFalse([h for h in self.check(anchor, e1, e2) if h["code"] == "PCB_SILKSCREEN_OVERLAP"])
+
+    def test_silk_text_overlap_exempts_own_large_ic_center_only(self):
+        big_fp = [
+            head("FOOTPRINT", "big_ic"),
+            pad("1", -150, -100), pad("2", 150, -100), pad("3", -150, 100), pad("4", 150, 100),
+            row("POLY", "b", layerId=48, path=["R", -160, 120, 320, 240, 0]),
+            row("STRING", "cap", layerId=3, x=0, y=0, text="MCU_TOP", fontSize=40),
+        ]
+        self.board(
+            part("U1", x=0, y=0, fp="big_ic"),
+            row("ATTR", "d1", parentId="U1", key="Designator", value="U1", valueVisible=True, layerId=3, x=0, y=0, fontSize=40),
+            fp=big_fp,
+        )
+        layout = extract_pcb_layout(self.root)
+        # 自身大芯片顶盖位号与封装丝印文字豁免
+        self.assertEqual([h for h in check_pcb_layout(layout)["issues"] if h["code"] == "PCB_SILKSCREEN_OVERLAP"], [])
+        # 外部独立文字压到大芯片顶盖位号仍命中
+        self.board(
+            part("U1", x=0, y=0, fp="big_ic"),
+            row("ATTR", "d1", parentId="U1", key="Designator", value="U1", valueVisible=True, layerId=3, x=0, y=0, fontSize=40),
+            row("STRING", "ext", layerId=3, x=5, y=2, text="BAD_TEXT", fontSize=40),
+            fp=big_fp,
+        )
+        hits = [h for h in check_pcb_layout(extract_pcb_layout(self.root))["issues"] if h["code"] == "PCB_SILKSCREEN_OVERLAP"]
+        self.assertGreaterEqual(len(hits), 1)
+        self.assertTrue(any("BAD_TEXT" in h["silk_texts"] for h in hits))
+
+    def test_silk_text_overlap_render_repair_brief_and_web(self):
+        from pinbridge_eda.repair_brief import build_repair_brief
+        from pinbridge_eda.web.services.analysis_pcb import run_layout_check
+        sch_file = self.root / "sch" / "main" / "p1.esch2"
+        sch_file.parent.mkdir(parents=True, exist_ok=True)
+        sch_file.write_text("\n".join([
+            head("SCH_PAGE", "p1"),
+            row("COMPONENT", "c99", designator="R99", x=100, y=100),
+        ]), encoding="utf-8")
+        self.board(
+            part("R99", x=900, y=900),
+            row("STRING", "t1", layerId=3, x=100, y=100, text="PWR_IN", fontSize=40),
+            row("STRING", "t2", layerId=3, x=112, y=105, text="GND_RT", fontSize=40),
+        )
+        res = inspect_and_render_pcb_layout(self.root, self.out)
+        self.assertEqual(res["issue_counts"]["silkscreen_overlap"], 1)
+        crop, = res["crops"]
+        self.assertEqual(crop["tag"], "silktext")
+        self.assertEqual(Path(crop["path"]).name, "crop_1_silktext.svg")
+        self.assertIn("#fb923c", Path(crop["path"]).read_text(encoding="utf-8"))
+        brief = build_repair_brief({"project_name": "demo", "component_count": 1, "project_health": {"has_schematics": True}},
+                                   layout_check=res)
+        self.assertEqual(brief["p0_blockers"], [])
+        self.assertTrue(brief["ready_for_firmware"])
+        self.assertEqual([i["code"] for i in brief["p1_warnings"]], ["PCB_SILKSCREEN_OVERLAP"])
+        web_res = run_layout_check(str(self.root), kind="pcb")
+        self.assertEqual(web_res["items"][0]["rule"], "PCB_SILKSCREEN_OVERLAP")
+        self.assertEqual(web_res["items"][0]["name"], "丝印文字互叠")

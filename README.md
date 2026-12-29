@@ -5,7 +5,7 @@
 
 | 维度 | 核心指标速览 |
 | :--- | :--- |
-| **零依赖 MIT + 双系统 CI** | 全量回归含 38 个模块、844 项单测，覆盖拓扑、工作台、固件、画板返工单、一键多模态双图审板包（`review-pack`）、7 项 PCB 深度体检、3 项原理图图面检查与离线 SVG 渲染（含工作台多页/缩放/局部裁剪预览）、主控引脚连接预演、嘉立创专业版扩展与真实大板。Pages 展台页脚同步显示全量计数。 |
+| **零依赖 MIT + 双系统 CI** | 全量回归含 38 个模块、855 项单测，覆盖拓扑、工作台、固件、画板返工单、一键多模态双图审板包（`review-pack`）、7 项 PCB 深度体检、同面丝印文字互叠（`PCB_SILKSCREEN_OVERLAP`）、4 项原理图图面检查与离线 SVG 渲染（含工作台多页/缩放/局部裁剪预览）、主控引脚连接预演、嘉立创专业版扩展与真实大板。Pages 展台页脚同步显示全量计数。 |
 | **跨芯片覆盖** | 25 个具名 MCU 家族（覆盖 STM32F1、立创梁山派 GD32、地猛星 STM32G0、天猛星 MSPM0、ESP32 全系、CH32V、STC8H/12/15/32G 等）、6 套公开样例、5 套独立 HAL 分级真编/实板存证 |
 | **精度与可靠性** | 33 板网表压缩 99.66%、47 页参考板 PCB 疑似重叠误报下降 84.6%、改版 Diff 6 类分级 + 255 组红队对抗 & 10/10 变异全杀 |
 | **多模型双轨实测（严格分账）** | 路径 A（6 厂商 9/9 按量 API 首轮 100% + SDCC 通过）+ 路径 B（8 款编程宿主模型独立目录闭卷留证全员首轮 0 返工 + SDCC 通过，双轨合计覆盖 11 家主流模型厂商） |
@@ -77,7 +77,7 @@ python3 -m pinbridge_eda pcb-view examples/04_pcb_layout_demo --out-dir outputs/
 
 `pcb-view` 和 MCP `pinbridge_pcb_view` 在 `deep_check` 中默认单列 **7 项**离线 PCB 深度体检：同层异网间距（支持 `clearance_mil` 参数化，默认 `4.5 mil`，P0）、同网断路/未布通飞线（`PCB_UNROUTED_NET`，含多环铺铜孤岛/内孔与热焊盘辐条连通及总览洋红虚线飞线，P0）、钻孔与焊环红线（`PCB_DRILL_RING_RISK`：破环 P0、小孔/窄焊环 P1，自动跳过 NPTH 与 `SLOT` 槽孔对齐假破环）、板边距离与电源线宽（P1），以及在 `analyze --pcb-view-dir` 或工作台体检传入原理图后加查的主控去耦电容与晶振距离（P1）。CLI（`--clearance-mil`）、MCP（`clearance_mil`）与 Web（`/api/analyze`、`/api/layout-check`、`/api/pcb/view`）均已透传。样例 04 的 `NRST` 走线与 `C3.1`（`GND`）间距为 `-3.0 mil`，可查看 `crop_deep_1_clearance.svg`，返工单为 `blocked`（含 1 项 P0 和原布局的 2 项 P1，断路与钻孔均为 0）。
 
-`analyze` 和工作台共用 [sch_layout_rules.py](src/pinbridge_eda/sch_layout_rules.py) 做 **3 项原理图图面检查**。同页异网端口中心间距小于 8.5 或不同位号器件中心间距小于 5 时，`SCH_SYMBOL_OVERLAP` 列出双方坐标。对象中心越出显式图框超过 2 个原图单位时，`SCH_OUT_OF_FRAME` 按页汇总器件数和端口数。器件或端口中心落入右下角标题栏时，`SCH_IN_TITLE_BLOCK` 按页汇总。没有显式图框时只检查重叠。三项都是 P1，可在工作台查看局部位置，单独出现时不阻断固件草稿生成。
+`analyze` 和工作台共用 [sch_layout_rules.py](src/pinbridge_eda/sch_layout_rules.py) 做 **4 项原理图图面检查**。同页异网端口中心间距小于 8.5 或不同位号器件中心间距小于 5 时，`SCH_SYMBOL_OVERLAP` 列出双方坐标。异网网络标签锚点间距小于 6.5、同网重复标签极近偏移（0.01 < d < 4.5）或标签压在器件本体中心区时，`SCH_LABEL_OVERLAP` 报 P1。对象中心越出显式图框超过 2 个原图单位时，`SCH_OUT_OF_FRAME` 按页汇总器件数和端口数。器件或端口中心落入右下角标题栏时，`SCH_IN_TITLE_BLOCK` 按页汇总。没有显式图框时只检查重叠与标签。四项都是 P1，可在工作台查看局部位置，单独出现时不阻断固件草稿生成。
 
 **导出原理图 SVG**。运行 `python -m pinbridge_eda sch-view examples/01_normal_stm32_board --out outputs/sch --json`。每页生成一张 `sch_overview_p1.svg`、`sch_overview_p2.svg` 等总览图。红色虚框标出重叠，橙色虚框标出越界。默认按疑点顺序最多生成 4 张局部图，`--max-crops 0` 仅保存总览，`--board` 可选板。符号缺少几何时会补画示意轮廓，请结合原图人工复核。
 
@@ -138,7 +138,7 @@ P0 是必须先修复的问题，P1 由设计者或上游画板 Agent 决定是�
 | **3. 外设驱动参考草稿** | 依据传感器/外设真实型号、总线极性与 `board_pins.h` 宏输出寄存器级初始化草稿。提示词禁止对 `BOOT0`/`NRST`/`SWD`/USB 等专用硬件脚做 GPIO 操作，导出后须逐脚检查模板 |
 | **4. BOM 贴片省费与改版排查** | 统计嘉立创基础库/扩展库占比并给出阻容合并与替代建议；在 V1→V2 改版中精准抓出主控换脚、换封装忘改立创 C 码（`FOOTPRINT_LCSC_MISMATCH`）并产出 `board_pins.patch` |
 | **5. 模型预设** | 12 家提供方 ID，示例评测矩阵 17 项（部分厂商提供双档对照） |
-| **6. PCB 图面检查** | `pcb-view` 离线渲染 PCB 2D SVG 实图，按坐标初筛同面重叠与丝印压焊盘。Web 工作台可查看整板与局部异常裁剪图。模型支持看图但本轮未执行 AI 实图复核时显示 `info` 横幅，不支持或能力未知时显示 `warn`。生成 SVG 不代表 AI 已视觉复核，几何初筛后仍需原生 DRC 与人工图面复核。 |
+| **6. PCB 图面检查** | `pcb-view` 离线渲染 PCB 2D SVG 实图，按坐标初筛同面重叠、丝印压焊盘与同面丝印文字互叠（`PCB_SILKSCREEN_OVERLAP`）。Web 工作台可查看整板与局部异常裁剪图。模型支持看图但本轮未执行 AI 实图复核时显示 `info` 横幅，不支持或能力未知时显示 `warn`。生成 SVG 不代表 AI 已视觉复核，几何初筛后仍需原生 DRC 与人工图面复核。 |
 | **7. 主控引脚-外设连接预演** | 在工作台体检页点击引脚，或用 Tab 聚焦后按回车、空格，查看网络、极性、同网器件、宏提示与需复核的接线。点击「画布定位」可在本地预览中高亮对应器件。 |
 
 **基于当前图纸网表的逻辑连接预演 · 非物理/SPICE 仿真，不替代人工上电核验**
@@ -487,7 +487,7 @@ SYNTAX_FALLBACK: {"ok": true, "compiler": null, "compiler_checked": false, "comp
 
 | 回归范围 | 结果 |
 | --- | --- |
-| 当前回归套件（38 个模块） | 844 项单测，验收目标 `844/844` |
+| 当前回归套件（38 个模块） | 855 项单测，验收目标 `855/855` |
 | 原理图渲染与驱动极性 | 离线原理图 SVG 渲染 25 项、晶体管开关极性与 STC51 关断电平 14 项 |
 | 本地工作台 | Web 接口与交互 53 项、服务结构 4 项、前端结构 8 项 |
 | 画板返工单与打包 | 三端返工单及链接写入保护 28 项，打包与桥接壳 6 项 |
@@ -498,7 +498,7 @@ SYNTAX_FALLBACK: {"ok": true, "compiler": null, "compiler_checked": false, "comp
 
 - **原理图标题栏**。仅检查器件和端口中心。图框缺失、旋转、镜像或标题栏包围盒不可信时跳过。仍需人工确认器件轮廓、导线和文字是否遮挡标题栏。
 - **PCB 几何**。隔离 `.epcb2` 图页，改进板框拼接与稀疏封装的凸包判断。47 页参考板的本体疑似重叠误报减少 84.6%，剩余 12 条仍需原厂 DRC 终审。
-- **[零 CDN 在线交互展台](https://yuki-z1.github.io/pinbridge-eda/)** 支持切换并复制样例 02、04 的脱敏返工单。「PCB 定位」展示整板、局部图、7 项 PCB 深度体检和 3 项原理图图面检查。「实证评测」列出 [16 块宽松许可开源大板](docs/open_hardware_validation.md) 的 17 个检查入口。按账本汇总，间距阈值从 4.5 调至 4.0 mil 时风险提示由 318 条降至 61 条。
+- **[零 CDN 在线交互展台](https://yuki-z1.github.io/pinbridge-eda/)** 支持切换并复制样例 02、04 的脱敏返工单。「PCB 定位」展示整板、局部图、7 项 PCB 深度体检和 4 项原理图图面检查。「实证评测」列出 [16 块宽松许可开源大板](docs/open_hardware_validation.md) 的 17 个检查入口。按账本汇总，间距阈值从 4.5 调至 4.0 mil 时风险提示由 318 条降至 61 条。
 - 工作台前端在 `web/static/` 平铺 7 个功能脚本和启动入口 `app.js`。`index.html` 先加载 `app_core.js`，各模块通过 `window.PinBridgeUI` 共享状态，最后由入口绑定事件。无需安装前端依赖或运行构建工具。
 - **核心模块**。Wave 1 与 Wave 2 将拓扑分析、工作台服务和固件生成分别拆到 `topology/`、`web/services/` 和 `firmware/`，保留原有导入入口。详见[系统架构](docs/architecture.md)。
 - **L4 引脚约束**覆盖 [25 个 MCU 家族/子系](docs/KNOWN_LIMITATIONS.md#l4-引脚约束)，包括立创生态中的 GD32F470、STM32F1、STM32G0、MSPM0 及 CH32V、AT32、STC（`stc8h_stc32g` 已并入 `STC12/15`）等。启动、调试、下载复用和 5 V 上拉风险均需按具体料号复核。
@@ -615,7 +615,7 @@ pinbridge-eda/
 │       │   ├── diagnostics_rules.py # 原理图诊断
 │       │   └── project_analysis.py  # 工程分析与通电审查汇总
 │       ├── repair_brief.py        # 汇总原理图、L4 和可选 PCB 初筛，生成脱敏画板返工单
-│       ├── sch_layout_rules.py    # 同页符号重叠与显式图框越界初筛
+│       ├── sch_layout_rules.py    # 同页符号重叠、网络标签互叠/压器件与图框初筛
 │       ├── sch_render.py          # 原理图分层 SVG、疑点裁剪与只读会话
 │       ├── verifier.py            # 引脚网表一致性门禁与 C 编译器语法检查
 │       └── web/                   # 本地工作台
@@ -629,7 +629,7 @@ pinbridge-eda/
 │               ├── firmware_pipeline.py # 固件生成与校验
 │               ├── export_diff_bridge.py # 导出、改版与画布高亮
 │               └── _facade_deps.py      # 门面依赖解析
-├── tests/                         # 38 个测试模块（844 项单测）
+├── tests/                         # 38 个测试模块（855 项单测）
 ├── .gitignore
 ├── LICENSE                        # MIT 开源协议
 ├── pyproject.toml

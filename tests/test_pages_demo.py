@@ -195,7 +195,7 @@ class PagesDemoTests(unittest.TestCase):
                       "topology/", "web/services/", "firmware/", "web/static/app*.js", "8 模块",
                       "38 个模块", "6 套公开样例", "离线原理图 SVG 渲染", "L4"):
             self.assertIn(token, footer)
-        self.assertIn("844 项单测", footer)
+        self.assertIn("855 项单测", footer)
         self.assertIn("25 个 MCU 家族/子系", footer)
         self.assertNotRegex(footer, r"\b(?:708|732|757)\b")
 
@@ -244,7 +244,7 @@ class PagesDemoTests(unittest.TestCase):
 
     def test_schematic_demo_findings(self):
         panel = self.page.split('id="pcb"')[1].split("</section>")[0]
-        for text in ("3 项原理图图面检查", "SCH_SYMBOL_OVERLAP", "SCH_OUT_OF_FRAME", "KEY_UP",
+        for text in ("4 项原理图图面检查", "SCH_SYMBOL_OVERLAP", "SCH_LABEL_OVERLAP", "SCH_OUT_OF_FRAME", "KEY_UP",
                      "SCH_IN_TITLE_BLOCK", "1 个器件、0 个端口侵入标题栏",
                      "5.39", "1170 × 825", "1 个器件、1 个端口越界", "0 误报", "不阻断固件草稿生成"):
             self.assertIn(text, panel)

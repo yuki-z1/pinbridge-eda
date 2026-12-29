@@ -314,7 +314,8 @@
   function pcbIssueCard(issue) {
     var active = S.pcbSelectedIssueIdx === issue.index;
     var label = issue.code === "PCB_COMPONENT_OVERLAP_SUSPECT" ? "器件疑似重叠" :
-      (issue.code === "PCB_SILKSCREEN_ON_PAD" ? "丝印压焊盘" : issue.code);
+      (issue.code === "PCB_SILKSCREEN_ON_PAD" ? "丝印压焊盘" :
+      (issue.code === "PCB_SILKSCREEN_OVERLAP" ? "丝印文字互叠" : issue.code));
     var targets = (issue.components || []).length ? issue.components : issue.targets;
     return '<button type="button" class="pcb-issue-card' + (active ? " active" : "") +
       '" data-pcb-issue-idx="' + esc(issue.index) + '" aria-pressed="' + active + '">' +
@@ -373,7 +374,8 @@
     var url = crop ? crop.crop_url : layout.overview_url;
     var title = crop ? "局部异常 #" + crop.index : "整板总览";
     var summary = '器件重叠 ' + Number(counts.overlap || 0) + ' 条 · 丝印压焊盘 ' +
-      Number(counts.silkscreen_on_pad || 0) + ' 条';
+      Number(counts.silkscreen_on_pad || 0) + ' 条 · 丝印互叠 ' +
+      Number(counts.silkscreen_overlap || 0) + ' 条';
     content.innerHTML = notice + '<div class="pcb-toolbar"><div class="seg" id="pcbViewSeg">' +
       '<button type="button" data-pcb-view="overview" class="' + (crop ? "" : "active") + '">整板总览</button>' +
       '<button type="button" data-pcb-view="crop" class="' + (crop ? "active" : "") + '"' +

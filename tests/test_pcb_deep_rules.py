@@ -505,7 +505,7 @@ class IntegrationTests(unittest.TestCase):
 
     def test_render_separate_crops(self):
         result = pcb_layout.inspect_and_render_pcb_layout(self.project, self.out)
-        self.assertEqual(result["issue_counts"], dict(total=0, overlap=0, silkscreen_on_pad=0))
+        self.assertEqual(result["issue_counts"], dict(total=0, overlap=0, silkscreen_on_pad=0, silkscreen_overlap=0))
         self.assertEqual((result["crops"], result["cropped_count"]), ([], 0))
         deep = result["deep_check"]
         self.assertEqual(deep["counts"]["clearance_risk"], 6)

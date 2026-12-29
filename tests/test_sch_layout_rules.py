@@ -9,6 +9,7 @@ from pinbridge_eda.firmware_gen import translate_drc_violations
 from pinbridge_eda.repair_brief import build_repair_brief
 from pinbridge_eda.sch_layout_rules import (
     SCH_IN_TITLE_BLOCK_CODE as TITLE,
+    SCH_LABEL_OVERLAP_CODE as LABEL_OVERLAP,
     SCH_OUT_OF_FRAME_CODE as OUTSIDE,
     SCH_SYMBOL_OVERLAP_CODE as OVERLAP,
     check_schematic_layout,
@@ -255,7 +256,7 @@ class SchematicIntegrationTests(unittest.TestCase):
         self.assertEqual(item["sheet"], "接口")
         self.assertIn("标题栏", item["fix_hint_zh"])
         result = run_layout_check(str(self.root), kind="sch")
-        self.assertEqual(result["sch_view"]["issue_counts"], dict(total=3, overlap=1, out_of_frame=1, title_block=1))
+        self.assertEqual(result["sch_view"]["issue_counts"], dict(total=3, overlap=1, label_overlap=0, out_of_frame=1, title_block=1))
         cards = {i["id"]: i for i in result["items"]}
         self.assertEqual(cards["sch_out_of_frame"]["hits"], 2)
         card = cards["sch_title_block"]
@@ -278,6 +279,156 @@ class SchematicIntegrationTests(unittest.TestCase):
             self.assertTrue(item["crop_coord"])
             self.assertRegex(item["crop_image_url"], r"^/api/sch-svg/[A-Za-z0-9_-]{24}/crop_sch_\d+_[a-z]+\.svg$")
             self.assertIsNone(item["crop_svg"])
+
+
+class SchematicLabelOverlapTests(unittest.TestCase):
+    def _rec(self, kind, ident, **data):
+        return f"{kind}:{ident}", dict(type=kind, id=ident, ticket=1, data=data)
+
+    def _page(self, records=(), components=(), symbols=None, floating=(), title="标签页"):
+        return {
+            "title": title,
+            "y_axis_direction": "down",
+            "records": dict(records),
+            "components": list(components),
+            "embedded_symbols": symbols or {},
+            "net_flag_nodes": [],
+            "floating_net_labels": list(floating),
+            "drawing_frames": [],
+        }
+
+    def test_diff_net_label_pair_threshold_and_order(self):
+        r1 = [
+            self._rec("ATTR", "a1", key="NET", value="SIG_A", x=100, y=100, valueVisible=True),
+            self._rec("ATTR", "a2", key="NET", value="SIG_B", x=104, y=103, valueVisible=True),
+        ]
+        hit, = issues(self._page(records=r1))
+        rev_hit, = issues(self._page(records=list(reversed(r1))))
+        self.assertEqual(hit, rev_hit)
+        self.assertEqual((hit["code"], hit["severity"], hit["subkind"], hit["distance"]),
+                         (LABEL_OVERLAP, "warning", "label_pair", 5.0))
+        self.assertEqual(hit["targets"], ["SIG_A", "SIG_B"])
+        self.assertEqual(hit["coords"]["x"], 102.0)
+        self.assertEqual(hit["coords"]["y"], 101.5)
+        self.assertIn("SIG_A", hit["message"])
+        # 间距 >= 6.5（含 5x5 对角 7.07）豁免
+        for dx, dy in ((6.5, 0), (5.0, 5.0), (10.0, 0)):
+            r_ok = [
+                self._rec("ATTR", "a1", key="NET", value="SIG_A", x=100, y=100, valueVisible=True),
+                self._rec("ATTR", "a2", key="NET", value="SIG_B", x=100 + dx, y=100 + dy, valueVisible=True),
+            ]
+            self.assertEqual(issues(self._page(records=r_ok)), [])
+
+    def test_same_net_label_exact_duplicate_exempt_and_offset_hit(self):
+        exact = [
+            self._rec("ATTR", "a1", key="NET", value="UART_TX", x=50, y=50, valueVisible=True),
+            self._rec("ATTR", "a2", key="NET", value="UART_TX", x=50, y=50, valueVisible=True),
+        ]
+        self.assertEqual(issues(self._page(records=exact)), [])
+        far = [
+            self._rec("ATTR", "a1", key="NET", value="UART_TX", x=50, y=50, valueVisible=True),
+            self._rec("ATTR", "a2", key="NET", value="UART_TX", x=54.5, y=50, valueVisible=True),
+        ]
+        self.assertEqual(issues(self._page(records=far)), [])
+        near = [
+            self._rec("ATTR", "a1", key="NET", value="UART_TX", x=50, y=50, valueVisible=True),
+            self._rec("ATTR", "a2", key="NET", value="UART_TX", x=53, y=50, valueVisible=True),
+        ]
+        hit, = issues(self._page(records=near))
+        self.assertEqual((hit["code"], hit["subkind"], hit["targets"]), (LABEL_OVERLAP, "label_pair", ["UART_TX"]))
+        self.assertEqual(hit["distance"], 3.0)
+
+    def test_label_sources_dedup_and_hidden_ignored(self):
+        # _NETLABEL_ 同时出现在 records 与 floating_net_labels 中不得重复计数
+        recs = [
+            self._rec("ATTR", "a1", key="_NETLABEL_", value="CLK", x=10, y=10, valueVisible=True),
+            self._rec("ATTR", "a2", key="NET", value="HIDDEN", x=11, y=10, valueVisible=False),
+            self._rec("NETLABEL", "n1", net="DATA", x=13, y=10),
+        ]
+        floating = [dict(value="CLK", x=10, y=10)]
+        hit, = issues(self._page(records=recs, floating=floating))
+        self.assertEqual(hit["targets"], ["CLK", "DATA"])
+        # 仅来自 floating_net_labels 的纯合成图页同样可检出
+        only_fl = [dict(value="SCL", x=0, y=0), dict(value="SDA", x=4, y=0)]
+        hit2, = issues(self._page(floating=only_fl))
+        self.assertEqual(hit2["targets"], ["SCL", "SDA"])
+
+    def test_label_on_multipin_ic_body_vs_pin_alignment_exempt(self):
+        sym = {
+            "ic1": {
+                "pins": [
+                    dict(x=-40, y=-30, part_id=""), dict(x=-40, y=0, part_id=""), dict(x=-40, y=30, part_id=""),
+                    dict(x=40, y=-30, part_id=""), dict(x=40, y=0, part_id=""), dict(x=40, y=30, part_id=""),
+                ]
+            }
+        }
+        comp = dict(designator="U1", x=200, y=200, rotation=0, is_mirror=False, symbol_uuid="ic1", part_id="")
+        inside = [self._rec("ATTR", "a1", key="NET", value="SPI_SCK", x=200, y=200, valueVisible=True)]
+        hit, = issues(self._page(records=inside, components=[comp], symbols=sym))
+        self.assertEqual((hit["code"], hit["subkind"], hit["targets"]),
+                         (LABEL_OVERLAP, "label_on_component", ["SPI_SCK", "U1"]))
+        self.assertEqual(hit["severity"], "warning")
+        # 紧贴左侧引脚端点做引脚名对齐偏移豁免
+        at_pin = [self._rec("ATTR", "a1", key="NET", value="SPI_SCK", x=162, y=200, valueVisible=True)]
+        self.assertEqual(issues(self._page(records=at_pin, components=[comp], symbols=sym)), [])
+
+    def test_label_on_two_pin_passive_body_vs_pin_tip_exempt(self):
+        sym = {"r": {"pins": [dict(x=-20, y=0, part_id=""), dict(x=20, y=0, part_id="")]}}
+        comp = dict(designator="R1", x=100, y=100, rotation=0, is_mirror=False, symbol_uuid="r", part_id="")
+        center = [self._rec("ATTR", "a1", key="NET", value="LED_CTRL", x=100, y=100, valueVisible=True)]
+        hit, = issues(self._page(records=center, components=[comp], symbols=sym))
+        self.assertEqual((hit["code"], hit["subkind"], hit["targets"]),
+                         (LABEL_OVERLAP, "label_on_component", ["LED_CTRL", "R1"]))
+        # 引脚端（x=80）及合理外侧偏移豁免
+        tip = [self._rec("ATTR", "a1", key="NET", value="LED_CTRL", x=80, y=100, valueVisible=True)]
+        self.assertEqual(issues(self._page(records=tip, components=[comp], symbols=sym)), [])
+
+    def test_label_on_pinless_component_center_and_sheet_isolation(self):
+        comp = dict(designator="U2", x=300, y=300, rotation=0, is_mirror=False, symbol_uuid="", part_id="")
+        p1 = self._page(records=[self._rec("ATTR", "a1", key="NET", value="RST_N", x=302, y=300, valueVisible=True)],
+                        components=[comp], title="主控")
+        p2 = self._page(records=[self._rec("ATTR", "a2", key="NET", value="BTN", x=302, y=301, valueVisible=True)],
+                        title="按键")
+        hit, = issues(p1, p2)
+        self.assertEqual((hit["sheet"], hit["sheet_index"], hit["targets"]), ("主控", 0, ["RST_N", "U2"]))
+
+    def test_label_overlap_p1_render_crop_and_web_card(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "demo.eprj3").write_text("{}", encoding="utf-8")
+            page = root / "sch" / "main" / "page.esch2"
+            page.parent.mkdir(parents=True)
+            rows = []
+
+            def rec(kind, ident, **data):
+                outer = dict(type=kind, id=ident, ticket=len(rows) + 1)
+                rows.append(json.dumps(outer) + "||" + json.dumps(data) + "|")
+
+            rec("DOCHEAD", "page", docType="SCH_PAGE", uuid="page")
+            rec("META", "meta", title="标签演示页")
+            rec("COMPONENT", "r", x=200, y=200, designator="R1", name="1k", attrs={"Footprint": "R0603"})
+            rec("ATTR", "l1", key="_NETLABEL_", value="SDA", x=100, y=100, valueVisible=True)
+            rec("ATTR", "l2", key="_NETLABEL_", value="SCL", x=103, y=102, valueVisible=True)
+            page.write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+            analysis = analyze_project(root)
+            brief = build_repair_brief(analysis)
+            self.assertEqual(brief["p0_blockers"], [])
+            self.assertTrue(brief["ready_for_firmware"])
+            p1, = [i for i in brief["p1_warnings"] if i["code"] == LABEL_OVERLAP]
+            self.assertEqual(p1["sheet"], "标签演示页")
+
+            result = run_layout_check(str(root), kind="sch")
+            self.assertEqual(result["sch_view"]["issue_counts"]["label_overlap"], 1)
+            card, = [i for i in result["items"] if i["id"] == "sch_label_overlap"]
+            self.assertEqual((card["rule"], card["severity"], card["target_type"]),
+                             (LABEL_OVERLAP, "warn", "net"))
+            self.assertRegex(card["crop_image_url"], r"^/api/sch-svg/[A-Za-z0-9_-]{24}/crop_sch_\d+_label\.svg$")
+            from pinbridge_eda.sch_render import inspect_and_render_schematic
+            rendered = inspect_and_render_schematic(root, root / "out_svg")
+            crop_svg = Path(rendered["crops"][0]["path"]).read_text(encoding="utf-8")
+            self.assertIn("#ef4444", crop_svg)
+            self.assertIn(LABEL_OVERLAP, crop_svg)
 
 
 if __name__ == "__main__":

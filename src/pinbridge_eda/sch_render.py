@@ -26,11 +26,16 @@ from .firmware.storage_and_gate import _atomic_write_text, _guard_output_path
 from .llm_client import resolve_model_vision_capability
 from .pcb_layout import _Grid, _arc, _box, _corners, _documents, _expand, _paths, _records, _size, _union
 from .sch_layout_rules import (
-    SCH_IN_TITLE_BLOCK_CODE, SCH_OUT_OF_FRAME_CODE, SCH_SYMBOL_OVERLAP_CODE,
+    SCH_IN_TITLE_BLOCK_CODE, SCH_LABEL_OVERLAP_CODE, SCH_OUT_OF_FRAME_CODE, SCH_SYMBOL_OVERLAP_CODE,
     check_schematic_layout, resolve_sheet_frame_bounds,
 )
 
-_CROP_TAGS = {SCH_SYMBOL_OVERLAP_CODE: "overlap", SCH_OUT_OF_FRAME_CODE: "frame", SCH_IN_TITLE_BLOCK_CODE: "title"}
+_CROP_TAGS = {
+    SCH_SYMBOL_OVERLAP_CODE: "overlap",
+    SCH_LABEL_OVERLAP_CODE: "label",
+    SCH_OUT_OF_FRAME_CODE: "frame",
+    SCH_IN_TITLE_BLOCK_CODE: "title",
+}
 from .topology.netlist_builder import _point_to_segment_dist, transform_pin_tip
 
 BLUE, GREEN, POWER = "#1d4ed8", "#15803d", "#ea580c"
@@ -289,7 +294,7 @@ class _Page:
         objects = issue.get("samples") or [coords["a"], coords["b"]]
         boxes = [self.objects.get((p["x"], p["y"]), _box([self.project(p["x"], p["y"])])) for p in objects]
         box = _expand(_union(boxes), 9)
-        color = "#ef4444" if issue["code"] == SCH_SYMBOL_OVERLAP_CODE else "#f97316"
+        color = "#ef4444" if issue["code"] in (SCH_SYMBOL_OVERLAP_CODE, SCH_LABEL_OVERLAP_CODE) else "#f97316"
         group = _put(self.groups["issues"], "g", data_code=issue["code"])
         _rect(group, box, stroke=color, stroke_dasharray="5 3", stroke_width=1.6, fill="none")
         x, y = box["x1"], box["y1"]
@@ -398,6 +403,7 @@ def inspect_and_render_schematic(project_path, out_dir=None, *, board=None, max_
     return dict(ok=True, has_schematics=bool(sheets), sheet_count=len(sheets), sheets=sheets,
                 overview_svg=sheets[0]["overview_svg"] if sheets else None, issues=issues,
                 issue_counts=dict(total=len(issues), overlap=counts[SCH_SYMBOL_OVERLAP_CODE],
+                                  label_overlap=counts[SCH_LABEL_OVERLAP_CODE],
                                   out_of_frame=counts[SCH_OUT_OF_FRAME_CODE], title_block=counts[SCH_IN_TITLE_BLOCK_CODE]),
                 crops=crops, cropped_count=len(crops), total_issue_count=len(issues), warnings=warnings,
                 visual_review=review, visual_review_executed=False, visual_review_status=status)
@@ -440,7 +446,7 @@ def attach_sch_crop_urls(items: list[dict[str, Any]], sch_view: dict[str, Any] |
         if code and isinstance(url, str) and url.strip():
             urls.setdefault(code, url)
     for item in items:
-        if item.get("id") in ("sch_overlap", "sch_out_of_frame", "sch_title_block"):
+        if item.get("id") in ("sch_overlap", "sch_label_overlap", "sch_out_of_frame", "sch_title_block"):
             url = urls.get(item.get("rule"))
             if url:
                 item["crop_image_url"] = url
