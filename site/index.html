@@ -1432,8 +1432,8 @@ hidden><article class="danger"><samp>02_faulty_diagnostics_board</samp><h1>安�
 <article class="trio">
 <div class="title"><h2>TRIO 多轮返工收敛实证</h2><samp>pinbridge convergence</samp></div>
 <p>第 2 轮改焊环后新增 1 项 P0。第 3 轮修复间距后，P0 与 P1 连续两轮为 0。</p>
-<div class="scroll"><svg role="img" aria-label="返工收敛趋势" viewBox="0 0 860 360" font-family="monospace" font-size="13" text-anchor="middle">
-<rect width="860" height="360" rx="16" fill="#0b1020"/>
+<div class="scroll"><svg role="img" aria-label="返工收敛趋势" viewBox="0 0 860 382" font-family="monospace" font-size="13" text-anchor="middle">
+<rect width="860" height="382" rx="16" fill="#0b1020"/>
 <circle cx="30" cy="32" r="5" fill="#ff5d6c"/>
 <text x="60" y="37" fill="#ff5d6c">P0</text>
 <circle cx="114" cy="32" r="5" fill="#f5a623"/>
@@ -1462,7 +1462,7 @@ hidden><article class="danger"><samp>02_faulty_diagnostics_board</samp><h1>安�
 <rect x="362" y="186" width="30" height="74" rx="3" fill="#f5a623" opacity=".83"/>
 <text x="377" y="284" fill="#f5a623">1</text>
 <text x="345" y="311" fill="#e2e8f0">R2</text>
-<text x="345" y="336" fill="#a5b4cc">04r1 改焊环…</text>
+<text x="345" y="334" fill="#a5b4cc"><tspan x="345" dy="0">04r1</tspan><tspan x="345" dy="18">改焊环回归</tspan></text>
 <text x="535" y="249" fill="#38bdf8">0</text>
 <rect x="488" y="260" width="30" height="0" rx="3" fill="#ff5d6c" opacity=".83"/>
 <text x="503" y="284" fill="#ff5d6c">0</text>
@@ -1707,7 +1707,7 @@ python scripts/build_pages_demo.py &amp;&amp; Start-Process site/index.html</pre
 <p>在仓库根目录设置 PYTHONPATH=src 后运行。零第三方依赖，仅静态检查可选工具链与 MCP stdio 能力，不拉起 lceda-pro 客户端。</p>
 <pre id="doctor-cmd" tabindex="0">python -m pinbridge_eda doctor --json</pre>
 <p>v0.3.0 开发快照 · 接口审计、收敛追踪与离线 HTML 签核报告 · topology/、web/services/、firmware/、web/static/app*.js（9 模块）</p>
-<p>6 套公开样例 · 41 个模块 · 926 项单测 · 离线原理图 SVG 渲染 · pinbridge doctor · Diff 6 桶统计 · L4 规则库覆盖 25 个 MCU 家族/子系</p>
+<p>6 套公开样例 · 41 个模块 · 932 项单测 · 离线原理图 SVG 渲染 · pinbridge doctor · Diff 6 桶统计 · L4 规则库覆盖 25 个 MCU 家族/子系</p>
 <p>运行 <code>analyze --compact --json</code> 可查看与 MCP 一致的 <code>l4_summary</code>。引脚复用与耐压请按具体料号复核。</p>
 <p>本页展示公开样例的构建快照，交互全部在浏览器内完成。外部链接需联网。</p></footer>
 <div id="notice" role="status" hidden></div>

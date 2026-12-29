@@ -179,6 +179,9 @@ class PagesDemoTests(unittest.TestCase):
         self.assertIn("TRIO 多轮返工收敛实证", card)
         self.assertIn('aria-label="返工收敛趋势"', card)
         self.assertIn("CONVERGED · P0=0 P1=0", card)
+        self.assertNotIn("04r1 改焊环…", card)
+        self.assertIn("<tspan", card)
+        self.assertIn("改焊环回归", card)
         self.assertEqual(re.findall(r"<td>R(\d)</td><td>(.*?)</td><td>(\d)</td><td>(\d)</td>", card), [
             ("1", "04 初版布线", "0", "1"), ("2", "04r1 改焊环回归", "1", "1"),
             ("3", "04r3 修复间距", "0", "0"), ("4", "05 终版签核", "0", "0")])
@@ -207,7 +210,7 @@ class PagesDemoTests(unittest.TestCase):
                       "topology/", "web/services/", "firmware/", "web/static/app*.js", "9 模块",
                       "41 个模块", "6 套公开样例", "离线原理图 SVG 渲染", "L4"):
             self.assertIn(token, footer)
-        self.assertIn("926 项单测", footer)
+        self.assertIn("932 项单测", footer)
         self.assertIn("25 个 MCU 家族/子系", footer)
         self.assertNotRegex(footer, r"\b(?:708|732|757)\b")
 
