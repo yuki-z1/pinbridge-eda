@@ -158,6 +158,7 @@ li p{margin:4px 0}
 .marker:hover circle{fill:#ffc05055}
 footer{margin:30px auto 60px;border-top:1px solid var(--line);padding-top:24px}
 footer .row{margin-top:20px}
+.trio svg{display:block;width:100%;min-width:680px;max-height:390px}
 #notice{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#e8fff5;
  color:#0c2420;padding:12px 20px;border-radius:8px;z-index:2}
 @media(max-width:1000px){
@@ -1428,6 +1429,66 @@ hidden><article class="danger"><samp>02_faulty_diagnostics_board</samp><h1>安�
 
 &gt; 本返工单仅基于当前图纸网表与静态规则生成：P0 为必须修复的硬阻断项，P1 为风险提前说明（是否修改由设计者或上游画板 Agent 决定）；本工具不担保任何物理或电气安全，不替代原厂数据手册核验与原生 ERC/DRC。</pre>
 <p class="warning">本返工单仅基于当前图纸网表与静态规则生成：P0 为必须修复的硬阻断项，P1 为风险提前说明（是否修改由设计者或上游画板 Agent 决定）；本工具不担保任何物理或电气安全，不替代原厂数据手册核验与原生 ERC/DRC。</p></div></article>
+<article class="trio">
+<div class="title"><h2>TRIO 多轮返工收敛实证</h2><samp>pinbridge convergence</samp></div>
+<p>第 2 轮改焊环后新增 1 项 P0。第 3 轮修复间距后，P0 与 P1 连续两轮为 0。</p>
+<div class="scroll"><svg role="img" aria-label="返工收敛趋势" viewBox="0 0 860 360" font-family="monospace" font-size="13" text-anchor="middle">
+<rect width="860" height="360" rx="16" fill="#0b1020"/>
+<circle cx="30" cy="32" r="5" fill="#ff5d6c"/>
+<text x="60" y="37" fill="#ff5d6c">P0</text>
+<circle cx="114" cy="32" r="5" fill="#f5a623"/>
+<text x="144" y="37" fill="#f5a623">P1</text>
+<circle cx="216" cy="32" r="5" fill="#38bdf8"/>
+<text x="246" y="37" fill="#38bdf8">TOTAL</text>
+<rect x="522" y="14" width="310" height="36" rx="18" fill="#111827" stroke="#34d399"/>
+<text x="677" y="37" fill="#34d399">CONVERGED · P0=0 P1=0</text>
+<path d="M48 260H828" stroke="#24314a"/>
+<path d="M48 223H828" stroke="#24314a"/>
+<path d="M48 186H828" stroke="#24314a"/>
+<path d="M48 149H828" stroke="#24314a"/>
+<path d="M48 112H828" stroke="#24314a"/>
+<text x="24" y="117" fill="#94a3b8">2</text>
+<text x="24" y="265" fill="#94a3b8">0</text>
+<text x="155" y="175" fill="#38bdf8">1</text>
+<rect x="108" y="260" width="30" height="0" rx="3" fill="#ff5d6c" opacity=".83"/>
+<text x="123" y="284" fill="#ff5d6c">0</text>
+<rect x="172" y="186" width="30" height="74" rx="3" fill="#f5a623" opacity=".83"/>
+<text x="187" y="284" fill="#f5a623">1</text>
+<text x="155" y="311" fill="#e2e8f0">R1</text>
+<text x="155" y="336" fill="#a5b4cc">04 初版布线</text>
+<text x="345" y="101" fill="#38bdf8">2</text>
+<rect x="298" y="186" width="30" height="74" rx="3" fill="#ff5d6c" opacity=".83"/>
+<text x="313" y="284" fill="#ff5d6c">1</text>
+<rect x="362" y="186" width="30" height="74" rx="3" fill="#f5a623" opacity=".83"/>
+<text x="377" y="284" fill="#f5a623">1</text>
+<text x="345" y="311" fill="#e2e8f0">R2</text>
+<text x="345" y="336" fill="#a5b4cc">04r1 改焊环…</text>
+<text x="535" y="249" fill="#38bdf8">0</text>
+<rect x="488" y="260" width="30" height="0" rx="3" fill="#ff5d6c" opacity=".83"/>
+<text x="503" y="284" fill="#ff5d6c">0</text>
+<rect x="552" y="260" width="30" height="0" rx="3" fill="#f5a623" opacity=".83"/>
+<text x="567" y="284" fill="#f5a623">0</text>
+<text x="535" y="311" fill="#e2e8f0">R3</text>
+<text x="535" y="336" fill="#a5b4cc">04r3 修复间距</text>
+<text x="725" y="249" fill="#38bdf8">0</text>
+<rect x="678" y="260" width="30" height="0" rx="3" fill="#ff5d6c" opacity=".83"/>
+<text x="693" y="284" fill="#ff5d6c">0</text>
+<rect x="742" y="260" width="30" height="0" rx="3" fill="#f5a623" opacity=".83"/>
+<text x="757" y="284" fill="#f5a623">0</text>
+<text x="725" y="311" fill="#e2e8f0">R4</text>
+<text x="725" y="336" fill="#a5b4cc">05 终版签核</text>
+<polyline points="155,186 345,112 535,260 725,260" fill="none" stroke="#38bdf8" stroke-width="2.5" stroke-dasharray="6 4"/>
+<circle cx="155" cy="186" r="4" fill="#38bdf8"/>
+<circle cx="345" cy="112" r="4" fill="#38bdf8"/>
+<circle cx="535" cy="260" r="4" fill="#38bdf8"/>
+<circle cx="725" cy="260" r="4" fill="#38bdf8"/>
+</svg>
+</div><div class="scroll"><table class="trio-rounds"><thead><tr><th>轮次</th><th>改版</th><th>P0</th><th>P1</th></tr></thead><tbody>
+<tr><td>R1</td><td>04 初版布线</td><td>0</td><td>1</td></tr>
+<tr><td>R2</td><td>04r1 改焊环回归</td><td>1</td><td>1</td></tr>
+<tr><td>R3</td><td>04r3 修复间距</td><td>0</td><td>0</td></tr>
+<tr><td>R4</td><td>05 终版签核</td><td>0</td><td>0</td></tr></tbody></table></div>
+<p>仅展示四轮脱敏静态计数。签核前仍需人工复核电气设计和原生 ERC/DRC。</p></article>
 <article><div class="title"><h2>先修这三处</h2></div>
 <ol><li><b>恢复损坏的图纸记录</b><p>检查 P1.esch2 第 162 行。先备份，再从完好的工程重新导出，别直接删行。</p></li>
 <li><b>核对电源标签的大小写</b><p>确认 VCC_3V3 和 Vcc_3V3 应属于同一条电源网后，统一拼写，再高亮检查每个供电脚。</p></li>
@@ -1633,6 +1694,8 @@ hidden><article><samp>HARDWARE VALIDATION</samp><h1>跨架构实证</h1>
 <p>宿主手写草稿经 SDCC 4.5.0 复核。<a href="https://github.com/yuki-z1/pinbridge-eda/blob/main/README.md">核对留证范围 ↗</a></p></article></section></main>
 <footer><div class="actions"><a class="primary" href="https://github.com/yuki-z1/pinbridge-eda/releases/latest">Windows 免装便携包 · 11.3 MB ↗</a>
 <a href="https://github.com/yuki-z1/pinbridge-eda/blob/main/docs/KNOWN_LIMITATIONS.md">已知限制 ↗</a>
+<a href="https://jlc-ext.com/item/eda_wlpvltbk/pinbridge-eda-bridge">嘉立创扩展广场 ↗</a>
+<a href="https://www.bilibili.com/video/BV1Cu2KzWENK/">v0.3.0 实机演示 ↗</a>
 <a href="https://github.com/yuki-z1/pinbridge-eda">GitHub 仓库 ↗</a></div>
 <div class="row" id="quickstart"><h2>快速上手</h2><button class="copy" data-copy="commands">复制命令</button></div>
 <p>第一行安装命令行工具。其余三行从源码重建展台，需要 PowerShell 7、Python 3.10+ 和 Git。</p>
@@ -1643,8 +1706,8 @@ python scripts/build_pages_demo.py &amp;&amp; Start-Process site/index.html</pre
 <div class="row"><h2>pinbridge doctor · 零弹窗离线诊断</h2><button class="copy" data-copy="doctor-cmd">复制命令</button></div>
 <p>在仓库根目录设置 PYTHONPATH=src 后运行。零第三方依赖，仅静态检查可选工具链与 MCP stdio 能力，不拉起 lceda-pro 客户端。</p>
 <pre id="doctor-cmd" tabindex="0">python -m pinbridge_eda doctor --json</pre>
-<p>v0.2.1 开发快照 · 四大模块拆分完成 · topology/、web/services/、firmware/、web/static/app*.js（8 模块）</p>
-<p>6 套公开样例 · 38 个模块 · 859 项单测 · 离线原理图 SVG 渲染 · pinbridge doctor · Diff 6 桶统计 · L4 规则库覆盖 25 个 MCU 家族/子系</p>
+<p>v0.3.0 开发快照 · 接口审计、收敛追踪与离线 HTML 签核报告 · topology/、web/services/、firmware/、web/static/app*.js（9 模块）</p>
+<p>6 套公开样例 · 41 个模块 · 926 项单测 · 离线原理图 SVG 渲染 · pinbridge doctor · Diff 6 桶统计 · L4 规则库覆盖 25 个 MCU 家族/子系</p>
 <p>运行 <code>analyze --compact --json</code> 可查看与 MCP 一致的 <code>l4_summary</code>。引脚复用与耐压请按具体料号复核。</p>
 <p>本页展示公开样例的构建快照，交互全部在浏览器内完成。外部链接需联网。</p></footer>
 <div id="notice" role="status" hidden></div>

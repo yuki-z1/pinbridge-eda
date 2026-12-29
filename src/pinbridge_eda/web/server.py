@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import mimetypes
 import threading
+import time
 import urllib.parse
 import webbrowser
 from http import HTTPStatus
@@ -194,6 +195,10 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 probe_raw = str((qs.get("probe") or [""])[0]).strip().lower()
                 probe_flag = probe_raw in {"1", "true", "yes"}
                 self._send_json(HTTPStatus.OK, service.get_status(probe=probe_flag))
+            elif route == "/api/convergence":
+                query = urllib.parse.parse_qs(parsed.query)
+                result = service.get_session_convergence(query.get("project_path", [""])[0])
+                self._send_json(HTTPStatus.OK, result)
             elif route == "/api/models":
                 self._send_json(HTTPStatus.OK, service.get_models_state())
             elif route.startswith("/api/"):
@@ -212,6 +217,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 res = service.pick_project_dialog(mode=str(body.get("mode") or "dir"))
                 self._send_json(HTTPStatus.OK, res)
             elif route == "/api/analyze":
+                started = time.perf_counter()
                 res = service.run_analyze(
                     str(body.get("project_path") or ""),
                     mcu_designator=body.get("mcu_designator") or None,
@@ -221,7 +227,25 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     min_power_mil=body.get("min_power_mil"),
                     min_signal_mil=body.get("min_signal_mil"),
                 )
+                try:
+                    service.record_analysis_snapshot(body.get("project_path"), res,
+                                                     layout_check=res.get("layout_check"),
+                                                     elapsed_ms=(time.perf_counter() - started) * 1000)
+                except Exception:
+                    # Optional history must never prevent delivery of the analysis.
+                    pass
                 self._send_json(HTTPStatus.OK, res)
+            elif route in {"/api/convergence", "/api/export-html-report"}:
+                project = str(body.get("project_path") or "")
+                params = {k: body.get(k) for k in ("clearance_mil", "min_power_mil", "min_signal_mil")}
+                if route == "/api/convergence":
+                    res = service.get_session_convergence(project, snapshots=body.get("snapshots"), **params)
+                    self._send_json(HTTPStatus.OK, res)
+                else:
+                    filename, html_bytes = service.export_html_report_for_web(
+                        project, board=body.get("board") or None,
+                        mcu_designator=body.get("mcu_designator") or None, **params)
+                    self._send_binary(HTTPStatus.OK, "text/html; charset=utf-8", html_bytes, filename)
             elif route == "/api/generate":
                 raw_targets = body.get("llm_targets")
                 llm_targets = [str(x) for x in raw_targets] if isinstance(raw_targets, list) else None

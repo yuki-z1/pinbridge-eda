@@ -47,7 +47,7 @@ ESP32-H2 的 GPIO2 在[旧版 ESP-IDF 文档](https://docs.espressif.com/project
 
 STM32、GD32、AT32、CH32V、MSPM0 的 5 V 外部上拉提醒依赖 `drive_hints`。请按封装、供电域和工作模式核对耐压标记及掉电倒灌风险，尤其注意 STM32H7 的 FT/TT/TT_a 与 VDD 域。没有告警也不能推定耐压。
 
-当前[全量回归](acceptance_matrix.md)共 859 项单测，具体料号和实板验证范围仍以上述记录为准。
+当前[全量回归](acceptance_matrix.md)共 926 项单测，具体料号和实板验证范围仍以上述记录为准。
 
 ## 多模型评测如何计数
 
@@ -58,3 +58,9 @@ STM32、GD32、AT32、CH32V、MSPM0 的 5 V 外部上拉提醒依赖 `drive_hint
 `pcb-view` 和 `analyze --pcb-view-dir outputs/pcb` 支持 `--min-power-mil`（默认 8）和 `--min-signal-mil`（默认关闭），范围均为 0.5–100 mil。启用信号检查后，`PCB_SIGNAL_TRACE_THIN` 按网络和板面汇总为 P1，定位最窄段。MCP 和 Web 使用同名下划线参数。
 
 `verify --target-compile` 按 `--hal` 或主控型号选工具链，优先编译 `--hal-source`，否则编译 `--source`。单独查看 `target_compile.status`。缺工具链或 SDK 头文件不阻断宿主校验，编译错误会阻断。目标对象编译通过仍需核对芯片配置、链接和实板行为。
+
+## v0.3.0 接口审计、收敛与签核边界
+
+- 四类接口仅按可识别的网络、符号和属性做启发式初筛，证据不足时保守放行。Type-C 的协议控制器、模块内置 I²C 上拉、晶振内部负载或寄生电容、稳压器稳定性与电容 ESR 均可能影响判断。P1 建议需按具体料号复核，不能替代原厂手册、SPICE 或实测。
+- 收敛账本只追踪静态问题数及条目变化。网络改名、位号变更、规则阈值和输入完整度变化都会影响计数。旧 JSON 与会话快照不重新分析。工作台按路径保留最近 12 次成功分析，重复加载也计一轮，进程重启后清空。
+- 单文件 HTML 根据磁盘工程重新生成，含网名、位号、BOM 与图面，外发前请核对可分享范围。导出不执行视觉复核，不等于上电放行。请在原生编辑器复查 ERC/DRC 并人工确认电气条件。

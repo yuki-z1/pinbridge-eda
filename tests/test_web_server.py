@@ -60,6 +60,60 @@ class AnalysisServiceTest(unittest.TestCase):
 
 class WebServerTest(unittest.TestCase):
 
+    def test_html_report_download(self):
+        project = ROOT / "examples/04_pcb_layout_demo"
+        status, headers, html = self._post_raw("/api/export-html-report", {"project_path": str(project)})
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["content-type"], "text/html; charset=utf-8")
+        self.assertIn("attachment;", headers["content-disposition"])
+        self.assertIn("_signoff_report.html", headers["content-disposition"])
+        self.assertIn("签核报告", html.decode())
+        self.assertNotIn(ROOT.name.encode(), html)
+
+    def test_convergence_history_and_inline_svg(self):
+        service.clear_session_snapshots()
+        self.addCleanup(service.clear_session_snapshots)
+        payload = {"project_path": str(ROOT / "examples/02_faulty_diagnostics_board")}
+        route = "/api/convergence"
+        self.assertEqual(json.loads(self._get(route)[2])["snapshot_count"], 0)
+        for n in (1, 2):
+            self.assertEqual(self._post_json("/api/analyze", payload)[0], 200)
+            result = json.loads(self._get(route + "?" + urllib.parse.urlencode(payload))[2])
+            self.assertEqual(result["snapshot_count"], n)
+            self.assertEqual(result["available"], n == 2)
+        self.assertIn("<svg", result["svg"])
+        self.assertNotIn("xmlns", result["svg"])
+        self.assertEqual(len(result["transitions"][0]["persisted"]), 10)
+        self.assertEqual(self._post_json(route, payload)[1], result)
+        self.assertNotIn(ROOT.name, json.dumps(result))
+
+    def test_convergence_paths_and_bad_options(self):
+        path = str(ROOT / "examples/01_normal_stm32_board")
+        for snapshots in ([path], path, []):
+            self.assertEqual(self._post_json("/api/convergence", {"snapshots": snapshots})[0], 400)
+        status, result = self._post_json("/api/convergence", {"snapshots": [path, path]})
+        self.assertEqual(status, 200)
+        self.assertTrue(result["converged"])
+        self.assertEqual(self._post_json("/api/export-html-report",
+                                         {"project_path": path, "min_power_mil": -1})[0], 400)
+
+    def test_history_failure_does_not_block_analysis(self):
+        with patch.object(service, "record_analysis_snapshot", side_effect=RuntimeError):
+            status, result = self._post_json("/api/analyze", {"project_path": str(ROOT / "examples/01_normal_stm32_board")})
+        self.assertEqual(status, 200)
+        self.assertIn("analysis", result)
+
+    def test_session_window_isolated_and_bounded(self):
+        self.addCleanup(service.clear_session_snapshots)
+        for i in range(14):
+            service.record_analysis_snapshot("one", {"project_name": "demo", "diagnostics": {}}, elapsed_ms=i)
+        result = service.get_session_convergence("one")
+        self.assertEqual(result["snapshot_count"], 12)
+        self.assertEqual(result["snapshots"][0]["elapsed_ms"], 2)
+        self.assertFalse(service.get_session_convergence("two")["available"])
+        service.clear_session_snapshots("one")
+        self.assertFalse(service.get_session_convergence("one")["available"])
+
     def _post_chunked(self, body):
         import socket
         import http.client

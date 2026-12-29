@@ -1,4 +1,4 @@
-"""PinBridge-EDA 统一命令行入口（probe / analyze / generate / verify / diff / highlight / bench）。"""
+"""PinBridge-EDA 统一命令行入口。"""
 
 from __future__ import annotations
 
@@ -333,6 +333,44 @@ def _cmd_sch_view(args: argparse.Namespace) -> int:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
         _print_sch_view(result)
+    return 0
+
+
+def _cmd_convergence(args: argparse.Namespace) -> int:
+    from .convergence import analyze_convergence, write_convergence_artifacts
+
+    report = analyze_convergence(args.snapshots, labels=args.label, min_power_mil=args.min_power_mil,
+                                 min_signal_mil=args.min_signal_mil, clearance_mil=args.clearance_mil)
+    if args.out:
+        root = Path(args.out).resolve()
+        for source in map(Path, args.snapshots):
+            if source.is_dir() and root.is_relative_to(source.resolve()):
+                raise PermissionError("请将报告输出到原工程目录外")
+            if source.resolve() == (root / "convergence.json").resolve():
+                raise PermissionError("请勿覆盖输入快照")
+        written = write_convergence_artifacts(report, args.out)
+        report["written_files"] = written["files"]
+    print(json.dumps(report, ensure_ascii=False, indent=2) if args.json else report["markdown"])
+    return 0
+
+
+def _cmd_report(args: argparse.Namespace) -> int:
+    from .html_report import write_html_report
+
+    if not Path(args.project).exists():
+        raise ValueError("指定工程不存在")
+    if Path(args.out).suffix.lower() != ".html":
+        raise ValueError("请指定 .html 输出文件")
+    result = write_html_report(args.project, args.out, board=args.board, mcu_designator=args.mcu,
+                               min_power_mil=args.min_power_mil, min_signal_mil=args.min_signal_mil,
+                               clearance_mil=args.clearance_mil)
+    if args.json:
+        fields = ("ok", "out_file_name", "bytes", "sha256", "project_name", "has_pcb",
+                  "sheet_count", "p0_count", "p1_count", "status", "visual_review_executed")
+        print(json.dumps({k: result[k] for k in fields}, ensure_ascii=False, indent=2))
+    else:
+        print(f"已导出 {result['out_file_name']} · P0 {result['p0_count']} 项 · P1 {result['p1_count']} 项"
+              " · 仅供人工复核，不代表通电放行。")
     return 0
 
 
@@ -927,6 +965,21 @@ def build_parser() -> argparse.ArgumentParser:
     sch.add_argument("--json", action="store_true")
     sch.set_defaults(func=_cmd_sch_view)
 
+    convergence = sub.add_parser("convergence", help="比较至少两轮工程或分析 JSON，生成返工收敛账本")
+    convergence.add_argument("snapshots", nargs="+")
+    convergence.add_argument("--label", action="append", help="按快照顺序逐次指定标签")
+    convergence.add_argument("--out", help="写入 JSON、Markdown 和 SVG 的目录")
+    convergence.add_argument("--json", action="store_true")
+    convergence.set_defaults(func=_cmd_convergence)
+
+    report = sub.add_parser("report", help="导出离线单文件 HTML 签核报告")
+    report.add_argument("project")
+    report.add_argument("--out", required=True, help="工程目录外的 .html 文件")
+    report.add_argument("--board")
+    report.add_argument("--mcu")
+    report.add_argument("--json", action="store_true")
+    report.set_defaults(func=_cmd_report)
+
     pack = sub.add_parser("review-pack", help="离线导出脱敏原理图与 PCB 多模态审板包")
     pack.add_argument("project_dir", nargs="?")
     pack.add_argument("--project", dest="project_opt")
@@ -967,10 +1020,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_analyze.add_argument("--json", action="store_true", help="输出结构化 JSON")
     p_analyze.add_argument("--pcb-view-dir", help="离线生成 PCB 总览和局部 SVG 的目录")
     p_analyze.add_argument("--sch-view-dir", help="离线生成原理图总览和局部 SVG 的目录")
-    for command in (view, p_analyze, pack):
+    for command in (view, p_analyze, pack, convergence, report):
         command.add_argument("--clearance-mil", type=float, default=DEFAULT_CLEARANCE_MIL,
                              help="PCB 同层异网最小铜间距，范围 0.5 至 50 mil（默认 4.5）")
-    for command in (view, p_analyze):
+    for command in (view, p_analyze, convergence, report):
         command.add_argument("--min-power-mil", type=float, default=DEFAULT_MIN_POWER_MIL, help="电源线宽下限（默认 8 mil）")
         command.add_argument("--min-signal-mil", type=float, default=None, help="信号线宽下限（默认关闭，单位 mil）")
     p_analyze.add_argument("--repair-brief", action="store_true", help="输出脱敏画板返工单，JSON 模式附加 repair_brief")
@@ -1077,6 +1130,18 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command in {"convergence", "report"}:
+        from .convergence import _clean
+
+        try:
+            return args.func(args)
+        except (ValueError, OSError) as exc:
+            message = _clean(exc)
+            if args.json:
+                print(json.dumps({"ok": False, "error": message}, ensure_ascii=False))
+            else:
+                print(f"错误: {message}", file=sys.stderr)
+            return 2
     try:
         return int(args.func(args))
     except MultiProjectParentError as exc:

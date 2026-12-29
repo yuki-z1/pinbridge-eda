@@ -34,6 +34,65 @@ def _run_cli(argv: list[str]) -> tuple[int, str, str]:
     return code, stdout_buf.getvalue(), stderr_buf.getvalue()
 
 
+class ReportCliTests(unittest.TestCase):
+    project = str(Path(__file__).resolve().parents[1] / "examples/01_normal_stm32_board")
+
+    def test_convergence_artifacts_and_labels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, out, _ = _run_cli(["convergence", self.project, self.project, "--label", "初版",
+                                     "--label", "复查", "--min-signal-mil", "5", "--out", tmp, "--json"])
+            self.assertEqual(code, 0, out)
+            self.assertNotIn(str(Path(tmp).name), out)
+            report = json.loads(out)
+            self.assertEqual(report["parameters"]["min_signal_mil"], 5)
+            self.assertEqual(report["snapshots"][1]["label"], "复查")
+            self.assertEqual(set(report["written_files"]), {"convergence.json", "convergence.md", "convergence.svg"})
+            for name in report["written_files"]:
+                data = (Path(tmp) / name).read_text(encoding="utf-8")
+                self.assertNotIn(Path(self.project).parents[1].name, data)
+
+    def test_report_metadata_and_digest(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "audit.html"
+            code, out, _ = _run_cli(["report", self.project, "--out", str(target), "--json"])
+            self.assertEqual(code, 0, out)
+            result = json.loads(out)
+            self.assertNotIn(Path(tmp).name, out)
+            self.assertFalse(result["visual_review_executed"])
+            self.assertEqual(result["out_file_name"], target.name)
+            self.assertEqual(result["bytes"], target.stat().st_size)
+            self.assertEqual(result["sha256"], hashlib.sha256(target.read_bytes()).hexdigest())
+
+    def test_invalid_snapshots_and_parameters(self):
+        for args in (["convergence", self.project],
+                     ["convergence", self.project, self.project, "--label", "only"],
+                     ["convergence", self.project, self.project, "--min-power-mil", "0"],
+                     ["report", self.project, "--out", "x.html", "--clearance-mil", "99"],
+                     ["report", self.project, "--out", "x.txt"]):
+            with self.subTest(args=args):
+                code, out, _ = _run_cli(args + ["--json"])
+                self.assertEqual(code, 2)
+                self.assertFalse(json.loads(out)["ok"])
+
+    def test_reports_protect_original_project(self):
+        import shutil
+        with tempfile.TemporaryDirectory() as tmp:
+            snapshot = Path(tmp) / "convergence.json"
+            data = json.dumps({"diagnostics": {"issues": []}})
+            snapshot.write_text(data, encoding="utf-8")
+            code, _, _ = _run_cli(["convergence", str(snapshot), self.project, "--out", tmp, "--json"])
+            self.assertEqual(code, 2)
+            self.assertEqual(snapshot.read_text(encoding="utf-8"), data)
+            project = shutil.copytree(self.project, Path(tmp) / "copy")
+            for args in (["convergence", str(project), self.project, "--out", str(project / "out")],
+                         ["report", str(project), "--out", str(project / "out/report.html")]):
+                code, out, _ = _run_cli(args + ["--json"])
+                self.assertEqual(code, 2, out)
+                self.assertNotIn(Path(tmp).name, out)
+                self.assertFalse((project / "out").exists())
+
+
 class TestUnifiedCli(unittest.TestCase):
     def test_invalid_widths(self):
         for command in ("analyze", "pcb-view"):

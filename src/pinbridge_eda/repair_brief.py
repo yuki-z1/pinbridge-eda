@@ -117,7 +117,7 @@ def _diagnostic_items(issues: list[dict[str, Any]], source: str) -> list[dict[st
             "source": source, "code": _text(advice["code"]),
             "targets": _strings(advice["highlight_targets"]),
             "message_zh": _text(advice["summary_zh"] or issue.get("message_zh")),
-            "fix_hint_zh": _text(advice["fix_hint_zh"]),
+            "fix_hint_zh": _text(issue.get("fix_hint_zh") or advice["fix_hint_zh"]),
         }
         # 通用诊断中的电源网示例不能当成其他信号网的改名指令。
         if item["code"] == "NET_CASE_MISMATCH" and "VCC_3V3" not in item["targets"]:

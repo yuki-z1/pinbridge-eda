@@ -5,7 +5,6 @@ import argparse
 import json
 import re
 import sys
-import tempfile
 import time
 from html import escape
 from pathlib import Path
@@ -17,6 +16,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.dont_write_bytecode = True
 
 from pinbridge_eda import hal_adapters
+from pinbridge_eda.convergence import _workspace, render_convergence_svg
 from pinbridge_eda.diff_engine import diff_projects
 from pinbridge_eda.firmware_gen import generate_firmware_bundle
 from pinbridge_eda.l4_pin_constraints import list_supported_l4_profiles
@@ -261,6 +261,23 @@ def repair_panel(fault, pcb):
 <div class="options">{"".join(buttons)}</div>{"".join(views)}</article>'''
 
 
+def trio_convergence():
+    # Published counts only. No source project or per-issue identities are embedded.
+    rounds = (("04 初版布线", 0, 1), ("04r1 改焊环回归", 1, 1),
+              ("04r3 修复间距", 0, 0), ("05 终版签核", 0, 0))
+    rows = [dict(label=label, p0_count=p0, p1_count=p1, total_issues=p0 + p1)
+            for label, p0, p1 in rounds]
+    svg = render_convergence_svg({"snapshots": rows, "transitions": []}, standalone=False)
+    counts = table(["轮次", "改版", "P0", "P1"],
+                   [(f"R{i}", label, str(p0), str(p1)) for i, (label, p0, p1) in enumerate(rounds, 1)],
+                   "trio-rounds")
+    return f"""<article class="trio">
+{title("TRIO 多轮返工收敛实证", "<samp>pinbridge convergence</samp>")}
+<p>第 2 轮改焊环后新增 1 项 P0。第 3 轮修复间距后，P0 与 P1 连续两轮为 0。</p>
+<div class="scroll">{svg}</div>{counts}
+<p>仅展示四轮脱敏静态计数。签核前仍需人工复核电气设计和原生 ERC/DRC。</p></article>"""
+
+
 def faulty_board(tmp, pcb_brief):
     sample = "02_faulty_diagnostics_board"
     result = generate_firmware_bundle(EXAMPLES / sample, tmp / "fault")
@@ -271,6 +288,7 @@ def faulty_board(tmp, pcb_brief):
     return f'''<article class="danger"><samp>{sample}</samp><h1>安全门禁已阻断</h1>
 <strong>仅输出 report.md · 未生成固件 · 严禁通电</strong><ul>{reasons}</ul></article>
 {repair_panel(build_repair_brief(result["analysis"]), pcb_brief)}
+{trio_convergence()}
 <article>{title("先修这三处")}
 <ol><li><b>恢复损坏的图纸记录</b><p>检查 {escape(Path(warning["file"]).name)} 第 {warning["line"]} 行。先备份，再从完好的工程重新导出，别直接删行。</p></li>
 <li><b>核对电源标签的大小写</b><p>确认 VCC_3V3 和 Vcc_3V3 应属于同一条电源网后，统一拼写，再高亮检查每个供电脚。</p></li>
@@ -667,6 +685,7 @@ li p{margin:4px 0}
 .marker:hover circle{fill:#ffc05055}
 footer{margin:30px auto 60px;border-top:1px solid var(--line);padding-top:24px}
 footer .row{margin-top:20px}
+.trio svg{display:block;width:100%;min-width:680px;max-height:390px}
 #notice{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#e8fff5;
  color:#0c2420;padding:12px 20px;border-radius:8px;z-index:2}
 @media(max-width:1000px){
@@ -873,6 +892,8 @@ aria-selected="{str(index == 0).lower()}" tabindex="{-1 if index else 0}">
 {"".join(panels)}</main>
 <footer><div class="actions"><a class="primary" href="{REPO}/releases/latest">Windows 免装便携包 · 11.3 MB ↗</a>
 <a href="{REPO}/blob/main/docs/KNOWN_LIMITATIONS.md">已知限制 ↗</a>
+<a href="https://jlc-ext.com/item/eda_wlpvltbk/pinbridge-eda-bridge">嘉立创扩展广场 ↗</a>
+<a href="https://www.bilibili.com/video/BV1Cu2KzWENK/">v0.3.0 实机演示 ↗</a>
 <a href="{REPO}">GitHub 仓库 ↗</a></div>
 <div class="row" id="quickstart"><h2>快速上手</h2>{copy_button("commands","复制命令")}</div>
 <p>第一行安装命令行工具。其余三行从源码重建展台，需要 PowerShell 7、Python 3.10+ 和 Git。</p>
@@ -880,7 +901,7 @@ aria-selected="{str(index == 0).lower()}" tabindex="{-1 if index else 0}">
 <div class="row"><h2>pinbridge doctor · 零弹窗离线诊断</h2>{copy_button("doctor-cmd","复制命令")}</div>
 <p>在仓库根目录设置 PYTHONPATH=src 后运行。零第三方依赖，仅静态检查可选工具链与 MCP stdio 能力，不拉起 lceda-pro 客户端。</p>
 {code("python -m pinbridge_eda doctor --json","doctor-cmd")}
-<p>v0.2.1 开发快照 · 四大模块拆分完成 · topology/、web/services/、firmware/、web/static/app*.js（8 模块）</p>
+<p>v0.3.0 开发快照 · 接口审计、收敛追踪与离线 HTML 签核报告 · topology/、web/services/、firmware/、web/static/app*.js（9 模块）</p>
 <p>6 套公开样例 · {snapshot[1]} 个模块 · {snapshot[2]} 项单测 · 离线原理图 SVG 渲染 · pinbridge doctor · Diff 6 桶统计 · L4 规则库覆盖 {len(list_supported_l4_profiles())} 个 MCU 家族/子系</p>
 <p>运行 <code>analyze --compact --json</code> 可查看与 MCP 一致的 <code>l4_summary</code>。引脚复用与耐压请按具体料号复核。</p>
 <p>本页展示公开样例的构建快照，交互全部在浏览器内完成。外部链接需联网。</p></footer>
@@ -894,7 +915,7 @@ def main():
     parser.add_argument("--output-dir", "--output", type=Path, default=ROOT / "site")
     args = parser.parse_args()
     start = time.perf_counter()
-    with tempfile.TemporaryDirectory(prefix="pinbridge-pages-") as tmp:
+    with _workspace() as tmp:
         html = page(Path(tmp))
     require(not re.search(r"(?i)\b[a-z]:[\\/]|appdata|pinbridge_archive|/(?:home|users|tmp)/|"
                           r"sk-[\w-]{16,}|(?:api[_-]?key|authorization)\W+[\w-]{12,}", html),

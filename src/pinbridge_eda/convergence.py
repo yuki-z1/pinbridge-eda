@@ -80,7 +80,11 @@ def _project(path: Path):
     if path.suffix.lower() == ".epru":
         stream = path.read_text("utf-8")
     else:
-        with zipfile.ZipFile(path) as archive:
+        try:
+            archive = zipfile.ZipFile(path)
+        except zipfile.BadZipFile as exc:
+            raise ValueError("工程压缩包损坏或格式无效") from exc
+        with archive:
             data, info = loader._validate_epro2_archive(archive)
             stream = loader._read_zip_member_bounded(
                 archive, data, loader.MAX_EPRO2_SINGLE_FILE_BYTES).decode("utf-8")
@@ -215,17 +219,23 @@ def analyze_convergence(snapshots, *, min_power_mil=DEFAULT_MIN_POWER_MIL, min_s
         start = time.perf_counter()
         name, brief, compact = _saved(path) if kind == "json" else _inspect(path, parameters)
         project_name = project_name or (_clean(_safe_basename(str(name))) if name else "")
-        p0 = [_normalize(item, "P0") for item in brief["p0_blockers"]]
-        p1 = [_normalize(item, "P1") for item in brief["p1_warnings"]]
-        size = len(json.dumps(compact, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-        rows.append(dict(index=index, label=_clean(label or path.stem) or f"R{index}",
-                         source_kind=kind, p0_count=len(p0), p1_count=len(p1),
-                         total_issues=len(p0) + len(p1),
-                         status="blocked" if p0 else "warning_only" if p1 else "pass",
-                         ready_for_firmware=not p0 and brief.get("ready_for_firmware") is True,
-                         compact_bytes=size, elapsed_ms=round((time.perf_counter() - start) * 1000, 3),
-                         p0_items=p0, p1_items=p1))
+        rows.append(_snapshot_row(brief, compact, index=index, label=label or path.stem,
+                                  kind=kind, elapsed_ms=(time.perf_counter() - start) * 1000))
+    return _build_ledger(project_name, rows, parameters)
 
+
+def _snapshot_row(brief, compact, *, index, label, kind, elapsed_ms):
+    p0 = [_normalize(item, "P0") for item in brief["p0_blockers"]]
+    p1 = [_normalize(item, "P1") for item in brief["p1_warnings"]]
+    size = len(json.dumps(compact, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    return dict(index=index, label=_clean(label) or f"R{index}", source_kind=kind,
+                p0_count=len(p0), p1_count=len(p1), total_issues=len(p0) + len(p1),
+                status="blocked" if p0 else "warning_only" if p1 else "pass",
+                ready_for_firmware=not p0 and brief.get("ready_for_firmware") is True,
+                compact_bytes=size, elapsed_ms=round(elapsed_ms, 3), p0_items=p0, p1_items=p1)
+
+
+def _build_ledger(project_name, rows, parameters, *, standalone=True):
     steps = [_transition(a, b) for a, b in zip(rows, rows[1:])]
     summary = dict(initial_p0=rows[0]["p0_count"], initial_p1=rows[0]["p1_count"],
                    final_p0=rows[-1]["p0_count"], final_p1=rows[-1]["p1_count"],
@@ -238,7 +248,7 @@ def analyze_convergence(snapshots, *, min_power_mil=DEFAULT_MIN_POWER_MIL, min_s
                   snapshot_count=len(rows), parameters=parameters, snapshots=rows, transitions=steps,
                   summary=summary, converged=rows[-1]["total_issues"] == 0, disclaimer_zh=_DISCLAIMER)
     report["markdown"] = render_convergence_markdown(report)
-    report["svg"] = render_convergence_svg(report)
+    report["svg"] = render_convergence_svg(report, standalone=standalone)
     return report
 
 

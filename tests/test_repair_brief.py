@@ -33,6 +33,38 @@ ESP = EXAMPLES / "06_esp32_strapping_demo"
 
 
 class RepairBriefTests(unittest.TestCase):
+    def test_interface_overlap_in_project_analysis(self):
+        old = [{"code": code, "severity": "warning", "targets": [target], "message": code}
+               for code, target in (("I2C_MISSING_PULLUP", "SCL"), ("TYPEC_CC_PULLDOWN_VALUE", "J1"),
+                                    ("TYPEC_CC_MISSING_PULLDOWN", "J2"))]
+        findings = [dict(code="I2C_PULLUP_MISSING", severity="warning", targets=nets, message="SCL")
+                    for nets in (["SCL"], ["SCL", "SDA"])]
+        findings.extend(dict(code="USBC_CC_RESISTOR_ISSUE", targets=[ref], severity="warning", message=msg)
+                        for ref, msg in (("J1", "缺失"), ("J2", "阻值"), ("J1", "短接"), ("J2", "共用")))
+        module = "pinbridge_eda.topology.project_analysis."
+        with patch(module + "run_schematic_diagnostics", return_value={"issues": old}), \
+             patch(module + "run_interface_checks", return_value=findings):
+            result = analyze_project(NORMAL)["diagnostics"]
+        self.assertEqual(result["issue_count"], 6)
+        self.assertEqual(result["issues"][3]["targets"], ["SDA"])
+        self.assertNotIn("SCL", result["issues"][3]["message"])
+        self.assertEqual([i["message"] for i in result["issues"][4:]], ["短接", "共用"])
+
+    def test_interface_advice_and_p1(self):
+        codes = ("USBC_CC_RESISTOR_ISSUE", "I2C_PULLUP_MISSING", "XTAL_LOAD_CAP_ISSUE",
+                 "REGULATOR_DECOUPLING_MISSING")
+        issues = [dict(code=c, severity="warning") for c in codes]
+        for hint in ("", "按本板配置核对"):
+            for issue in issues:
+                issue["fix_hint_zh"] = hint
+            brief = build_repair_brief({"component_count": 2, "diagnostics": {"issues": issues}})
+            self.assertEqual((brief["p0_count"], brief["p1_count"]), (0, 4))
+            for item in brief["p1_warnings"]:
+                self.assertTrue(item["message_zh"])
+                self.assertTrue(item["fix_hint_zh"])
+                if hint:
+                    self.assertEqual(item["fix_hint_zh"], hint)
+
     def test_normal_and_top_level_contract(self):
         rb = build_repair_brief(analyze_project(NORMAL))
         self.assertEqual(set(rb), {"status", "ready_for_firmware", "p0_count", "p1_count",
