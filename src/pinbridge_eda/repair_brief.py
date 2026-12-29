@@ -24,6 +24,7 @@ _SCH_LAYOUT_HINTS = {
 _PCB_DEEP_HINTS = {
     "PCB_CLEARANCE_RISK": "核对异网焊盘与走线，移开冲突铜箔或改层，按板厂间距规则重跑原生 DRC。",
     "PCB_EDGE_CLEARANCE": "复核板框、开槽与机械公差，按板厂要求为焊盘和过孔留出退让距离。",
+    "PCB_SIGNAL_TRACE_THIN": "复核板厂最小线宽与阻抗要求，加宽信号线局部细段并复查间距。",
     "PCB_POWER_TRACE_THIN": "按电流、铜厚和温升复核载流能力，必要时加宽电源或地线并检查回流路径。",
     "PCB_DECOUPLING_TOO_FAR": "确认电容服务的器件，将主控去耦电容靠近对应电源脚，缩短供电与回流环路。",
     "PCB_CRYSTAL_TOO_FAR": "将晶振与负载电容靠近主控时钟脚，缩短走线并避开干扰源。",

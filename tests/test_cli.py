@@ -35,6 +35,15 @@ def _run_cli(argv: list[str]) -> tuple[int, str, str]:
 
 
 class TestUnifiedCli(unittest.TestCase):
+    def test_invalid_widths(self):
+        for command in ("analyze", "pcb-view"):
+            extra = ["--out-dir", "outputs"] if command == "pcb-view" else []
+            for flag in ("--min-power-mil", "--min-signal-mil"):
+                code, out, _ = _run_cli([command, ".", *extra, flag, "101", "--json"])
+                self.assertEqual(code, 2)
+                self.assertIn(flag[2:].replace("-", "_"), json.loads(out)["error"])
+
+
     def test_generate_json_storage_errors(self):
         from pinbridge_eda.firmware_gen import FirmwareStorageError
 

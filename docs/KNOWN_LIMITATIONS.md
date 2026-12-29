@@ -46,8 +46,14 @@ ESP32-H2 的 GPIO2 在[旧版 ESP-IDF 文档](https://docs.espressif.com/project
 
 STM32、GD32、AT32、CH32V、MSPM0 的 5 V 外部上拉提醒依赖 `drive_hints`。请按封装、供电域和工作模式核对耐压标记及掉电倒灌风险，尤其注意 STM32H7 的 FT/TT/TT_a 与 VDD 域。没有告警也不能推定耐压。
 
-当前[全量回归](acceptance_matrix.md)共 822 项单测，具体料号和实板验证范围仍以上述记录为准。
+当前[全量回归](acceptance_matrix.md)共 839 项单测，具体料号和实板验证范围仍以上述记录为准。
 
 ## 多模型评测如何计数
 
 路径 A 只统计获授权的标准按量 API 评测。路径 B 单独记录编程宿主、样例和交互式验证结果。两条路径严格分账，厂商数、Pass@1、Token 成本与排名均不混算。模型生成的固件按草稿交付，仍需人工审图和目标板验证。
+
+## 可选线宽与目标编译检查
+
+`pcb-view` 和 `analyze --pcb-view-dir outputs/pcb` 支持 `--min-power-mil`（默认 8）和 `--min-signal-mil`（默认关闭），范围均为 0.5–100 mil。启用信号检查后，`PCB_SIGNAL_TRACE_THIN` 按网络和板面汇总为 P1，定位最窄段。MCP 和 Web 使用同名下划线参数。
+
+`verify --target-compile` 按 `--hal` 或主控型号选工具链，优先编译 `--hal-source`，否则编译 `--source`。单独查看 `target_compile.status`。缺工具链或 SDK 头文件不阻断宿主校验，编译错误会阻断。目标对象编译通过仍需核对芯片配置、链接和实板行为。

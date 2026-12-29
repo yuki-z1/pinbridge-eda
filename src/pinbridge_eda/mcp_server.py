@@ -23,7 +23,8 @@ from pinbridge_eda.firmware_gen import (
 )
 from pinbridge_eda.hal_adapters import SUPPORTED_HAL_TARGETS
 from pinbridge_eda.l4_pin_constraints import evaluate_l4_pin_constraints
-from pinbridge_eda.pcb_deep_rules import DEFAULT_CLEARANCE_MIL, validate_clearance_mil
+from pinbridge_eda.pcb_deep_rules import (
+    validate_clearance_mil, validate_min_power_mil, validate_min_signal_mil)
 from pinbridge_eda.pcb_layout import inspect_and_render_pcb_layout
 from pinbridge_eda.repair_brief import build_repair_brief
 from pinbridge_eda.sch_render import inspect_and_render_schematic
@@ -178,6 +179,8 @@ def _tool_definitions() -> list[dict[str, Any]]:
                     "mcu": {"type": "string", "description": "可选手动指定主控位号"},
                     "board": {"type": "string", "description": "多板工程中可选板名"},
                     "sch_view_dir": {"type": "string", "description": "可选隔离输出目录，传入时渲染原理图 SVG"},
+                    "min_power_mil": {"type": "number", "minimum": 0.5, "maximum": 100.0},
+                    "min_signal_mil": {"type": "number", "minimum": 0.5, "maximum": 100.0},
                     "clearance_mil": {"type": "number", "minimum": 0.5, "maximum": 50.0,
                                       "description": "指定最小铜间距并附加只读 PCB 初筛结果"},
                     "include_repair_brief": {
@@ -234,6 +237,8 @@ def _tool_definitions() -> list[dict[str, Any]]:
                     "out_dir": {"type": "string"},
                     "board": {"type": "string"},
                     "max_crops": {"type": "integer", "minimum": 1, "maximum": 32, "default": 8},
+                    "min_power_mil": {"type": "number", "minimum": 0.5, "maximum": 100.0},
+                    "min_signal_mil": {"type": "number", "minimum": 0.5, "maximum": 100.0},
                     "clearance_mil": {"type": "number", "minimum": 0.5, "maximum": 50.0},
                 },
                 "required": ["project_path", "out_dir"],
@@ -408,15 +413,18 @@ def _build_diff_buckets(diff_res: dict[str, Any]) -> dict[str, int]:
     }
 
 
-def _opt_clearance_mil(args: dict[str, Any]) -> float | None:
-    if "clearance_mil" not in args:
-        return None
-    if args["clearance_mil"] is None:
-        raise McpProtocolError(JSONRPC_INVALID_PARAMS, "clearance_mil 必须为数值")
-    try:
-        return validate_clearance_mil(args["clearance_mil"])
-    except ValueError as exc:
-        raise McpProtocolError(JSONRPC_INVALID_PARAMS, str(exc)) from None
+def _pcb_rules(args: dict[str, Any]) -> dict[str, float]:
+    rules = {}
+    for key, validate in (("clearance_mil", validate_clearance_mil), ("min_power_mil", validate_min_power_mil),
+                          ("min_signal_mil", validate_min_signal_mil)):
+        if key in args:
+            if args[key] is None:
+                raise McpProtocolError(JSONRPC_INVALID_PARAMS, f"{key} 必须为数值")
+            try:
+                rules[key] = validate(args[key])
+            except ValueError as exc:
+                raise McpProtocolError(JSONRPC_INVALID_PARAMS, str(exc)) from None
+    return rules
 
 
 def _opt_bool(args: dict[str, Any], key: str) -> bool:
@@ -447,7 +455,7 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             mcu = _opt_str(args, "mcu")
             board = _opt_str(args, "board")
             include_repair_brief = _opt_bool(args, "include_repair_brief")
-            clearance = _opt_clearance_mil(args)
+            rules = _pcb_rules(args)
             analysis = analyze_project(
                 proj,
                 mcu_designator=mcu,
@@ -462,9 +470,9 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 "l4_constraints": l4,
                 "l4_summary": _build_l4_summary(l4),
             }
-            if clearance is not None:
+            if rules:
                 payload["layout_check"] = inspect_and_render_pcb_layout(
-                    proj, out_dir=None, board=board, analysis=analysis, clearance_mil=clearance
+                    proj, out_dir=None, board=board, analysis=analysis, **rules
                 )
             if include_repair_brief:
                 payload["repair_brief"] = build_repair_brief(
@@ -554,7 +562,7 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             return {**res, "markdown_summary": render_diff_markdown(res), "diff_buckets": _build_diff_buckets(res)}
 
         if name == "pinbridge_pcb_view":
-            clearance = _opt_clearance_mil(args)
+            rules = _pcb_rules(args)
             proj = _validate_raw_path_arg(args.get("project_path"), "project_path")
             out_dir = _enforce_isolated_out_dir(args.get("out_dir"), [proj])
             max_crops = args.get("max_crops", 8)
@@ -563,7 +571,7 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             try:
                 _guard_pcb_outputs(out_dir, max_crops)
                 return inspect_and_render_pcb_layout(proj, out_dir, board=_opt_str(args, "board"),
-                                                     max_crops=max_crops, clearance_mil=clearance or DEFAULT_CLEARANCE_MIL)
+                                                     max_crops=max_crops, **rules)
             except PermissionError as exc:
                 raise McpProtocolError(JSONRPC_INVALID_PARAMS, str(exc),
                                        {"code": "READONLY_PROJECT_GUARD_VIOLATION"}) from None

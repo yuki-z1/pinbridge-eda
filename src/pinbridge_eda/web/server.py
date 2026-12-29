@@ -218,6 +218,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     live=bool(body.get("live", False)),
                     session_id=body.get("session_id") or None,
                     clearance_mil=body.get("clearance_mil"),
+                    min_power_mil=body.get("min_power_mil"),
+                    min_signal_mil=body.get("min_signal_mil"),
                 )
                 self._send_json(HTTPStatus.OK, res)
             elif route == "/api/generate":
@@ -274,6 +276,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     str(body.get("project_path") or ""),
                     kind="pcb" if route == "/api/pcb/view" else str(body.get("kind") or "sch"),
                     clearance_mil=body.get("clearance_mil"),
+                    min_power_mil=body.get("min_power_mil"),
+                    min_signal_mil=body.get("min_signal_mil"),
                 )
                 self._send_json(HTTPStatus.OK, res)
             elif route == "/api/models":

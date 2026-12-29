@@ -220,3 +220,11 @@ description: >-
 
 - 探测到本机缺少可选组件（如 C 编译器 `sdcc`/`gcc`/`clang` 或嘉立创客户端 `lceda-pro` CLI）时，**MUST NOT** 擅自下载/安装，也 **MUST NOT** 中断离线核心主流程。
 - **MUST** 先用简洁人话告知用户「缺什么、装了多什么能力、不装也能跑完离线体检与代码生成」（如：缺 C 编译器时仍可跑静态语法核对，Windows 如需本机 C 编译器校验可运行 `setup_tools\一键安装_C编译器_SDCC.bat`），由用户自行决定安装或跳过。
+
+### 离线可选检查
+
+沿用上文零依赖 `python -m pinbridge_eda` 前缀，只读工程，输出置于工程外。
+
+- `sch-view project --out-dir outputs/sch --json` 导出逐页 SVG。`review-pack project --out-dir outputs/review --json` 导出脱敏双图包。生成图片后仍须看图复核。
+- `pcb-view project --out-dir outputs/pcb --clearance-mil 4.5 --min-power-mil 8 --min-signal-mil 6 --json`。间距范围 0.5–50 mil，线宽范围 0.5–100 mil，默认电源 8、信号关闭。`analyze --pcb-view-dir outputs/pcb` 同样支持这三项。
+- `verify project --header outputs/board_pins.h --source outputs/bringup_test.c --target-compile --json` 可用 `--hal` 指定目标，提供 `--hal-source` 时优先编译该文件。单独记录 `target_compile.status`，缺工具链或 SDK 时不得声称已完成目标编译。编译失败停止交付。
