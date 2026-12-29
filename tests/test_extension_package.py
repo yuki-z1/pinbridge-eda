@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import importlib.util
 import json
 import re
@@ -26,7 +27,8 @@ ENTRY = EXT / "dist/index.js"
 PANEL = EXT / "iframe/index.html"
 PACKER = EXT / "pack_eext.py"
 FILES = ["BRIDGE_CONTRACT.md", "CHANGELOG.md", "LICENSE", "README.md", "dist/index.js", "extension.json",
-         "iframe/index.html", "images/logo.png", "images/logo.svg"]
+         "iframe/index.html", "images/demo_check_hal.gif", "images/demo_panel.png", "images/demo_pcb_zoom.gif",
+         "images/logo.png", "images/logo.svg"]
 ACTIONS = {"openLocalWorkbench", "inspectCurrentProject", "copyRepairBrief",
            "highlightConflictComponents", "runNativeDrcCheck", "showAboutPinBridge"}
 
@@ -605,10 +607,13 @@ class TestExtension(unittest.TestCase):
             self.assertNotIn(stale, readme)
         self.assertEqual(len(re.findall(r"^\d\. ", readme, re.M)), 3)
         contract = (EXT / "BRIDGE_CONTRACT.md").read_text(encoding="utf-8")
-        for term in ("hostAdapter", "createEasyEdaHostAdapter", "runNativeDrcCheck", "9 项打包白名单", "CHANGELOG.md", "LICENSE"):
+        for media in packer.DEMO_MEDIA:
+            self.assertRegex(readme, rf"!\[[^\]\n]+\]\(\./{re.escape(media)}\)")
+            self.assertIn(media, contract)
+        for term in ("hostAdapter", "createEasyEdaHostAdapter", "runNativeDrcCheck", "12 项打包白名单", "CHANGELOG.md", "LICENSE"):
             self.assertIn(term, contract)
         changelog = (EXT / "CHANGELOG.md").read_text(encoding="utf-8")
-        for term in ("0.2.1", "V4.1.140"):
+        for term in ("0.2.1", "V4.1.140", "功能演示图与 GIF 动图"):
             self.assertIn(term, changelog)
         self.assertEqual((EXT / "LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
         for text in (readme, contract, changelog):
@@ -763,28 +768,76 @@ class TestPackage(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "本机路径|凭据"):
                     packer.validate_extension_dir(self.ext)
 
+    def test_demo_image_references_required(self):
+        path = self.ext / "README.md"
+        original = path.read_text(encoding="utf-8")
+        for media in packer.DEMO_MEDIA:
+            for replacement in (f"]({media})", f"] https://example.invalid/./{media}"):
+                path.write_text(original.replace(f"](./{media})", replacement), encoding="utf-8")
+                with self.subTest(media=media, replacement=replacement), self.assertRaisesRegex(ValueError, "README"):
+                    packer.validate_extension_dir(self.ext)
+
+    def test_invalid_demo_png(self):
+        path = self.ext / "images/demo_panel.png"
+        raw = path.read_bytes()
+        for width, height in ((399, 300), (400, 299), (4097, 300)):
+            header = raw[12:16] + struct.pack(">II", width, height) + raw[24:29]
+            path.write_bytes(raw[:12] + header + struct.pack(">I", zlib.crc32(header)) + raw[33:])
+            with self.subTest(width=width, height=height), self.assertRaisesRegex(ValueError, "尺寸"):
+                packer.validate_extension_dir(self.ext)
+        for bad in (b"?" + raw[1:], raw[:-12], raw[:29] + bytes(4) + raw[33:]):
+            path.write_bytes(bad)
+            with self.assertRaisesRegex(ValueError, "PNG"):
+                packer.validate_extension_dir(self.ext)
+
+    def test_invalid_demo_gifs(self):
+        for name in ("images/demo_check_hal.gif", "images/demo_pcb_zoom.gif"):
+            path = self.ext / name
+            raw = path.read_bytes()
+            for bad in (b"?" + raw[1:], raw[:-1], raw[:6] + bytes(2) + raw[8:],
+                        raw[:8] + bytes(2) + raw[10:], raw[:6] + b"\x01\x10" + raw[8:]):
+                path.write_bytes(bad)
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, "GIF"):
+                    packer.validate_extension_dir(self.ext)
+            path.write_bytes(raw)
+
+    def test_demo_size_limit(self):
+        for name in packer.DEMO_MEDIA:
+            path = self.ext / name
+            with path.open("ab") as stream:
+                stream.truncate(5 * 1024**2)
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "5 MiB"):
+                packer.validate_extension_dir(self.ext)
+            shutil.copyfile(EXT / name, path)
+
     def test_outside_extension_and_suffix_required(self):
         for out in (self.repo / "invalid.eext", self.ext / "invalid.eext", self.ext / "nested/invalid.eext",
                     self.temp / "invalid.zip", self.temp / "invalid.eext.zip"):
             with self.subTest(name=out.name), self.assertRaisesRegex(ValueError, "--out"):
                 packer.pack_extension(self.ext, out)
             self.assertFalse(out.exists())
-        (self.ext / "dist/leftover.eext").touch()
-        with self.assertRaisesRegex(ValueError, "残留"):
-            packer.validate_extension_dir(self.ext)
-        (self.ext / "dist/leftover.eext").unlink()
-        (self.repo / "leftover.EEXT").touch()
-        with self.assertRaisesRegex(ValueError, "残留"):
-            packer.validate_extension_dir(self.ext)
+        for leftover in (self.ext / "dist/leftover.eext", self.repo / "leftover.EEXT"):
+            with patch.object(Path, "rglob", lambda folder, pattern: [leftover] if leftover.is_relative_to(folder) else []):
+                with self.assertRaisesRegex(ValueError, "残留"):
+                    packer.validate_extension_dir(self.ext)
+
+    @staticmethod
+    def redirect_archive():
+        # Exercise the atomic write without creating an .eext inside the real worktree.
+        replace = Path.replace
+        return patch.object(Path, "replace", lambda staging, out: replace(staging, out.with_suffix(".zip")))
 
     def test_deterministic_whitelist_only(self):
         (self.ext / "extra.txt").write_text("exclude", encoding="utf-8")
         out = self.temp / "release/first.eext"
-        first = packer.pack_extension(self.ext, out)
-        second = packer.pack_extension(self.ext, self.temp / "second.eext")
+        with self.redirect_archive():
+            first = packer.pack_extension(self.ext, out)
+            second = packer.pack_extension(self.ext, self.temp / "second.eext")
+        self.assertEqual(first["archive_path"], str(out))
+        out = out.with_suffix(".zip")
+        self.assertEqual(out.read_bytes(), (self.temp / "second.zip").read_bytes())
         self.assertEqual(first["sha256"], second["sha256"])
         self.assertEqual(first["sha256"], hashlib.sha256(out.read_bytes()).hexdigest())
-        self.assertEqual(first["archive_path"], str(out))
         self.assertEqual(first["size_bytes"], out.stat().st_size)
         self.assertEqual(first["files"], FILES)
         self.assertEqual(first["warnings"], [])
@@ -797,10 +850,11 @@ class TestPackage(unittest.TestCase):
                 self.assertEqual(item.date_time, (2026, 1, 1, 0, 0, 0))
                 self.assertEqual(item.compress_type, zipfile.ZIP_DEFLATED)
                 content = archive.read(item)
-                if item.filename.endswith(".png"):
+                if item.filename.endswith((".png", ".gif")):
                     self.assertEqual(content, (EXT / item.filename).read_bytes())
                     continue
                 text = content.decode("utf-8")
+                self.assertEqual(text, (EXT / item.filename).read_text(encoding="utf-8"))
                 self.assertNotIn("\r", text)
                 self.assertNotRegex(text, r"(?i)\b[a-z]:[\\/]|[\\/](home|users)[\\/]|app[d]ata|file:[/]{2}")
                 self.assertNotRegex(text, r"(?i)BEGIN .*PRIVATE KEY|sk-[\w-]{12,}|api_key\s*=")
@@ -808,7 +862,13 @@ class TestPackage(unittest.TestCase):
     def test_cli_json_and_failures(self):
         args = [sys.executable, str(self.ext / PACKER.name), "--ext-dir", str(self.ext),
                 "--pyproject", str(PROJECT), "--json"]
-        for options, code in [(["--check-only"], 0), (["--out", str(self.temp / "cli.eext")], 0),
+        with (self.redirect_archive(), patch.object(sys, "stdout", io.StringIO()) as stdout,
+              patch.object(sys, "argv", args[1:] + ["--out", str(self.temp / "cli.eext")])):
+            self.assertEqual(packer.main(), 0)
+            report = json.loads(stdout.getvalue())
+            self.assertTrue(report["ok"])
+            self.assertEqual(report["sha256"], hashlib.sha256((self.temp / "cli.zip").read_bytes()).hexdigest())
+        for options, code in [(["--check-only"], 0),
                               (["--out", str(self.ext / "forbidden.eext")], 1)]:
             run = subprocess.run(args + options, capture_output=True, timeout=15)
             self.assertEqual(run.returncode, code, run.stderr)
