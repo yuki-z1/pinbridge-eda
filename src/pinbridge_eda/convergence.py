@@ -5,8 +5,11 @@ import json
 import os
 import re
 import shutil
+import stat
+import struct
 import tempfile
 import time
+import unicodedata
 import zipfile
 from collections import Counter
 from contextlib import contextmanager
@@ -27,6 +30,8 @@ from .repair_brief import _safe_basename, _sanitize_text, build_repair_brief
 from .topology_engine import analyze_project
 
 _ARCHIVES = {".epro2", ".epru", ".zip"}
+_MAX_PLAIN_ZIP_ENTRIES = 512
+_MAX_PLAIN_ZIP_BYTES = loader.MAX_EPRO2_ARCHIVE_BYTES
 _DISCLAIMER = "收敛仅表示末轮静态问题清零，不能替代原厂数据手册核验、原生 ERC/DRC 与人工通电审查。"
 
 
@@ -34,7 +39,7 @@ def _clean(value: Any) -> str:
     if value is None:
         return ""
     text = re.sub(r"[\x00-\x1f\ud800-\udfff\ufffe\uffff]", " ", str(value))
-    text = re.sub(r"(?i)pinbridge_epro2_[\w.-]*", "[临时目录]", text)
+    text = re.sub(r"(?i)pinbridge_epro2_[\w.-]*|pb-[0-9a-f]{32}", "[临时目录]", text)
     text = _sanitize_text(text)
     return re.sub(r"(?i)file://\S*|[a-z]:[/\\]\S*|\\\\\S*|(?<![\w/<])/(?!\s)[^\s]+",
                   "[路径]", text)
@@ -62,41 +67,124 @@ def _workspace():
         shutil.rmtree(stage)
 
 
+def _extract_eprj3_zip(archive: zipfile.ZipFile, stage: Path) -> Path:
+    """Safely extract a plain .zip containing exactly one top-level or single-nested .eprj3 project."""
+    infos = archive.infolist()
+    if len(infos) > _MAX_PLAIN_ZIP_ENTRIES:
+        raise ValueError("普通 ZIP 归档成员数超过安全上限")
+
+    loader._validate_raw_zip_names(archive, infos)
+    seen_names: set[str] = set()
+    eprj3_candidates: list[list[str]] = []
+    entries: list[tuple[zipfile.ZipInfo, list[str]]] = []
+    total_declared = 0
+
+    for info in infos:
+        loader._validate_zip_entry_name(info.filename)
+        unix_mode = info.external_attr >> 16
+        if (stat.S_ISLNK(unix_mode) or stat.S_ISFIFO(unix_mode) or stat.S_ISCHR(unix_mode)
+                or stat.S_ISBLK(unix_mode) or stat.S_ISSOCK(unix_mode)):
+            raise ValueError("普通 ZIP 归档包含非法链接或特殊文件条目，已拒绝解包")
+        if info.flag_bits & 0x1:
+            raise ValueError("普通 ZIP 归档已加密，暂不支持直接解包")
+
+        parts = [p for p in info.filename.replace("\\", "/").split("/") if p not in ("", ".")]
+        if not parts or parts[0].lower() == "__macosx":
+            continue
+        key = "/".join(parts).lower()
+        if key in seen_names:
+            raise ValueError("普通 ZIP 归档包含重复路径条目")
+        seen_names.add(key)
+
+        if info.is_dir():
+            continue
+
+        uncompressed = int(info.file_size or 0)
+        compressed = int(info.compress_size or 0)
+        total_declared += uncompressed
+        if uncompressed > _MAX_PLAIN_ZIP_BYTES or total_declared > _MAX_PLAIN_ZIP_BYTES:
+            raise ValueError("普通 ZIP 归档解压体积超过安全上限")
+        if uncompressed >= loader._RATIO_CHECK_MIN_UNCOMPRESSED_BYTES:
+            if compressed <= 0 or (uncompressed / float(compressed)) > loader.MAX_EPRO2_COMPRESSION_RATIO:
+                raise ValueError("普通 ZIP 归档压缩比异常，已拒绝解包")
+
+        if parts[-1].lower().endswith(".eprj3"):
+            eprj3_candidates.append(parts)
+        entries.append((info, parts))
+
+    if len(eprj3_candidates) != 1 or len(eprj3_candidates[0]) not in (1, 2):
+        raise ValueError("普通 ZIP 归档既非 .epro2 工程包，也不包含唯一的顶层或单层 .eprj3 工程索引")
+
+    extract_root = stage / "project"
+    extract_root.mkdir(parents=True, exist_ok=True)
+    extract_resolved = extract_root.resolve()
+    total_written = 0
+
+    for info, parts in entries:
+        remaining = _MAX_PLAIN_ZIP_BYTES - total_written
+        if remaining < 0:
+            raise ValueError("普通 ZIP 归档解压体积超过安全上限")
+        data = loader._read_zip_member_bounded(archive, info, remaining)
+        total_written += len(data)
+        dest = (extract_root / Path(*parts)).resolve()
+        try:
+            dest.relative_to(extract_resolved)
+        except ValueError as exc:
+            raise ValueError("普通 ZIP 归档条目试图越界写入，已拒绝解包") from exc
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+
+    eprj3_parts = eprj3_candidates[0]
+    return extract_root if len(eprj3_parts) == 1 else extract_root / eprj3_parts[0]
+
+
 @contextmanager
 def _project(path: Path):
     if path.is_dir() or path.suffix.lower() not in _ARCHIVES:
         yield path
         return
-    if os.name != "nt":
-        # The loader validates ZIP contents independently of the extension.
-        with loader.open_epro2_as_eprj3_dir(path) as root:
+
+    # Cross-platform unified validation and bounded extraction stage.
+    if path.stat().st_size > loader.MAX_EPRO2_ARCHIVE_BYTES:
+        raise ValueError("工程包超过大小限制")
+    suffix = path.suffix.lower()
+    meta: dict[str, Any] = {}
+    if suffix == ".epru":
+        try:
+            stream = path.read_text("utf-8")
+        except (UnicodeDecodeError, OSError) as exc:
+            raise ValueError("工程数据流编码或读取失败") from exc
+        with _workspace() as stage:
+            root = stage / "project"
+            loader.unpack_epru_text_to_eprj3_dir(stream, root, project_meta_override=meta,
+                                                 default_name=path.stem)
             yield root
         return
 
-    # Reuse the loader's archive limits and parser with a Windows-safe stage.
-    if path.stat().st_size > loader.MAX_EPRO2_ARCHIVE_BYTES:
-        raise ValueError("工程包超过大小限制")
-    meta = {}
-    if path.suffix.lower() == ".epru":
-        stream = path.read_text("utf-8")
-    else:
+    try:
+        archive = zipfile.ZipFile(path, "r")
+    except (zipfile.BadZipFile, EOFError, OSError, struct.error) as exc:
+        raise ValueError("工程压缩包损坏或格式无效") from exc
+    with archive:
         try:
-            archive = zipfile.ZipFile(path)
-        except zipfile.BadZipFile as exc:
-            raise ValueError("工程压缩包损坏或格式无效") from exc
-        with archive:
             data, info = loader._validate_epro2_archive(archive)
-            stream = loader._read_zip_member_bounded(
-                archive, data, loader.MAX_EPRO2_SINGLE_FILE_BYTES).decode("utf-8")
-            if info:
-                value = loader._load_json(loader._read_zip_member_bounded(
-                    archive, info, 4 * 1024 * 1024).decode("utf-8"))
-                if isinstance(value, dict):
-                    meta = value
+        except loader.Epro2FormatError as exc:
+            if suffix == ".zip" and exc.code == "EPRO2_MISSING_EPRU":
+                with _workspace() as stage:
+                    yield _extract_eprj3_zip(archive, stage)
+                return
+            raise
+        stream = loader._read_zip_member_bounded(
+            archive, data, loader.MAX_EPRO2_SINGLE_FILE_BYTES).decode("utf-8")
+        if info:
+            value = loader._load_json(loader._read_zip_member_bounded(
+                archive, info, 4 * 1024 * 1024).decode("utf-8"))
+            if isinstance(value, dict):
+                meta = value
     with _workspace() as stage:
         root = stage / "project"
         loader.unpack_epru_text_to_eprj3_dir(stream, root, project_meta_override=meta,
-                                            default_name=path.stem)
+                                             default_name=path.stem)
         yield root
 
 
@@ -252,15 +340,87 @@ def _build_ledger(project_name, rows, parameters, *, standalone=True):
     return report
 
 
+def _char_visual_width(ch: str) -> int:
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
+def _text_visual_width(text: str) -> int:
+    return sum(_char_visual_width(ch) for ch in text)
+
+
+def _truncate_visual(text: str, max_units: int) -> str:
+    if _text_visual_width(text) <= max_units:
+        return text
+    budget = max(0, max_units - 2)
+    out: list[str] = []
+    used = 0
+    for ch in text:
+        w = _char_visual_width(ch)
+        if used + w > budget:
+            break
+        out.append(ch)
+        used += w
+    return "".join(out) + "…"
+
+
+def _wrap_svg_label(raw: Any, max_units: int = 13) -> list[str]:
+    label = re.sub(r"[^\w .+\-]", "", _clean(raw))
+    label = re.sub(r"\s+", " ", label).strip()
+    label = re.sub(r"nan|infinity", "…", label, flags=re.I)
+    if not label:
+        return [""]
+    if _text_visual_width(label) <= max_units:
+        return [label]
+
+    space_positions = [idx for idx, ch in enumerate(label) if ch == " "]
+    best_balanced: tuple[int, str, str] | None = None
+    best_left_fit: tuple[int, str, str] | None = None
+    for idx in space_positions:
+        left = label[:idx].rstrip()
+        right = label[idx + 1:].lstrip()
+        if not left or not right:
+            continue
+        lw = _text_visual_width(left)
+        rw = _text_visual_width(right)
+        if lw <= max_units and rw <= max_units:
+            diff = abs(lw - rw)
+            if best_balanced is None or diff < best_balanced[0]:
+                best_balanced = (diff, left, right)
+        elif max_units // 2 <= lw <= max_units:
+            if best_left_fit is None or idx > best_left_fit[0]:
+                best_left_fit = (idx, left, right)
+
+    if best_balanced is not None:
+        lines = [best_balanced[1], best_balanced[2]]
+    elif best_left_fit is not None:
+        lines = [best_left_fit[1], _truncate_visual(best_left_fit[2], max_units)]
+    else:
+        first: list[str] = []
+        used = 0
+        split_at = 0
+        for i, ch in enumerate(label):
+            w = _char_visual_width(ch)
+            if first and used + w > max_units:
+                break
+            first.append(ch)
+            used += w
+            split_at = i + 1
+        line1 = "".join(first).rstrip()
+        rest = label[split_at:].lstrip()
+        lines = [line1, _truncate_visual(rest, max_units)] if rest else [line1]
+
+    return [re.sub(r"nan|infinity", "…", line, flags=re.I) for line in lines]
+
+
 def render_convergence_svg(report, *, standalone=True) -> str:
     """Reserve separate lanes for annotations, totals, counts and round labels."""
     rows = report["snapshots"]
     width = max(860, 100 + len(rows) * 154)
     peak = max(1, max(r["total_issues"] for r in rows))
     ns = ' xmlns="http://www.w3.org/2000/svg"' if standalone else ""
-    svg = [f'<svg{ns} role="img" aria-label="返工收敛趋势" viewBox="0 0 {width} 360" '
+    svg = [f'<svg{ns} role="img" aria-label="返工收敛趋势" viewBox="0 0 {width} 382" '
            'font-family="monospace" font-size="13" text-anchor="middle">',
-           f'<rect width="{width}" height="360" rx="16" fill="#0b1020"/>']
+           f'<rect width="{width}" height="382" rx="16" fill="#0b1020"/>']
     red, gold, cyan, white = "#ff5d6c", "#f5a623", "#38bdf8", "#e2e8f0"
 
     def text(x, y, value, color=white):
@@ -297,9 +457,16 @@ def render_convergence_svg(report, *, standalone=True) -> str:
                        f'rx="3" fill="{color}" opacity=".83"/>')
             text(x + dx, 284, count, color)
         text(x, 311, f"R{i}")
-        label = re.sub(r"[^\w .+\-]", "", _clean(row["label"]))
-        label = re.sub("nan|infinity", "…", label, flags=re.I)
-        text(x, 336, label if len(label) <= 9 else label[:8]+"…", "#a5b4cc")
+        lines = _wrap_svg_label(row["label"], max_units=13)
+        if len(lines) == 1:
+            text(x, 336, lines[0], "#a5b4cc")
+        else:
+            svg.append(
+                f'<text x="{x}" y="334" fill="#a5b4cc">'
+                f'<tspan x="{x}" dy="0">{escape(lines[0])}</tspan>'
+                f'<tspan x="{x}" dy="18">{escape(lines[1])}</tspan>'
+                f'</text>'
+            )
     svg.append(f'<polyline points="{" ".join(points)}" fill="none" stroke="{cyan}" '
                'stroke-width="2.5" stroke-dasharray="6 4"/>')
     for point in points:

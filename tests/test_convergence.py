@@ -6,10 +6,11 @@ import xml.etree.ElementTree as ET
 import zipfile
 from contextlib import ExitStack
 from pathlib import Path
+from unittest import mock
 
 from pinbridge_eda.convergence import (
-    _workspace, analyze_convergence, render_convergence_markdown, render_convergence_svg,
-    write_convergence_artifacts,
+    _MAX_PLAIN_ZIP_ENTRIES, _text_visual_width, _workspace, analyze_convergence,
+    render_convergence_markdown, render_convergence_svg, write_convergence_artifacts,
 )
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
@@ -186,3 +187,163 @@ class ConvergenceTests(unittest.TestCase):
             self.assertNotIn(b"\r", data)
             self.assertNotRegex(data.decode(), r"(?i)file://|pinbridge_epro2_|隐私|\b[a-z]:[\\/]")
         self.assertEqual(json.loads((output / "convergence.json").read_bytes()), report)
+
+    def _zip_directory(self, src_dir: Path, dst_zip: Path, prefix: str = "") -> Path:
+        with zipfile.ZipFile(dst_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for item in sorted(src_dir.rglob("*")):
+                if item.is_file():
+                    rel = item.relative_to(src_dir).as_posix()
+                    arcname = f"{prefix}/{rel}" if prefix else rel
+                    zf.write(item, arcname)
+        return dst_zip
+
+    def _make_minimal_eprj3_zip(self, dst_zip: Path, extra_entry=None, prefix: str = "") -> Path:
+        eprj = json.dumps({"project": {"name": "demo"}, "profile": {}}, ensure_ascii=False)
+        with zipfile.ZipFile(dst_zip, "w") as zf:
+            idx_name = f"{prefix}/demo.eprj3" if prefix else "demo.eprj3"
+            zf.writestr(idx_name, eprj)
+            if extra_entry is not None:
+                info, payload = extra_entry
+                zf.writestr(info, payload)
+        return dst_zip
+
+    def test_plain_eprj3_zip_top_level_and_nested(self):
+        top_zip = self._zip_directory(
+            EXAMPLES / "01_normal_stm32_board", self.private / "normal_top.zip"
+        )
+        nested_zip = self._zip_directory(
+            EXAMPLES / "04_pcb_layout_demo", self.private / "pcb_nested.zip", prefix="wrapped"
+        )
+        r = analyze_convergence(
+            [top_zip, EXAMPLES / "04_pcb_layout_demo", nested_zip, self.empty],
+            labels=["顶层包", "原目录", "单层包", "空快照"],
+        )
+        self.assert_conservation(r)
+        self.assertEqual(
+            [s["source_kind"] for s in r["snapshots"]],
+            ["archive", "project", "archive", "json"],
+        )
+        self.assertEqual(
+            [(s["p0_count"], s["p1_count"]) for s in r["snapshots"]],
+            [(0, 0), (1, 2), (1, 2), (0, 0)],
+        )
+        serialized = json.dumps(r, ensure_ascii=False)
+        self.assertNotRegex(serialized, r"(?i)pinbridge_epro2_|pb-[0-9a-f]{32}|隐私|\b[a-z]:[\\/]")
+
+    def test_plain_zip_rejects_zip_slip_and_symlink(self):
+        cases = (
+            ("slip_parent", zipfile.ZipInfo("../escape.txt"), b"x"),
+            ("slip_abs", zipfile.ZipInfo("/etc/passwd"), b"x"),
+            ("slip_drive", zipfile.ZipInfo("C:/Windows/evil.txt"), b"x"),
+        )
+        for name, info, payload in cases:
+            bad = self._make_minimal_eprj3_zip(self.private / f"{name}.zip", (info, payload))
+            with self.subTest(case=name), self.assertRaises(ValueError):
+                analyze_convergence([bad, self.empty])
+
+        sym_info = zipfile.ZipInfo("sch/link.esch2")
+        sym_info.create_system = 3
+        sym_info.external_attr = 0o120777 << 16
+        sym_zip = self._make_minimal_eprj3_zip(
+            self.private / "symlink.zip", (sym_info, b"../target")
+        )
+        with self.subTest(case="symlink"), self.assertRaises(ValueError):
+            analyze_convergence([sym_zip, self.empty])
+
+    def test_plain_zip_rejects_misc_and_ambiguous_archives(self):
+        misc = self.private / "misc.zip"
+        with zipfile.ZipFile(misc, "w") as zf:
+            zf.writestr("notes.txt", "hello")
+        with self.subTest(case="misc"), self.assertRaises(ValueError):
+            analyze_convergence([misc, self.empty])
+
+        dup_idx = self.private / "dup_idx.zip"
+        with zipfile.ZipFile(dup_idx, "w") as zf:
+            zf.writestr("a.eprj3", "{}")
+            zf.writestr("b.eprj3", "{}")
+        with self.subTest(case="ambiguous"), self.assertRaises(ValueError):
+            analyze_convergence([dup_idx, self.empty])
+
+        deep = self.private / "deep.zip"
+        with zipfile.ZipFile(deep, "w") as zf:
+            zf.writestr("a/b/demo.eprj3", "{}")
+        with self.subTest(case="deep_nested"), self.assertRaises(ValueError):
+            analyze_convergence([deep, self.empty])
+
+        too_many = self.private / "too_many.zip"
+        with zipfile.ZipFile(too_many, "w") as zf:
+            zf.writestr("demo.eprj3", "{}")
+            for i in range(_MAX_PLAIN_ZIP_ENTRIES):
+                zf.writestr(f"f/{i}.txt", "x")
+        with self.subTest(case="too_many_entries"), self.assertRaises(ValueError):
+            analyze_convergence([too_many, self.empty])
+
+    def test_svg_long_label_wraps_without_premature_truncation(self):
+        labels = ["04 初版布线", "04r1 改焊环回归", "04r3 修复间距", "05 终版签核"]
+        r = analyze_convergence([self.empty] * len(labels), labels=labels)
+        svg = render_convergence_svg(r, standalone=True)
+        root = ET.fromstring(svg)
+        vb_x, vb_y, vb_w, vb_h = [int(v) for v in root.get("viewBox").split()]
+        self.assertEqual((vb_x, vb_y, vb_h), (0, 0, 382))
+        self.assertNotIn("04r1 改焊环…", svg)
+        ns = {"s": "http://www.w3.org/2000/svg"}
+        wrapped_texts = []
+        for elem in root.findall(".//s:text", ns):
+            tspans = elem.findall("s:tspan", ns)
+            if tspans:
+                y_base = int(elem.get("y"))
+                dy_total = 0
+                lines = []
+                for span in tspans:
+                    x = int(span.get("x"))
+                    dy_total += int(span.get("dy") or 0)
+                    y = y_base + dy_total
+                    self.assertGreater(x, 0)
+                    self.assertLess(x, vb_w)
+                    self.assertGreater(y, 0)
+                    self.assertLess(y, vb_h)
+                    lines.append(span.text or "")
+                wrapped_texts.append(lines)
+        self.assertIn(["04r1", "改焊环回归"], wrapped_texts)
+
+    def test_svg_very_long_label_ellipsizes_safely(self):
+        labels = [
+            "这是一个非常非常非常非常非常非常非常非常长的中文阶段名称测试",
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789superlongstage",
+            "stage04r9 混排超长标签验证ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+        ]
+        r = analyze_convergence([self.empty] * len(labels), labels=labels)
+        svg = render_convergence_svg(r, standalone=True)
+        root = ET.fromstring(svg)
+        ns = {"s": "http://www.w3.org/2000/svg"}
+        tspan_groups = [elem.findall("s:tspan", ns) for elem in root.findall(".//s:text", ns)]
+        tspan_groups = [g for g in tspan_groups if g]
+        self.assertEqual(len(tspan_groups), len(labels))
+        for spans in tspan_groups:
+            self.assertLessEqual(len(spans), 2)
+            self.assertTrue((spans[-1].text or "").endswith("…"))
+            for span in spans:
+                self.assertLessEqual(_text_visual_width(span.text or ""), 13)
+
+    def test_plain_zip_cross_platform_path_consistent(self):
+        import inspect
+        from pinbridge_eda import convergence as conv_mod
+        from pinbridge_eda import epro2_loader as loader_mod
+
+        self.assertNotIn("os.name", inspect.getsource(conv_mod._project))
+        ok_zip = self._zip_directory(
+            EXAMPLES / "01_normal_stm32_board", self.private / "posix_ok.zip", prefix="proj"
+        )
+        slip_zip = self._make_minimal_eprj3_zip(
+            self.private / "posix_slip.zip", (zipfile.ZipInfo("../bad.txt"), b"x")
+        )
+        with mock.patch.object(
+            loader_mod,
+            "open_epro2_as_eprj3_dir",
+            side_effect=AssertionError("should use unified _project path"),
+        ):
+            r = analyze_convergence([ok_zip, self.empty], labels=["跨平台包", "空快照"])
+            self.assertEqual(r["snapshots"][0]["source_kind"], "archive")
+            self.assertEqual(r["snapshots"][0]["total_issues"], 0)
+            with self.assertRaises(ValueError):
+                analyze_convergence([slip_zip, self.empty])
