@@ -148,9 +148,26 @@ def _near_pairs(objects):
         grid[kind, col, row].append(obj)
 
 
+def _label_meta(data, default_axis):
+    axis = data.get("yAxisDirection") or data.get("y_axis_direction")
+    if axis not in ("up", "down"):
+        axis = default_axis
+    align = str(data.get("align") or data.get("alignType") or data.get("textAlign") or "LEFT_BOTTOM").strip().upper()
+    font_size = _number(data.get("fontSize"))
+    if font_size is None:
+        font_size = _number(data.get("font_size"))
+    return dict(
+        rotation=_number(data.get("rotation")) or 0.0,
+        align=align or "LEFT_BOTTOM",
+        font_size=font_size,
+        y_axis_direction=axis,
+    )
+
+
 def _net_labels(sch):
     labels = []
     seen_floating = Counter()
+    default_axis = sch.get("y_axis_direction") or "down"
     records = sch.get("records") or {}
     entries = records.values() if isinstance(records, dict) else records
     for rec in entries:
@@ -164,14 +181,14 @@ def _net_labels(sch):
             val = str(data.get("value") or "").strip()
             x, y = _number(data.get("x")), _number(data.get("y"))
             if val and x is not None and y is not None:
-                labels.append(dict(kind="net_label", name=val, x=x, y=y))
+                labels.append(dict(kind="net_label", name=val, x=x, y=y, **_label_meta(data, default_axis)))
                 if data.get("key") == "_NETLABEL_":
                     seen_floating[(val, x, y)] += 1
         elif kind == "NETLABEL":
             val = str(data.get("net") or data.get("name") or data.get("text") or "").strip()
             x, y = _number(data.get("x")), _number(data.get("y"))
             if val and x is not None and y is not None:
-                labels.append(dict(kind="net_label", name=val, x=x, y=y))
+                labels.append(dict(kind="net_label", name=val, x=x, y=y, **_label_meta(data, default_axis)))
     for fl in sch.get("floating_net_labels") or []:
         val = str(fl.get("value") or fl.get("name") or fl.get("net") or "").strip()
         x, y = _number(fl.get("x")), _number(fl.get("y"))
@@ -181,28 +198,124 @@ def _net_labels(sch):
         if seen_floating[key] > 0:
             seen_floating[key] -= 1
             continue
-        labels.append(dict(kind="net_label", name=val, x=x, y=y))
+        labels.append(dict(kind="net_label", name=val, x=x, y=y, **_label_meta(fl, default_axis)))
     return labels
 
 
-def _near_label_pairs(labels):
-    grid = defaultdict(list)
-    bucket = 6.5
-    for obj in labels:
-        x, y = obj["x"], obj["y"]
-        col, row = math.floor(x / bucket), math.floor(y / bucket)
-        for i in range(col - 1, col + 2):
-            for j in range(row - 1, row + 2):
-                for other in grid.get((i, j), ()):
-                    distance = math.hypot(x - other["x"], y - other["y"])
-                    same = obj["name"] == other["name"]
-                    if (same and 0.01 < distance < 4.5) or (not same and distance < 6.5):
-                        a, b = sorted((obj, other), key=lambda p: (p["name"], p["x"], p["y"]))
-                        yield a, b, distance
-        grid[col, row].append(obj)
+def _label_bbox(lbl, y_axis_direction="down"):
+    """按保守字高（严格 < 10）与字宽、对齐、旋转与 Y 轴方向估算文字展开矩形 (x1, y1, x2, y2)。"""
+    name = str(lbl.get("name") or "")
+    h = 5.5
+    font_size = _number(lbl.get("font_size"))
+    if font_size is not None and font_size > 0:
+        h = max(4.2, min(6.2, font_size * 0.56))
+    w = max(7.0, len(name) * 4.5)
+    align = str(lbl.get("align") or "LEFT_BOTTOM").strip().upper()
+    if "RIGHT" in align:
+        u0, u1 = -w, 0.0
+    elif "LEFT" in align:
+        u0, u1 = 0.0, w
+    elif "CENTER" in align or "MID" in align:
+        u0, u1 = -w / 2.0, w / 2.0
+    else:
+        u0, u1 = 0.0, w
+
+    if "TOP" in align:
+        v0, v1 = -h, 0.0
+    elif "BOTTOM" in align:
+        v0, v1 = 0.0, h
+    elif "MIDDLE" in align or "CENTER" in align:
+        v0, v1 = -h / 2.0, h / 2.0
+    else:
+        v0, v1 = 0.0, h
+
+    rot = (_number(lbl.get("rotation")) or 0.0) % 360.0
+    rad = math.radians(rot)
+    c, s = math.cos(rad), math.sin(rad)
+    axis = lbl.get("y_axis_direction")
+    if axis not in ("up", "down"):
+        axis = y_axis_direction if y_axis_direction in ("up", "down") else "down"
+    sign_y = 1.0 if axis == "up" else -1.0
+    lx, ly = lbl["x"], lbl["y"]
+    xs, ys = [], []
+    for u, v in ((u0, v0), (u1, v0), (u1, v1), (u0, v1)):
+        du = u * c - v * s
+        dv = u * s + v * c
+        xs.append(lx + du)
+        ys.append(ly + sign_y * dv)
+    return min(xs), min(ys), max(xs), max(ys)
 
 
-def _labels_on_component_body(sch, labels):
+def _rect_overlap(a, b):
+    return min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+
+
+def _label_overlap_groups(labels, bboxes):
+    """扫描线检出锚点过近或文字展开矩形交叠的标签对，并用并查集将 ≥3 连环压字合并为团簇。"""
+    n = len(labels)
+    if n < 2:
+        return []
+    anchor_limit = 6.5
+    items = sorted(
+        (min(bboxes[i][0], labels[i]["x"] - anchor_limit), i)
+        for i in range(n)
+    )
+    parent = list(range(n))
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(x, y):
+        rx, ry = find(x), find(y)
+        if rx != ry:
+            parent[rx] = ry
+
+    edges = []
+    for pos, (_, i) in enumerate(items):
+        li, bi = labels[i], bboxes[i]
+        ix_max = max(bi[2], li["x"] + anchor_limit)
+        iy_min = min(bi[1], li["y"] - anchor_limit)
+        iy_max = max(bi[3], li["y"] + anchor_limit)
+        for pos2 in range(pos + 1, n):
+            left_j, j = items[pos2]
+            if left_j > ix_max:
+                break
+            lj, bj = labels[j], bboxes[j]
+            if max(bj[3], lj["y"] + anchor_limit) < iy_min or min(bj[1], lj["y"] - anchor_limit) > iy_max:
+                continue
+            dist = math.hypot(li["x"] - lj["x"], li["y"] - lj["y"])
+            same = li["name"] == lj["name"]
+            if same and dist <= 0.01:
+                continue
+            near = (same and dist < 4.5) or (not same and dist < anchor_limit)
+            ox, oy = _rect_overlap(bi, bj)
+            box_hit = ox >= 3.0 and oy >= 2.5
+            if near or box_hit:
+                edges.append((i, j, dist, ox, oy, near, box_hit))
+                union(i, j)
+
+    if not edges:
+        return []
+    comp_members = defaultdict(set)
+    comp_edges = defaultdict(list)
+    for edge in edges:
+        root = find(edge[0])
+        comp_members[root].add(edge[0])
+        comp_members[root].add(edge[1])
+        comp_edges[root].append(edge)
+
+    groups = []
+    for root, idxs in comp_members.items():
+        sorted_members = sorted((labels[k] for k in idxs), key=lambda p: (p["name"], p["x"], p["y"]))
+        groups.append((sorted_members, comp_edges[root]))
+    groups.sort(key=lambda g: (g[0][0]["name"], g[0][0]["x"], g[0][0]["y"]))
+    return groups
+
+
+def _labels_on_component_body(sch, labels, bboxes):
     if not labels:
         return
     syms = sch.get("embedded_symbols") or {}
@@ -223,35 +336,48 @@ def _labels_on_component_body(sch, labels):
             px, py = _number(pin.get("x")), _number(pin.get("y"))
             if px is not None and py is not None:
                 pin_pts.append(transform_pin_tip(px, py, cx, cy, rot, mir, axis))
-        for lbl in labels:
+        core = None
+        ref = None
+        if len(pin_pts) >= 3:
+            xs, ys = [p[0] for p in pin_pts], [p[1] for p in pin_pts]
+            x1, x2, y1, y2 = min(xs), max(xs), min(ys), max(ys)
+            w, h = x2 - x1, y2 - y1
+            if w >= 24.0 and h >= 24.0:
+                mx, my = max(12.0, 0.22 * w), max(12.0, 0.22 * h)
+                if x1 + mx < x2 - mx and y1 + my < y2 - my:
+                    core = (x1 + mx, y1 + my, x2 - mx, y2 - my)
+                    ref = ((x1 + x2) / 2, (y1 + y2) / 2)
+        elif len(pin_pts) == 2:
+            (p0x, p0y), (p1x, p1y) = pin_pts
+            span = math.hypot(p1x - p0x, p1y - p0y)
+            if span >= 16.0:
+                mx, my = (p0x + p1x) / 2, (p0y + p1y) / 2
+                if abs(p1x - p0x) >= abs(p1y - p0y):
+                    hw, hh = min(8.0, 0.28 * span), 4.5
+                else:
+                    hw, hh = 4.5, min(8.0, 0.28 * span)
+                core = (mx - hw, my - hh, mx + hw, my + hh)
+                ref = (mx, my)
+        for lbl, bb in zip(labels, bboxes):
             lx, ly = lbl["x"], lbl["y"]
-            if any(math.hypot(lx - px, ly - py) < 10.0 for px, py in pin_pts):
-                continue
-            ref = None
-            if len(pin_pts) >= 3:
-                xs, ys = [p[0] for p in pin_pts], [p[1] for p in pin_pts]
-                x1, x2, y1, y2 = min(xs), max(xs), min(ys), max(ys)
-                w, h = x2 - x1, y2 - y1
-                if w >= 24.0 and h >= 24.0:
-                    mx, my = max(12.0, 0.22 * w), max(12.0, 0.22 * h)
-                    if x1 + mx < lx < x2 - mx and y1 + my < ly < y2 - my:
-                        ref = ((x1 + x2) / 2, (y1 + y2) / 2)
-            elif len(pin_pts) == 2:
-                (p0x, p0y), (p1x, p1y) = pin_pts
-                span = math.hypot(p1x - p0x, p1y - p0y)
-                if span >= 16.0:
-                    mx, my = (p0x + p1x) / 2, (p0y + p1y) / 2
-                    ux, uy = (p1x - p0x) / span, (p1y - p0y) / span
-                    dx, dy = lx - mx, ly - my
-                    along = abs(dx * ux + dy * uy)
-                    perp = abs(-dx * uy + dy * ux)
-                    if along <= min(6.0, 0.25 * span) and perp <= 4.5:
-                        ref = (mx, my)
-            elif not pin_pts and math.hypot(lx - cx, ly - cy) < 5.0:
-                ref = (cx, cy)
-            if ref is not None:
+            if core is not None and ref is not None:
                 rx, ry = ref
-                yield lbl, dict(kind="component", name=des, x=rx, y=ry), math.hypot(lx - rx, ly - ry)
+                # 关键防误报：锚点在引脚端点附近且文字朝器件核心外侧背离展开时放行。
+                if any(math.hypot(lx - px, ly - py) <= 2.5 for px, py in pin_pts):
+                    tbx, tby = (bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2
+                    if (tbx - lx) * (rx - lx) + (tby - ly) * (ry - ly) <= 0.0:
+                        continue
+                anchor_in = (
+                    core[0] < lx < core[2] and core[1] < ly < core[3]
+                    and not any(math.hypot(lx - px, ly - py) < 10.0 for px, py in pin_pts)
+                )
+                ox, oy = _rect_overlap(bb, core)
+                box_in = max(ox, oy) >= 4.0 and min(ox, oy) >= 2.5
+                if anchor_in or box_in:
+                    reason = "anchor" if anchor_in else "bbox"
+                    yield lbl, dict(kind="component", name=des, x=rx, y=ry), math.hypot(lx - rx, ly - ry), reason, ox, oy
+            elif not pin_pts and math.hypot(lx - cx, ly - cy) < 5.0:
+                yield lbl, dict(kind="component", name=des, x=cx, y=cy), math.hypot(lx - cx, ly - cy), "anchor", 0.0, 0.0
 
 
 def _point(obj):
@@ -271,7 +397,7 @@ def _frame_hits(objects):
 
 
 def check_schematic_layout(parsed_project: dict[str, Any]) -> list[dict[str, Any]]:
-    """每对重叠单独告警，越界与侵入标题栏分别逐页汇总。图页序号用于定位同名页。"""
+    """每对重叠单独告警（连环 ≥3 个标签互叠自动合并为团簇），越界与侵入标题栏分别逐页汇总。图页序号用于定位同名页。"""
     issues = []
     for index, sch in enumerate(parsed_project.get("schematics") or []):
         sheet = sch.get("title") or sch.get("schematic") or "Sheet1"
@@ -288,25 +414,68 @@ def check_schematic_layout(parsed_project: dict[str, Any]) -> list[dict[str, Any
                 fix_hint_zh=f"拉开两个{label}的位置，核对网名、位号及导线端点，避免误读或误连。",
             ))
 
+        default_axis = sch.get("y_axis_direction") or "down"
         labels = _net_labels(sch)
-        for a, b, distance in _near_label_pairs(labels):
-            coords = dict(x=(a["x"] + b["x"]) / 2, y=(a["y"] + b["y"]) / 2, a=_point(a), b=_point(b))
-            desc = "同网重复标签" if a["name"] == b["name"] else "异网网络标签"
-            issues.append(dict(
-                **common, code=SCH_LABEL_OVERLAP_CODE, kind="net_label", subkind="label_pair",
-                targets=list(dict.fromkeys([a["name"], b["name"]])), coords=coords, distance=round(distance, 2),
-                message=f"图页 {sheet} 的{desc}锚点过近疑似重叠，{_location(a)} 与 {_location(b)} 间距 {distance:.2f}。",
-                fix_hint_zh="错开重叠网络标签并核对导线吸附位置，避免文字堆叠误读。",
-            ))
+        bboxes = [_label_bbox(lbl, default_axis) for lbl in labels]
+        for members, group_edges in _label_overlap_groups(labels, bboxes):
+            if len(members) == 2:
+                a, b = members
+                _, _, distance, ox, oy, near, box_hit = group_edges[0]
+                coords = dict(x=(a["x"] + b["x"]) / 2, y=(a["y"] + b["y"]) / 2, a=_point(a), b=_point(b))
+                desc = "同网重复标签" if a["name"] == b["name"] else "异网网络标签"
+                if near:
+                    msg = f"图页 {sheet} 的{desc}锚点过近疑似重叠，{_location(a)} 与 {_location(b)} 间距 {distance:.2f}。"
+                else:
+                    msg = (f"图页 {sheet} 的{desc}文字展开矩形交叠（约 {ox:.1f} × {oy:.1f}），"
+                           f"{_location(a)} 与 {_location(b)} 锚点间距 {distance:.2f}。")
+                entry = dict(
+                    **common, code=SCH_LABEL_OVERLAP_CODE, kind="net_label", subkind="label_pair",
+                    targets=list(dict.fromkeys([a["name"], b["name"]])), coords=coords, distance=round(distance, 2),
+                    message=msg,
+                    fix_hint_zh="错开重叠网络标签并核对导线吸附位置或调整对齐方向，避免文字堆叠误读。",
+                )
+                if box_hit:
+                    entry["overlap"] = dict(x=round(ox, 2), y=round(oy, 2))
+                issues.append(entry)
+            else:
+                ordered = sorted(members, key=lambda p: (p["x"], p["y"], p["name"]))
+                xs = [p["x"] for p in ordered]
+                ys = [p["y"] for p in ordered]
+                min_dist = min(e[2] for e in group_edges)
+                targets = list(dict.fromkeys(p["name"] for p in ordered))[:6]
+                coords = dict(
+                    x=(min(xs) + max(xs)) / 2,
+                    y=(min(ys) + max(ys)) / 2,
+                    a=_point(ordered[0]),
+                    b=_point(ordered[-1]),
+                )
+                issues.append(dict(
+                    **common, code=SCH_LABEL_OVERLAP_CODE, kind="net_label", subkind="label_cluster",
+                    label_count=len(ordered), pair_count=len(group_edges),
+                    targets=targets, samples=[_point(p) for p in ordered[:6]],
+                    coords=coords, distance=round(min_dist, 2),
+                    message=(f"图页 {sheet} 存在 {len(ordered)} 个网络标签连环压字（{'、'.join(targets[:4])}"
+                             f"{' 等' if len(ordered) > 4 else ''}），覆盖 X [{min(xs):g}, {max(xs):g}]、"
+                             f"Y [{min(ys):g}, {max(ys):g}]，最小锚点间距 {min_dist:.2f}。"),
+                    fix_hint_zh="将该排网络标签改为竖向引出、旋转避让或加大间距，避免文字连环堆叠误读。",
+                ))
 
-        for lbl, comp_pt, distance in _labels_on_component_body(sch, labels):
+        for lbl, comp_pt, distance, reason, ox, oy in _labels_on_component_body(sch, labels, bboxes):
             coords = dict(x=lbl["x"], y=lbl["y"], a=_point(lbl), b=_point(comp_pt))
-            issues.append(dict(
+            if reason == "anchor":
+                msg = f"图页 {sheet} 的网络标签 {_location(lbl)} 疑似压在器件本体 {_location(comp_pt)} 中心区。"
+            else:
+                msg = (f"图页 {sheet} 的网络标签 {_location(lbl)} 文字展开矩形压穿器件核心本体 "
+                       f"{_location(comp_pt)}（交叠约 {ox:.1f} × {oy:.1f}）。")
+            entry = dict(
                 **common, code=SCH_LABEL_OVERLAP_CODE, kind="net_label", subkind="label_on_component",
                 targets=[lbl["name"], comp_pt["name"]], coords=coords, distance=round(distance, 2),
-                message=f"图页 {sheet} 的网络标签 {_location(lbl)} 疑似压在器件本体 {_location(comp_pt)} 中心区。",
-                fix_hint_zh="将网络标签移出器件本体中心区并对齐外侧导线端点，避免压字遮挡位号或引脚。",
-            ))
+                message=msg,
+                fix_hint_zh="将网络标签移出器件本体中心区或改为朝外侧展开，避免压字遮挡位号或引脚。",
+            )
+            if reason == "bbox":
+                entry["overlap"] = dict(x=round(ox, 2), y=round(oy, 2))
+            issues.append(entry)
 
         frame, source = _resolve_sheet_frame(sch)
         if not frame:

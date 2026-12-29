@@ -47,7 +47,7 @@ ESP32-H2 的 GPIO2 在[旧版 ESP-IDF 文档](https://docs.espressif.com/project
 
 STM32、GD32、AT32、CH32V、MSPM0 的 5 V 外部上拉提醒依赖 `drive_hints`。请按封装、供电域和工作模式核对耐压标记及掉电倒灌风险，尤其注意 STM32H7 的 FT/TT/TT_a 与 VDD 域。没有告警也不能推定耐压。
 
-当前[全量回归](acceptance_matrix.md)共 855 项单测，具体料号和实板验证范围仍以上述记录为准。
+当前[全量回归](acceptance_matrix.md)共 859 项单测，具体料号和实板验证范围仍以上述记录为准。
 
 ## 多模型评测如何计数
 

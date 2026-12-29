@@ -65,7 +65,7 @@
 `eprj3_parser.py` 将图框单独存入每页的 `drawing_frames`，保留符号标题、`PART.BBOX`、实例原点与尺寸属性。图框不参与器件和网络统计。`sch_layout_rules.py` 兼容旧解析结果中的 `COMPONENT` 和 `ATTR` 记录，统一执行 4 项原理图图面检查。
 
 - `SCH_SYMBOL_OVERLAP` 在同一图页的相邻网格中找候选对，再用欧氏距离判断。异网端口间距小于 8.5 或不同位号器件间距小于 5 时，记录双方名称、中心坐标、间距和中点。单位沿用原图。
-- `SCH_LABEL_OVERLAP` 汇总可见的 `ATTR(NET/_NETLABEL_)`、`NETLABEL` 与 `floating_net_labels`（自动去重并忽略 `valueVisible=false`）：异网标签锚点间距小于 6.5 或同网重复标签极近偏移（`0.01 < d < 4.5`，豁免完全重合合法单点）时提醒；同时检测标签是否落入多脚芯片/两脚器件本体中心区（豁免紧贴引脚端点的正常对齐标签）。
+- `SCH_LABEL_OVERLAP` 汇总可见的 `ATTR(NET/_NETLABEL_)`、`NETLABEL` 与 `floating_net_labels`（自动去重并忽略 `valueVisible=false`），提取 `rotation`、`align`、可选 `fontSize` 与 `yAxisDirection` 构造保守文字展开矩形（字高限幅 `4.2–6.2`，严格 `< 10` 以保护同列纵排引脚；字宽 `max(7.0, len * 4.5)`）。通过扫描线检出锚点过近（异网 `< 6.5` 或同网 `0.01 < d < 4.5`）或文字矩形显著交叠（`ox >= 3.0` 且 `oy >= 2.5`）的标签对，并用并查集将 `≥3` 个连环压字合并为 `label_cluster`；同时检测文字展开矩形是否压穿多脚 IC 内缩核心本体或两脚器件中段本体（`max(ox, oy) >= 4.0` 且 `min(ox, oy) >= 2.5`），锚点贴引脚端点且朝器件外侧背离展开时自动放行。
 - `SCH_OUT_OF_FRAME` 检查对象中心，每边容差为 2。标准模板按名称限定宽高，匹配竖版的属性可调换方向。若所有对象均低于原点 Y 减 1，图框向负 Y 方向展开。没有可用的显式图框时跳过此项。有越界时每页报告一次，最多附 6 个样本。
 - `SCH_IN_TITLE_BLOCK` 将未旋转、未镜像图框的 `part_bbox` 按图框左下角平移。矩形须严格在图框内，面积不超过整页的 35%，完全位于下半页，中心偏右，右边和底边分别靠近页面右侧和底部（各在 1/4 页以内）。仅统计中心严格落在矩形内的器件与端口，每页汇总一次。
 
@@ -191,7 +191,7 @@ L4 覆盖 25 个具名家族，STM32F103 优先匹配 `stm32f1`，STM32L431 等�
 3. [`site/index.html`](../site/index.html) 内联 CSS、JavaScript 和 SVG。标签切换、局部图查看与复制均在浏览器内完成，无外部 CDN 或运行时 API 请求。页面只展示构建快照，不能分析访客工程。
 4. [CI](../.github/workflows/ci.yml) 使用 `--output`（等价于 `--output-dir`）指定临时目录，将新生成的 `index.html` 与仓库文件逐字节比较。样例或构建逻辑改变时需同步重建。CI 不负责发布。
 
-Pages 展台构建时从 README 速览表读取全量回归计数，并在页脚展示离线原理图 SVG 渲染能力。当前 38 个模块共 855 项单测，验收目标为 `855/855`。其中 `test_review_pack.py` 有 16 项，`test_extension_package.py` 有 46 项，`test_sch_render.py` 有 25 项，`test_polarity_lowside_drive.py` 有 14 项，`test_web_server.py` 有 53 项，`test_web_frontend_structure.py` 有 8 项，`test_pcb_deep_rules.py` 有 77 项，`test_pcb_layout.py` 有 30 项，`test_sch_layout_rules.py` 有 31 项，`test_repair_brief.py` 有 28 项，`test_packaging_and_bridge_shell.py` 有 6 项，`test_pinout_preview.py` 有 20 项，`test_pages_demo.py` 有 22 项。实测结果见[验收表](acceptance_matrix.md)。编译、链接与实板验证的适用范围见[已知限制](KNOWN_LIMITATIONS.md)。
+Pages 展台构建时从 README 速览表读取全量回归计数，并在页脚展示离线原理图 SVG 渲染能力。当前 38 个模块共 859 项单测，验收目标为 `859/859`。其中 `test_review_pack.py` 有 16 项，`test_extension_package.py` 有 46 项，`test_sch_render.py` 有 25 项，`test_polarity_lowside_drive.py` 有 14 项，`test_web_server.py` 有 53 项，`test_web_frontend_structure.py` 有 8 项，`test_pcb_deep_rules.py` 有 77 项，`test_pcb_layout.py` 有 30 项，`test_sch_layout_rules.py` 有 35 项，`test_repair_brief.py` 有 28 项，`test_packaging_and_bridge_shell.py` 有 6 项，`test_pinout_preview.py` 有 20 项，`test_pages_demo.py` 有 22 项。实测结果见[验收表](acceptance_matrix.md)。编译、链接与实板验证的适用范围见[已知限制](KNOWN_LIMITATIONS.md)。
 
 
 ## chunked 离线回归与真机边界
