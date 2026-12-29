@@ -52,7 +52,8 @@ def empty_deep_check(clearance_mil: float = DEFAULT_CLEARANCE_MIL, *,
                       min_power_mil: float = DEFAULT_MIN_POWER_MIL,
                       min_signal_mil: float | None = DEFAULT_MIN_SIGNAL_MIL):
     counts = dict(total=0, clearance_risk=0, edge_clearance=0, power_trace_thin=0, signal_trace_thin=0,
-                  decoupling_too_far=0, crystal_too_far=0, unrouted_net=0, drill_ring_risk=0)
+                  decoupling_too_far=0, crystal_too_far=0, unrouted_net=0, drill_ring_risk=0,
+                  npth_copper_intrusion=0)
     return dict(enabled=False, clearance_mil=validate_clearance_mil(clearance_mil), counts=counts, issues=[], crops=[],
                 min_power_mil=validate_min_power_mil(min_power_mil),
                 min_signal_mil=validate_min_signal_mil(min_signal_mil))
@@ -171,6 +172,15 @@ def _issue(rule, layer, nets, objects, box, mil, message, *, severity="warning",
                 metric_mm=round(mil/MIL_PER_MM, 6), metric_mil=round(mil, 6), message=message, **extra)
 
 
+def _trace_segments(g):
+    width, points = g.get("width", 0), g.get("points")
+    if not _valid([(width,)]) or width < 0 or not isinstance(points, (list, tuple)):
+        return
+    for segment in pairwise(points):
+        if _valid_path(segment):
+            yield g, segment, width/2, _expand(_box(segment), width/2)
+
+
 def _copper(layout, *, min_power_mil: float = DEFAULT_MIN_POWER_MIL,
                       min_signal_mil: float | None = DEFAULT_MIN_SIGNAL_MIL):
     pads, copper, thin = [], [], {}
@@ -193,17 +203,12 @@ def _copper(layout, *, min_power_mil: float = DEFAULT_MIN_POWER_MIL,
                 copper.append(item)
         else:
             width = g.get("width", 0)
-            points = g.get("points") or []
-            if not _valid([(width,)]) or width < 0 or not isinstance(points, (list, tuple)):
-                continue
             power = _power(net)
             limit = min_power_mil if power else min_signal_mil
             check_width = limit is not None and width < limit - 1e-9
-            for segment in pairwise(points):
-                if not _valid_path(segment):
-                    continue
-                box = _expand(_box(segment), width/2)
-                copper.append((g, segment, width/2, box))
+            for item in _trace_segments(g):
+                box = item[3]
+                copper.append(item)
                 if check_width:
                     key = net, _side(layer)
                     if key not in thin or narrowest[key] > width:
@@ -358,6 +363,118 @@ def _linked(layout, mcu):
             yield _issue(rule, layer, nets, [cpu, comp], box, distance, msg)
 
 
+def _explicit_npth(p):
+    hole = p.get("hole") if isinstance(p.get("hole"), dict) else {}
+    return (any(obj.get(key) is False for obj in (p, hole) for key in ("plated", "isPlated"))
+            or str(p.get("padType")).upper() == "NPTH" or str(hole.get("type")).upper() == "NPTH")
+
+
+def _npth_item(p, via):
+    hw = p.get("hole_width", 0)
+    hh = p.get("hole_height") or hw
+    center, angle = (p.get("cx"), p.get("cy")), p.get("angle", 0)
+    if not _valid([center, (hw, hh, angle)]) or min(hw, hh) <= 0:
+        return None
+    if not _explicit_npth(p):
+        # A free PTH, even an MH* pad, can have a real copper annulus.
+        hole = p.get("hole") if isinstance(p.get("hole"), dict) else {}
+        if (via or _net(p) or p.get("points")
+                or any(obj.get(k) is True for obj in (p, hole) for k in ("plated", "isPlated"))):
+            return None
+        w = p.get("raw_pad_width", p.get("width", 0))
+        h = p.get("raw_pad_height", p.get("height", w)) or w
+        if not _valid([(w, h)]) or min(w, h) < 0 or max(w, h) > max(hw, hh) or min(w, h) > min(hw, hh):
+            return None
+    # Equal dimensions collapse the rotated capsule axis to one point.
+    radius = min(hw, hh)/2
+    axis = _transform([(radius-hw/2, radius-hh/2), (hw/2-radius, hh/2-radius)], angle, *center)
+    return p, axis, radius, _expand(_box(axis), radius)
+
+
+def _ellipse_gap(hole, pad):
+    """Exact axis-to-ellipse distance in pad coordinates, including tangent slots."""
+    _, axis, radius, _ = hole
+    x, y, angle = pad["cx"], pad["cy"], pad.get("angle", 0)
+    a, b = pad["width"]/2, pad["height"]/2
+    u, v = _local(axis, x, y, angle)
+    scaled = [(px/a, py/b) for px, py in (u, v)]
+    distance, _, nearest = _project((0, 0), *scaled)
+    if distance <= 1:
+        p = q = (nearest[0]*a, nearest[1]*b)
+        distance = 0
+    else:
+        def endpoint(point):
+            # Closest boundary point from the Lagrange multiplier of x²/a²+y²/b²=1.
+            px, py = point
+            lo, hi = 0, math.hypot(a*px, b*py)
+            for _ in range(64):
+                t = (lo+hi)/2
+                if math.hypot(a*px/(a*a+t), b*py/(b*b+t)) > 1:
+                    lo = t
+                else:
+                    hi = t
+            other = a*a*px/(a*a+hi), b*b*py/(b*b+hi)
+            return math.dist(point, other), point, other
+
+        distance, p, q = min(endpoint(u), endpoint(v))
+        if u != v:
+            # An interior minimum has a normal perpendicular to the slot axis.
+            nx, ny = u[1]-v[1], v[0]-u[0]
+            scale = math.hypot(a*nx, b*ny)
+            if nx*u[0]+ny*u[1] < 0:
+                scale = -scale
+            d, support, foot = _project((a*a*nx/scale, b*b*ny/scale), u, v)
+            if d < distance:
+                distance, p, q = d, foot, support
+    p, q = _transform([p, q], angle, x, y)
+    return distance-radius, p, q
+
+
+def _npth_intrusions(layout, pads, layers, limit):
+    """Screen drilled holes against traces and pads/vias only. 未覆盖铺铜轮廓及三维紧固件。"""
+    holes, grid = [], _Grid()
+    for group in ("pads", "vias"):
+        for p in layout.get(group, []):
+            item = _npth_item(p, group == "vias")
+            if item:
+                grid.add(12, _expand(item[3], limit), len(holes))
+                holes.append(item)
+    if not holes:
+        return
+    excluded = {id(item[0]) for item in holes}
+    # Include unassigned traces as well as named nets.
+    traces = (item for g in layout.get("traces", []) if _copper_layer(g.get("layer"))
+              and not g.get("fill") and not g.get("is_pour") for item in _trace_segments(g))
+    worst = {}
+    for item in chain(pads, traces):
+        owner, _, _, box = item
+        if id(owner) in excluded:
+            continue
+        ellipse = (not owner.get("points") and owner.get("padType") in ("ELLIPSE", "ROUND", "CIRCLE")
+                   and owner.get("width") != owner.get("height"))
+        if ellipse:
+            # The inscribed rendering polygon can miss an off-axis tangency.
+            box = _expand(_box([(owner["cx"], owner["cy"])]), max(owner["width"], owner["height"])/2)
+        for i in grid.query(12, box):
+            hole = holes[i]
+            if not _intersection(_expand(hole[3], limit), box):
+                continue
+            gap, a, b = _ellipse_gap(hole, owner) if ellipse else _gap(hole, item)
+            if gap >= limit - 1e-9:
+                continue
+            for layer in (layers or [12]) if owner["layer"] == 12 else [owner["layer"]]:
+                key = i, layer
+                if key not in worst or gap < worst[key][0]:
+                    worst[key] = gap, owner, a, b
+    for (i, layer), (gap, owner, a, b) in sorted(worst.items()):
+        hit = gap <= 1e-9
+        message = ("铜侵入 NPTH 孔，钻孔可能切断走线或引发短路。" if hit else
+                   f"铜距 NPTH 孔边小于 {limit:g} mil，存在接触金属紧固件的风险。")
+        yield _issue("NPTH_COPPER_INTRUSION", layer, [_net(owner)] if _net(owner) else [],
+                     [holes[i][0], owner], _expand(_box([a, b]), 18), gap, message,
+                     severity="error" if hit else "warning")
+
+
 def _drill_geometry(p, via):
     hw, hh = p.get("hole_width", 0), p.get("hole_height", 0)
     center = p.get("cx"), p.get("cy")
@@ -369,8 +486,7 @@ def _drill_geometry(p, via):
     hole_max = max(hw, hh)
     hole = p["hole"] if isinstance(p.get("hole"), dict) else {}
     unassigned = not via and not _net(p)
-    if not via and (hole.get("plated") is False or hole.get("isPlated") is False
-                    or str(p.get("padType")).upper() == "NPTH" or str(hole.get("type")).upper() == "NPTH"):
+    if _explicit_npth(p):
         return None
     if unassigned and (not _copper_layer(p.get("layer"))
                        or (p.get("designator") or "").upper().startswith(("MH", "H", "FID", "MK"))):
@@ -456,6 +572,7 @@ def run_pcb_deep_checks(layout: dict[str, Any], *, analysis: dict[str, Any] | No
         issues.extend(_linked(layout, analysis["mcu"]))
     issues.extend(find_unrouted_nets(layout))
     issues.extend(_drill_rings(layout))
+    issues.extend(_npth_intrusions(layout, pads, layers, clearance_mil))
     for issue in issues:
         result["counts"][issue["code"][4:].lower()] += 1
     result["counts"]["total"] = len(issues)

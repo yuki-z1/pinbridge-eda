@@ -40,6 +40,7 @@ from pinbridge_eda.hal_adapters import SUPPORTED_HAL_TARGETS
 from pinbridge_eda.pcb_deep_rules import (DEFAULT_CLEARANCE_MIL, DEFAULT_MIN_POWER_MIL,
     validate_clearance_mil, validate_min_power_mil, validate_min_signal_mil)
 from pinbridge_eda.pin_overrides import normalize_project_key
+from pinbridge_eda.check_status import analysis_checks, summary_zh, verification_checks
 from pinbridge_eda.repair_brief import build_repair_brief
 from pinbridge_eda.topology_engine import analyze_project
 from pinbridge_eda.verifier import (
@@ -185,6 +186,11 @@ def _format_compact_peer(peer: dict[str, Any]) -> str:
 def _compact_analyze_payload(payload: dict[str, Any], keep_review: bool = False) -> dict[str, Any]:
     """深度压缩 analyze --compact / --review 输出体积，同时保留信号连接、极性与通电审查状态。"""
     payload = payload.copy()
+    if "components" in payload and "topology_summary" not in payload:
+        # Session snapshots receive a full analysis here. Preserve the evidence
+        # before dropping component lists and shortening MCU peer records.
+        from .convergence import _topology_summary
+        payload["topology_summary"] = _topology_summary(payload)
     payload["compact"] = True
     if keep_review:
         payload["review_mode"] = True
@@ -284,7 +290,7 @@ def _print_layout(result: dict[str, Any]) -> None:
     if deep.get("enabled") and deep["counts"]["total"]:
         print(("深度体检 {total} 项，异网间距 {clearance_risk}、板边 {edge_clearance}、"
                "电源线宽 {power_trace_thin}、去耦距离 {decoupling_too_far}、晶振距离 {crystal_too_far}、"
-               "断路飞线 {unrouted_net}、钻孔焊环 {drill_ring_risk}")
+               "断路飞线 {unrouted_net}、钻孔焊环 {drill_ring_risk}、NPTH 孔边侵铜 {npth_copper_intrusion}")
               .format(**deep["counts"]))
         if deep["counts"].get("signal_trace_thin"):
             print(f"信号线宽 {deep['counts']['signal_trace_thin']}")
@@ -366,7 +372,8 @@ def _cmd_report(args: argparse.Namespace) -> int:
                                clearance_mil=args.clearance_mil)
     if args.json:
         fields = ("ok", "out_file_name", "bytes", "sha256", "project_name", "has_pcb",
-                  "sheet_count", "p0_count", "p1_count", "status", "visual_review_executed")
+                  "sheet_count", "p0_count", "p1_count", "status", "visual_review_executed",
+                  "check_statuses", "all_requested_checks_passed")
         print(json.dumps({k: result[k] for k in fields}, ensure_ascii=False, indent=2))
     else:
         print(f"已导出 {result['out_file_name']} · P0 {result['p0_count']} 项 · P1 {result['p1_count']} 项"
@@ -490,10 +497,11 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
         if not args.json and not want_brief:
             print(payload["visual_review"]["notice_zh"])
 
+    checked_analysis = dict(analysis, l4_constraints=l4_constraints)
+    payload.update(analysis_checks(checked_analysis, payload.get("layout_check"),
+                                   deep_requested=bool(args.pcb_view_dir)))
     if want_brief:
-        repair_brief = build_repair_brief(
-            {**analysis, "l4_constraints": l4_constraints}, layout_check=payload.get("layout_check")
-        )
+        repair_brief = build_repair_brief(checked_analysis, layout_check=payload.get("layout_check"))
         if not args.json:
             print(repair_brief["prompt_markdown"])
             return 0
@@ -511,6 +519,7 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
             print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
 
+    print(summary_zh(payload))
     if analysis.get("resolved_from_subdir"):
         print(f"提示: 检测到传入路径为工程子目录，已自动向上定位到工程根目录: {analysis.get('project_root')}")
     health = analysis.get("project_health") or {}
@@ -657,6 +666,10 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     header_text = header_path.read_text(encoding="utf-8")
     verify_res = verify_generated_header(header_text, analysis.get("mcu"))
     syntax_res = check_c_syntax(header_path, source_path)
+    if not isinstance(verify_res, dict):
+        verify_res = {}
+    if not isinstance(syntax_res, dict):
+        syntax_res = {}
 
     hal_verification: dict[str, Any] | None = None
     hal_source_arg = getattr(args, "hal_source", None)
@@ -677,12 +690,14 @@ def _cmd_verify(args: argparse.Namespace) -> int:
             out_dir=header_path.parent,
             target_compile=requested,
         )
+        if not isinstance(hal_verification, dict):
+            hal_verification = {}
         cross = hal_verification.get("target_compile")
     elif requested:
         cross = run_target_cross_compile(target, source_path, include_dirs=[header_path.parent])
-        if cross["status"] == "compile_failed":
+        if isinstance(cross, dict) and cross.get("status") == "compile_failed":
             verify_res["ok"] = False
-            verify_res.setdefault("errors", []).append("TARGET_COMPILE_FAILED: " + cross["message"])
+            verify_res.setdefault("errors", []).append("TARGET_COMPILE_FAILED: " + str(cross.get("message") or "目标编译失败"))
 
     overall_ok = bool(
         verify_res.get("ok")
@@ -705,13 +720,15 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     }
     if hal_verification is not None:
         payload["hal_verification"] = hal_verification
-    if cross:
+    payload.update(verification_checks(verify_res, syntax_res, cross, requested=requested, hal=hal_verification))
+    if isinstance(cross, dict):
         payload["target_compile"] = cross
         if not args.json:
-            print(f"目标编译 {target} [{cross['status']}] {cross['message']}")
+            print(f"目标编译 {target} [{cross.get('status', 'UNKNOWN')}] {cross.get('message', '')}")
     if args.json:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
+        print(summary_zh(payload))
         if verification_level == "compiled":
             level_desc = f"宿主 C 编译器通过（compiler={syntax_res.get('compiler')}，仍需目标 SDK 编译）"
         elif verification_level == "static_only":

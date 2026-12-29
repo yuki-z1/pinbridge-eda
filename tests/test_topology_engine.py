@@ -2669,6 +2669,23 @@ class TestTopologyEngine(unittest.TestCase):
                 codes = [i["code"] for i in issues if i["code"].startswith("TYPEC_CC_")]
                 self.assertEqual(codes, [expected] if expected else [])
 
+    def test_color_channels_require_two_connected_pins_each(self):
+        from pinbridge_eda.topology_engine import run_schematic_diagnostics
+
+        def typos(**counts):
+            nets = {n: dict(name=n, pins=[dict(designator=f"U{i}", pin_num="1", net=n)
+                                          for i in range(k)]) for n, k in counts.items()}
+            issues = run_schematic_diagnostics({}, {"nets": nets})["issues"]
+            return [set(i["targets"]) for i in issues if i["code"] == "NET_TYPO_SUSPECT"]
+
+        self.assertFalse(typos(LED_R=2, LED_G=2, LED_B=2, LED_R_A=2, LED_G_A=2))
+        self.assertFalse(typos(**{"RGB-Y": 2, "RGB-W": 3}))
+        for k in (1, 2):
+            self.assertEqual(typos(LED_R=1, LED_G=k), [{"LED_R", "LED_G"}])
+        for a, b in (("CTRL", "CRTL"), ("RED", "RDE"), ("ON", "NO"), ("XR", "XG")):
+            names = {"LED_" + a, "LED_" + b}
+            self.assertEqual(typos(**dict.fromkeys(names, 2)), [names])
+
     def test_paired_sdio_sdo_and_pclk_xclk_exempted_from_typo(self):
         from pinbridge_eda.topology_engine import run_schematic_diagnostics
 

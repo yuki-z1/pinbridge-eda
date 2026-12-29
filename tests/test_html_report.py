@@ -24,6 +24,19 @@ class HtmlReportTests(unittest.TestCase):
         cls.normal = build_html_report(NORMAL)
         cls.board = build_html_report(BOARD)
 
+    def test_check_badges_and_gate(self):
+        self.assertTrue(self.normal["all_requested_checks_passed"])
+        self.assertFalse(self.board["all_requested_checks_passed"])
+        self.assertEqual(self.board["check_statuses"]["pcb_deep_check"], "FAIL")
+        for r in (self.normal, self.board):
+            html = r["html"]
+            for state in ("PASS", "FAIL", "SKIPPED", "UNAVAILABLE", "UNKNOWN"):
+                self.assertIn(".checks ." + state, html)
+            self.assertIn('class="badge SKIPPED">视觉复核 · SKIPPED', html)
+            self.assertEqual(html.count('class="badge '), 6)
+            self.assertNotIn("全部检查通过", html)
+            self.assertNotIn("全部通过", html)
+
     def test_schematic_only(self):
         result = self.normal
         self.assertTrue(result["ok"])

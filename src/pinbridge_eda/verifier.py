@@ -1772,10 +1772,11 @@ def verify_hal_source(
                 dirs.append(out_dir)
             cross = run_target_cross_compile(target, src, include_dirs=dirs)
             extra["target_compile"] = cross
-            if target in {"generic", "stc51"} and cross["status"] == "compiled":
+            status = cross.get("status") if isinstance(cross, dict) else None
+            if target in {"generic", "stc51"} and status == "compiled":
                 compiler_checked, compiler_name = True, "sdcc"
-            if cross["status"] == "compile_failed":
-                errors.append("TARGET_COMPILE_FAILED: " + cross["message"])
+            if status == "compile_failed":
+                errors.append("TARGET_COMPILE_FAILED: " + str(cross.get("message") or "目标编译失败"))
     elif target in {"esp32", "ch32"}:
         warnings.append(f"{target} HAL 未在当前离线校验中执行目标交叉编译器构建")
 

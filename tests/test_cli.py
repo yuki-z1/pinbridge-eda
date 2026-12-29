@@ -61,6 +61,8 @@ class ReportCliTests(unittest.TestCase):
             self.assertNotIn(Path(tmp).name, out)
             self.assertFalse(result["visual_review_executed"])
             self.assertEqual(result["out_file_name"], target.name)
+            self.assertEqual(result["check_statuses"]["visual_review"], "SKIPPED")
+            self.assertIsInstance(result["all_requested_checks_passed"], bool)
             self.assertEqual(result["bytes"], target.stat().st_size)
             self.assertEqual(result["sha256"], hashlib.sha256(target.read_bytes()).hexdigest())
 
@@ -433,6 +435,18 @@ class TestUnifiedCli(unittest.TestCase):
                 )
                 self.assertEqual(code, 2)
                 self.assertIn("合规拦截", json.loads(out)["error"])
+
+    def test_statuses_match_brief_in_all_modes(self):
+        project = Path(__file__).resolve().parents[1] / "examples" / "01_normal_stm32_board"
+        for flags in ([], ["--compact"], ["--review"]):
+            code, output, err = _run_cli(["analyze", str(project), "--json", "--repair-brief", *flags])
+            self.assertEqual(code, 0, err)
+            data = json.loads(output)
+            self.assertEqual(data["check_statuses"], dict(schematic_diagnostics="PASS", l4_constraints="PASS",
+                             pcb_consistency="SKIPPED", pcb_deep_check="SKIPPED", visual_review="SKIPPED"))
+            self.assertTrue(data["all_requested_checks_passed"])
+            for key in ("check_statuses", "all_requested_checks_passed"):
+                self.assertEqual(data[key], data["repair_brief"][key])
 
     def test_analyze_l4_summary_matches_mcp_in_all_modes(self) -> None:
         examples = Path(__file__).resolve().parents[1] / "examples"

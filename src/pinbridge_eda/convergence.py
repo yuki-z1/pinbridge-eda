@@ -27,7 +27,7 @@ from .pcb_deep_rules import (
 )
 from .pcb_layout import inspect_and_render_pcb_layout
 from .repair_brief import _safe_basename, _sanitize_text, build_repair_brief
-from .topology_engine import analyze_project
+from .topology_engine import analyze_project, build_project_topology, parse_eprj3_project
 
 _ARCHIVES = {".epro2", ".epru", ".zip"}
 _MAX_PLAIN_ZIP_ENTRIES = 512
@@ -215,10 +215,128 @@ def _normalize(item, severity):
                 fix_hint_zh=_clean(item.get("fix_hint_zh")))
 
 
+def _nc(name):
+    return bool(re.search(r"(?i)(?:^|_)(?:NC|DNC)$|^(?:NC|DNC)_|^N\.C\.$", name))
+
+
+def _endpoint(pin, ref=""):
+    if isinstance(pin, str):
+        # Compact peers are formatted as R1(value).1:pin_name.
+        match = re.fullmatch(r"([^(.]+)(?:\(.*\))?\.([^:]+)(?::.*)?", pin)
+        return _clean(".".join(match.groups())) if match else ""
+    if not isinstance(pin, dict) or pin.get("no_connect"):
+        return ""
+    ref = _clean(pin.get("designator") or ref)
+    number = _clean(pin.get("pin_num", pin.get("num")))
+    return f"{ref}.{number}" if ref and number else ""
+
+
+def _topology_summary(data):
+    """Omit unavailable dimensions. Empty lists are evidence of an actual empty set."""
+    if not isinstance(data, dict):
+        return {}
+    saved = data.get("topology_summary")
+    saved = saved if isinstance(saved, dict) else {}
+    result = {}
+    mcu = data.get("mcu")
+    mcu = mcu if isinstance(mcu, dict) else {}
+    for field in ("designator", "name"):
+        key = "mcu_" + field
+        if key in saved or field in mcu or ("mcu" in data and data["mcu"] is None):
+            result[key] = _clean(saved.get(key, mcu.get(field)))
+    components = data.get("components")
+    if isinstance(saved.get("component_designators"), list):
+        result["component_designators"] = _names(saved["component_designators"])
+    elif isinstance(components, (list, dict)):
+        parts = components.values() if isinstance(components, dict) else components
+        result["component_designators"] = _names([c.get("designator") if isinstance(c, dict) else c
+                                                   for c in parts])
+
+    nets = {}
+    pins = mcu.get("pins")
+    if isinstance(pins, list):
+        connected, signals = set(), set()
+        for pin in pins:
+            if not isinstance(pin, dict):
+                continue
+            net = _clean(pin.get("net")).strip()
+            number = _clean(pin.get("pin_num", pin.get("pin_name")))
+            role = pin.get("role")
+            if (not net or not number or _nc(net) or _nc(_clean(pin.get("pin_name")))
+                    or role in ("UNCONNECTED", "NC", "DNC") or pin.get("no_connect")):
+                continue
+            connected.add(number)
+            if role != "POWER":
+                signals.add(number)
+            if role == "POWER" and data.get("compact") is True:
+                continue  # Compact power pins omit peers.
+            eps = nets.setdefault(net, set())
+            eps.add(_endpoint(pin, result.get("mcu_designator")))
+            if isinstance(pin.get("peers"), list):
+                eps.update(_endpoint(p) for p in pin["peers"])
+        result.update(mcu_connected_pins=sorted(connected), effective_signal_count=len(signals))
+        result["endpoint_scope"] = "mcu"
+    if isinstance(saved.get("mcu_connected_pins"), list):
+        result["mcu_connected_pins"] = _names(saved["mcu_connected_pins"])
+    count = saved.get("effective_signal_count")
+    if type(count) is int and count >= 0:
+        result["effective_signal_count"] = count
+
+    raw = saved.get("net_endpoints", data.get("nets"))
+    if isinstance(raw, (dict, list)):
+        entries = raw.items() if isinstance(raw, dict) else (
+            (n.get("name"), n) for n in raw if isinstance(n, dict))
+        nets = {}
+        result["endpoint_scope"] = "mcu" if saved.get("endpoint_scope") == "mcu" else "full"
+        for name, entry in entries:
+            if isinstance(entry, dict):
+                if entry.get("auto"):
+                    continue
+                entry = entry.get("pins")
+            if isinstance(entry, list):
+                nets[_clean(name)] = {_endpoint(p) for p in entry}
+    if "endpoint_scope" in result:
+        result["net_endpoints"] = {n: sorted(eps - {""}) for n, eps in nets.items()
+                                   if n and not _nc(n) and not re.search(r"(?:^|:)N\$\d+$", n) and eps - {""}}
+    return result
+
+
+def _functional_changes(old, new):
+    changes = []
+    common = old.keys() & new.keys()
+    identity = [k for k in ("mcu_designator", "mcu_name") if k in common and old[k] != new[k]]
+    if identity:
+        changes.append(dict(kind="mcu_changed", message="主控变更：" + "，".join(
+            f"{old[k]} → {new[k]}" for k in identity)))
+    for field, kind, label in (("component_designators", "removed_components", "消失的器件"),
+                               ("mcu_connected_pins", "disconnected_mcu_pins", "主控失去连接的脚位")):
+        if field in common:
+            missing = sorted(set(old[field]) - set(new[field]))
+            if missing:
+                changes.append(dict(kind=kind, items=missing, message=label + "：" + "、".join(missing)))
+    if "net_endpoints" in common and old.get("endpoint_scope") == new.get("endpoint_scope"):
+        current = {n: set(eps) for n, eps in new["net_endpoints"].items()}
+        for name, endpoints in sorted(old["net_endpoints"].items()):
+            previous = set(endpoints)
+            if previous <= current.get(name, set()) or any(previous <= eps for eps in current.values()):
+                continue
+            changes.append(dict(kind="net_endpoint_lost", net=name, endpoints=endpoints,
+                                message=f"{name} 原端点未完整保留：" + "、".join(endpoints)))
+    if "effective_signal_count" in common:
+        before, after = old["effective_signal_count"], new["effective_signal_count"]
+        if after < before:
+            changes.append(dict(kind="signal_count_decreased", message=f"有效信号脚减少：{before} → {after}"))
+    return changes
+
+
 def _saved(path):
     payload = json.loads(path.read_text("utf-8-sig"))
     if not isinstance(payload, dict):
         raise ValueError("快照必须为 JSON 对象")
+    if isinstance(payload.get("analysis"), dict):
+        payload = {**payload["analysis"], **payload}
+    if isinstance(payload.get("compact"), dict):
+        payload = {**payload["compact"], **payload}
     brief = payload.get("repair_brief")
     if not (isinstance(brief, dict) and all(isinstance(brief.get(k), list)
                                            for k in ("p0_blockers", "p1_warnings"))):
@@ -234,7 +352,7 @@ def _saved(path):
         compact = {k: payload[k] for k in ("project_name", "mcu", "component_count", "net_count",
                                            "diagnostics", "layout_check", "project_health",
                                            "repair_brief") if k in payload}
-    return payload.get("project_name") or brief.get("project_name"), brief, compact
+    return payload.get("project_name") or brief.get("project_name"), brief, compact, _topology_summary(payload)
 
 
 def _inspect(path, parameters):
@@ -249,7 +367,11 @@ def _inspect(path, parameters):
             with _workspace() as stage:
                 pcb = inspect_and_render_pcb_layout(project, stage, analysis=analysis, **parameters)
         brief = build_repair_brief(analysis, layout_check=pcb)
-        return analysis["project_name"], brief, _compact_analyze_payload(analysis)
+        # The public analysis omits raw nets and non-MCU endpoints. Recover them
+        # before the temporary project is released, without changing its JSON contract.
+        topology = build_project_topology(parse_eprj3_project(project))
+        summary = _topology_summary(dict(topology, mcu=analysis.get("mcu")))
+        return analysis["project_name"], brief, _compact_analyze_payload(analysis), summary
 
 
 def _indexed(snapshot):
@@ -265,7 +387,9 @@ def _indexed(snapshot):
 def _transition(prev, curr):
     old, new = _indexed(prev), _indexed(curr)
     introduced = [item for key, item in new.items() if key not in old]
-    return dict(from_index=prev["index"], to_index=curr["index"],
+    changes = _functional_changes(prev.get("topology_summary", {}), curr.get("topology_summary", {}))
+    return dict(functional_changes=changes, has_functional_regression=bool(changes),
+                from_index=prev["index"], to_index=curr["index"],
                 from_label=prev["label"], to_label=curr["label"],
                 p0_delta=curr["p0_count"] - prev["p0_count"],
                 p1_delta=curr["p1_count"] - prev["p1_count"],
@@ -305,14 +429,14 @@ def analyze_convergence(snapshots, *, min_power_mil=DEFAULT_MIN_POWER_MIL, min_s
         if label is not None and not isinstance(label, str):
             raise ValueError("标签必须为文字")
         start = time.perf_counter()
-        name, brief, compact = _saved(path) if kind == "json" else _inspect(path, parameters)
+        name, brief, compact, topology = _saved(path) if kind == "json" else _inspect(path, parameters)
         project_name = project_name or (_clean(_safe_basename(str(name))) if name else "")
-        rows.append(_snapshot_row(brief, compact, index=index, label=label or path.stem,
+        rows.append(_snapshot_row(brief, compact, topology=topology, index=index, label=label or path.stem,
                                   kind=kind, elapsed_ms=(time.perf_counter() - start) * 1000))
     return _build_ledger(project_name, rows, parameters)
 
 
-def _snapshot_row(brief, compact, *, index, label, kind, elapsed_ms):
+def _snapshot_row(brief, compact, *, index, label, kind, elapsed_ms, topology=None):
     p0 = [_normalize(item, "P0") for item in brief["p0_blockers"]]
     p1 = [_normalize(item, "P1") for item in brief["p1_warnings"]]
     size = len(json.dumps(compact, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
@@ -320,6 +444,7 @@ def _snapshot_row(brief, compact, *, index, label, kind, elapsed_ms):
                 p0_count=len(p0), p1_count=len(p1), total_issues=len(p0) + len(p1),
                 status="blocked" if p0 else "warning_only" if p1 else "pass",
                 ready_for_firmware=not p0 and brief.get("ready_for_firmware") is True,
+                topology_summary=topology if topology is not None else _topology_summary(compact),
                 compact_bytes=size, elapsed_ms=round(elapsed_ms, 3), p0_items=p0, p1_items=p1)
 
 
@@ -442,6 +567,7 @@ def render_convergence_svg(report, *, standalone=True) -> str:
     text(24, 117, peak, "#94a3b8")
     text(24, 265, 0, "#94a3b8")
     regressions = {t["to_index"]: len(t["introduced"]) for t in report["transitions"]}
+    functional = {t["to_index"] for t in report["transitions"] if t.get("has_functional_regression")}
     points = []
     for i, row in enumerate(rows, 1):
         x = round(60 + (width-100) * (i-.5) / len(rows))
@@ -456,7 +582,10 @@ def render_convergence_svg(report, *, standalone=True) -> str:
             svg.append(f'<rect x="{x+dx-15}" y="{260-height}" width="30" height="{height}" '
                        f'rx="3" fill="{color}" opacity=".83"/>')
             text(x + dx, 284, count, color)
-        text(x, 311, f"R{i}")
+        if i in functional:
+            text(x, 311, f"R{i} · 功能变化", gold)
+        else:
+            text(x, 311, f"R{i}")
         lines = _wrap_svg_label(row["label"], max_units=13)
         if len(lines) == 1:
             text(x, 336, lines[0], "#a5b4cc")
@@ -490,6 +619,9 @@ def render_convergence_markdown(report) -> str:
         lines.extend(("", f'## R{t["from_index"]} → R{t["to_index"]} '
                       f'· 已解决 {len(t["resolved"])} · 新增 {len(t["introduced"])} '
                       f'· 持续 {len(t["persisted"])}' + (" · 回归" if t["has_regression"] else ""), ""))
+        if t.get("has_functional_regression"):
+            lines.append("**功能变化提醒，请核对设计意图（不计入 P0/P1）**")
+            lines.extend(f'- {cell(change["message"])}' for change in t["functional_changes"])
         for key, title in (("introduced", "新增"), ("resolved", "解决"), ("persisted", "持续")):
             for item in t[key]:
                 location = " ".join(item["targets"] + [item["sheet"], item["side"]])

@@ -67,7 +67,7 @@ class RepairBriefTests(unittest.TestCase):
 
     def test_normal_and_top_level_contract(self):
         rb = build_repair_brief(analyze_project(NORMAL))
-        self.assertEqual(set(rb), {"status", "ready_for_firmware", "p0_count", "p1_count",
+        self.assertEqual(set(rb), {"check_statuses", "all_requested_checks_passed", "status", "ready_for_firmware", "p0_count", "p1_count",
                                    "p0_blockers", "p1_warnings", "disclaimer_zh", "prompt_markdown"})
         self.assertEqual(rb["status"], "pass")
         self.assertTrue(rb["ready_for_firmware"])

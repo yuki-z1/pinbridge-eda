@@ -187,13 +187,82 @@ class ConnectivityTests(unittest.TestCase):
         self.assertFalse(find_unrouted_nets(board(pads=pads+[dict(via, ref="J1")], traces=copper)))
 
 
+class NpthTests(unittest.TestCase):
+    def hits(self, hole=None, pads=(), **groups):
+        hole = hole or pad(net="", layer=12, hole_width=10)
+        deep = run_pcb_deep_checks(board(pads=[hole, *pads], **groups))
+        hits = [i for i in deep["issues"] if i["code"] == "PCB_NPTH_COPPER_INTRUSION"]
+        self.assertEqual(deep["counts"]["npth_copper_intrusion"], len(hits))
+        return hits
+
+    def test_crossing_flags_and_layers(self):
+        for flags in (dict(plated=False), dict(isPlated=False), dict(hole={"plated": False}),
+                      dict(hole={"isPlated": False}), dict(padType="npth"), dict(hole={"type": "NPTH"})):
+            hole = dict(pad(net="A", w=20, h=20, hole_width=10), **flags)
+            hits = self.hits(hole, traces=[line(layer=i) for i in (1, 2, 16)] + [line(y=9)])
+            self.assertEqual([(i["layer"], i["severity"]) for i in hits],
+                             [(1, "error"), (2, "error"), (16, "error")])
+
+    def test_slots_cross_at_far_end(self):
+        for w, h, angle in ((10, 50, 0), (50, 10, 90), (50, 10, 45)):
+            hole = pad(hole_width=w, hole_height=h, hole={"holeType": "SLOT"}, plated=False, angle=angle)
+            hit, = self.hits(hole, traces=[line(y=14, width=2)])
+            self.assertEqual(hit["severity"], "error")
+            self.assertFalse(self.hits(hole, traces=[line(y=32, width=2)]))
+
+    def test_clearance_and_pours(self):
+        hit, = self.hits(traces=[line(y=10, net="")])
+        self.assertEqual((hit["severity"], hit["metric_mil"]), ("warning", 2))
+        self.assertFalse(self.hits(traces=[line(y=12.5), line(fill=True), dict(line(), is_pour=True)],
+                                   pours=[pour(rectangle(-20, -20, 20, 20))]))
+
+    def test_plated_unassigned_and_via_are_not_drill_keepouts(self):
+        for ref in ("J1", "MH1", "SCREW1"):
+            for net in ("A", ""):
+                self.assertFalse(self.hits(pad(net=net, ref=ref, hole_width=8, w=20, h=20),
+                                           traces=[line()], vias=[pad(layer=12, hole_width=5)]))
+        self.assertFalse(self.hits(pad(net="", plated=True, hole_width=10), traces=[line()]))
+
+    def test_copper_shapes_and_via(self):
+        for p in (pad(x=8, angle=45), pad(x=8, shape="ELLIPSE", h=6),
+                  pad(points=rectangle(-8, -8, 8, 8))):
+            hit, = self.hits(pads=[p])
+            self.assertEqual(hit["severity"], "error")
+        hit, = self.hits(vias=[pad(x=12, layer=12, shape="CIRCLE", hole_width=4)])
+        self.assertEqual((hit["severity"], hit["metric_mil"]), ("warning", 2))
+
+    def test_ellipse_tangency_between_render_vertices(self):
+        t = .21
+        x, y = 10*math.cos(t), 4*math.sin(t)
+        angle = math.atan2(y/16, x/100)
+        for distance, expected in ((5, ["error"]), (9.49, ["warning"]), (9.5, [])):
+            ellipse = pad(x=x+distance*math.cos(angle), y=y+distance*math.sin(angle),
+                          shape="ELLIPSE", w=20, h=8)
+            self.assertEqual([i["severity"] for i in self.hits(pads=[ellipse])], expected)
+        slot = pad(hole_width=50, hole_height=10, plated=False)
+        hit, = self.hits(slot, pads=[pad(y=9, shape="ELLIPSE", w=20, h=8)])
+        self.assertEqual(hit["severity"], "error")
+
+    def test_parser_keeps_plating_and_raw_dimensions(self):
+        layout = board()
+        records = defaultdict(list, PAD=[("hole", dict(layerId=12, holeDiameter=10)),
+                                          ("pth", dict(layerId=12, holeDiameter=10, isPlated=True,
+                                                       defaultPad=dict(width=18)))])
+        pcb_layout._populate(layout, records, {})
+        hole, pth = layout["pads"]
+        self.assertEqual((hole["width"], hole["raw_pad_width"], pth["raw_pad_width"]), (10, 0, 18))
+        self.assertTrue(pth["isPlated"])
+        self.assertFalse(self.hits(pth, traces=[line()]))
+
+
 class DrillRingTests(unittest.TestCase):
     def test_unassigned_mechanical_and_non_copper_holes(self):
         pads = [pad(net="", ref=ref, hole_width=6) for ref in ("MH1", "H1", "FID1", "MK2")]
         pads.extend([pad(net="", hole_width=10), pad(net=None, hole_width=12),
                      pad(net="?", hole_width=6, layer=3),
                      pad(net="", hole_width=8, points=rectangle(-4, -10, 4, 10))])
-        self.assertFalse(issues(pads=pads))
+        for p in pads:
+            self.assertFalse(issues(pads=[p]))
 
     def test_explicit_npth_even_with_net(self):
         for flags in (dict(hole={"plated": False}), dict(hole={"isPlated": False}),
@@ -310,7 +379,7 @@ class ClearanceTests(unittest.TestCase):
                          (False, 4, [], []))
         self.assertEqual(set(empty["counts"]), {"total", "clearance_risk", "edge_clearance", "power_trace_thin", "signal_trace_thin",
                                                 "decoupling_too_far", "crystal_too_far", "unrouted_net",
-                                                "drill_ring_risk"})
+                                                "drill_ring_risk", "npth_copper_intrusion"})
         self.assertFalse(any(empty["counts"].values()))
 
     def test_invalid_values_rejected_even_without_board(self):
@@ -502,6 +571,19 @@ class IntegrationTests(unittest.TestCase):
         self.project = self.root / "project"
         self.project.mkdir()
         self.stack.enter_context(patch.object(pcb_layout, "extract_pcb_layout", return_value=self.layout))
+
+    def test_npth_crop_and_brief(self):
+        hole = pad(net="", layer=12, ref="MH1", shape="CIRCLE", points=[], angle=0, hole_width=10, hole_height=10,
+                   bbox=pcb_layout._box([(-5, -5), (5, 5)]))
+        self.layout.update(pads=[hole], traces=[line(), line(layer=2, y=10)])
+        deep = pcb_layout.inspect_and_render_pcb_layout(self.project, self.out)["deep_check"]
+        self.assertEqual(deep["counts"]["npth_copper_intrusion"], 2)
+        self.assertEqual([Path(c["path"]).name for c in deep["crops"]],
+                         ["crop_deep_1_npth.svg", "crop_deep_2_npth.svg"])
+        ET.parse(deep["crops"][0]["path"])
+        brief = brief_for(deep)
+        self.assertEqual((brief["p0_count"], brief["p1_count"]), (1, 1))
+        self.assertIn("NPTH", brief["p0_blockers"][0]["fix_hint_zh"])
 
     def test_render_separate_crops(self):
         result = pcb_layout.inspect_and_render_pcb_layout(self.project, self.out)

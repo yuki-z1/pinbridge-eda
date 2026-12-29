@@ -200,8 +200,14 @@ def run_schematic_diagnostics(
                 # 但凡内部换位/增删，或至少一侧连接度 <= 1，必报疑似手抖假连接
                 pins_a = len(nets.get(a, {}).get("pins") or [])
                 pins_b = len(nets.get(b, {}).get("pins") or [])
-                if pins_a >= 2 and pins_b >= 2 and len(a) == len(b) and a[0] != b[0] and a[1:] == b[1:]:
-                    continue
+                if pins_a >= 2 and pins_b >= 2 and len(a) == len(b):
+                    if a[0] != b[0] and a[1:] == b[1:]:
+                        continue
+                    # Keep separators so a change inside a word cannot match a color channel.
+                    left, right = (re.split(r"([^A-Z0-9]+)", n.upper()) for n in (a, b))
+                    diffs = [(x, y) for x, y in zip(left, right) if x != y]
+                    if len(left) == len(right) and len(diffs) == 1 and set(diffs[0]) <= set("RGBWY"):
+                        continue
                 pair = (a, b)
                 if pair not in reported_pairs:
                     reported_pairs.add(pair)
