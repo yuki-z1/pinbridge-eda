@@ -1070,3 +1070,9 @@ pre.code .warn{color:var(--warn);font-weight:600;}
 .pr-chk{display:inline-flex;align-items:center;gap:4px;white-space:nowrap;font-size:12px;cursor:pointer;}
 .pr-stale{margin-top:3px;font-size:11.5px;color:var(--bad,#d14343);line-height:1.4;}
 .pr-empty{padding:14px;font-size:12.5px;color:var(--text-3);text-align:center;}
+
+#convergencePanel .pcb-panel-head{flex-wrap:wrap;gap:10px}
+#convergencePanel h2{margin-right:auto}
+#convergenceSummary{font-size:13px;line-height:1.7;margin:8px 0 0}
+#convergenceSvgBox:not(:empty){margin-top:12px;background:#0b1020;border-radius:12px;overflow-x:auto}
+#convergenceSvgBox svg{display:block;width:100%;min-width:700px;max-height:360px}

@@ -34,6 +34,7 @@
     S.running = false;
     $("runBar").classList.remove("on");
     S.projectPath = path;
+    PB.resetReportPanel();
     S.projectLoading = true;
     S.checkDone = false;
     if (S.llmAbortCtrl) {
@@ -77,6 +78,7 @@
     return Api.analyze(path, mcu, false, null).then(function (anaRes) {
       if (!current()) return false;
       S.analyzeData = anaRes;
+      PB.refreshConvergence();
       S.pinReviewDraft = {};
       var prSum = anaRes.pin_review && anaRes.pin_review.summary;
       if (prSum && (prSum.changed_reconfirm_count > 0 || prSum.unknown_polarity_count > 0)) {
@@ -158,6 +160,7 @@
     ]).then(function (pair) {
       if (!current()) return;
       S.analyzeData = pair[0];
+      PB.refreshConvergence();
       PB.resetPcbView();
       S.generateData = pair[1];
       S.configVersion = (pair[1] && pair[1].config_version) || "";
@@ -550,6 +553,7 @@
     PB.applyTheme((qTheme === "dark" || qTheme === "light") ? qTheme : (savedTheme === "dark" ? "dark" : "light"), false);
 
     PB.bindEvents();
+    PB.bindReportEvents();
 
     Promise.all([Api.getStatus(), Api.getModels()]).then(function (pair) {
       var st = pair[0], ms = pair[1];

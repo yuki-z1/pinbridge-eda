@@ -175,6 +175,13 @@ description: >-
 
 ---
 
+## v0.3.0 接口审计与返工复核
+
+`analyze` 的 P1 风险提前说明覆盖 Type-C 端接 `USBC_CC_RESISTOR_ISSUE`、I²C 上拉 `I2C_PULLUP_MISSING`、晶振负载 `XTAL_LOAD_CAP_ISSUE` 和稳压器去耦 `REGULATOR_DECOUPLING_MISSING`。先看 `targets` 与 `fix_hint_zh`，核实模块自带器件、协议芯片和手册要求。旧诊断会去重，CC 短接或共用提示仍需单独核查。
+
+- 按改版顺序运行 `pinbridge convergence v1 v2 --label 初版 --label 复查 --out outputs/revisions --json`。至少提供两个工程或分析 JSON。省略 `--out` 时只打印，省略 `--json` 时显示 Markdown。核对各轮新增与解决项，避免总数相同掩盖回归。
+- 运行 `pinbridge report project --out outputs/signoff.html --json` 导出单文件离线报告，可用 `--board`、`--mcu` 指定板与主控。两条命令均支持 `--min-power-mil`、`--min-signal-mil`、`--clearance-mil`。产物放在工程目录外。签核前仍需人工看图、核对手册并运行原生 ERC/DRC。
+
 ## 统一 CLI 命令速查（`pinbridge` 或 `python -m pinbridge_eda`）
 
 `analyze --compact --json` 按实际字段 `component_count`、`net_count`、`schematic_count`、`pcb_count`、`mcu`、`diagnostics` 与 `power_on_review` 读取。需要排查重叠、丝印压焊盘、同面丝印文字互叠或查看局部图时使用 `pcb-view`。

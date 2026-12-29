@@ -81,3 +81,11 @@
     - 依据所填端点与密钥拉取可用模型列表（遵循 `sk-sp-` 错配拦截）。
 13. **`POST /api/open-app-dir`**
     - 在本机文件管理器中打开应用目录或导出目录。
+
+## 签核报告与收敛轨迹
+
+电路体检页保留 #btnExportHtmlReport（data-role="export-html-report"）和 #convergencePanel（data-role="convergence-panel"），面板含 #btnRefreshConvergence、#convergenceSummary、#convergenceSvgBox。app_report.js 在 app_actions.js 和 app.js 之间加载。工程载入和复查成功后自动刷新，手动刷新只读历史。
+
+- `POST /api/export-html-report` 接收 `project_path`、可选 `mcu_designator`、`board` 及线宽和间距参数，按磁盘工程重新分析，下载 UTF-8 的 `text/html` 附件。
+- `GET /api/convergence?project_path=...` 或 `POST /api/convergence` 按 `project_path` 返回进程内最近 12 次成功体检。少于两轮时返回 `ok=true`、`available=false`、`snapshot_count` 和 `message`。足够时返回 `available=true` 及 `snapshots`、`transitions`、`summary`、`converged`、`markdown`、内联 `svg`。
+- POST 也可传 `snapshots` 路径数组（至少两项）单独比较。两个 POST 接口均接受 `min_power_mil`、`min_signal_mil` 和 `clearance_mil`。历史记录不按新阈值重算。

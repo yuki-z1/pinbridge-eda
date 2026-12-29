@@ -161,6 +161,10 @@ from .services.export_diff_bridge import (
     run_highlight,
 )
 
+from .services.report_convergence import (
+    record_analysis_snapshot, clear_session_snapshots, get_session_convergence, export_html_report_for_web,
+)
+
 
 def __getattr__(name: str) -> Any:
     # 每次探测都会重新赋值，直接导入会让门面永久保留初始值 None。
@@ -171,6 +175,7 @@ def __getattr__(name: str) -> Any:
 
 # 沿用原模块星号导入的公开范围，私有符号仍可按名称显式导入。
 __all__ = [
+    "record_analysis_snapshot", "clear_session_snapshots", "get_session_convergence", "export_html_report_for_web",
     "annotations", "atexit", "difflib", "hashlib", "io", "json", "os", "re", "secrets", "shutil",
     "subprocess", "tempfile", "threading", "sys", "time", "urllib", "zipfile", "Path", "Any",
     "find_lceda_cli", "run_cli_command", "diff_projects", "render_diff_markdown",

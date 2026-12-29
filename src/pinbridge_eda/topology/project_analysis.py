@@ -10,6 +10,7 @@ from typing import Any
 from pinbridge_eda.eprj3_parser import parse_eprj3_project
 from pinbridge_eda.epro2_loader import _load_json
 
+from .interface_rules import run_interface_checks
 from .diagnostics_rules import _is_mechanical_mounting_hole, run_schematic_diagnostics
 from .mcu_classifier import extract_mcu_pinmap, list_mcu_candidates
 from .netlist_builder import build_project_topology
@@ -749,6 +750,28 @@ def _build_power_on_review(
     }
 
 
+def _merge_interface_checks(diagnostics, findings):
+    issues = diagnostics["issues"]
+    # 旧规则的首个目标分别是网络、连接器位号，其余为辅助定位信息。
+    i2c = {i["targets"][0] for i in issues if i["code"] == "I2C_MISSING_PULLUP"}
+    cc = {i["targets"][0] for i in issues
+          if i["code"] in {"TYPEC_CC_MISSING_PULLDOWN", "TYPEC_CC_PULLDOWN_VALUE"}}
+    for issue in findings:
+        targets = issue["targets"]
+        if issue["code"] == "I2C_PULLUP_MISSING":
+            remaining = [net for net in targets if net not in i2c]
+            if not remaining:
+                continue
+            if remaining != targets:
+                issue = dict(issue, targets=remaining,
+                             message=f"I²C 网络 {'、'.join(remaining)} 未发现接至电源轨的上拉电阻。")
+        elif issue["code"] == "USBC_CC_RESISTOR_ISSUE" and targets and targets[0] in cc:
+            if not any(word in issue["message"] for word in ("短接", "共用")):
+                continue
+        issues.append(issue)
+    diagnostics["issue_count"] = len(issues)
+
+
 def analyze_project(
     project_path: str | Path,
     mcu_designator: str | None = None,
@@ -763,6 +786,7 @@ def analyze_project(
     pcb_consistency = _check_pcb_net_consistency(parsed, topology)
     diagnostics = run_schematic_diagnostics(parsed, topology, mcu=mcu, pcb_consistency=pcb_consistency)
     review = _build_review_summaries(topology, mcu)
+    _merge_interface_checks(diagnostics, run_interface_checks(topology["components"], topology["nets"], mcu=mcu))
     power_on_review = _build_power_on_review(parsed, topology, diagnostics, pcb_consistency, review)
     health = parsed.get("project_health") or {}
     result = {

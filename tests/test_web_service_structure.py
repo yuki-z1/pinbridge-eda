@@ -26,6 +26,9 @@ _IMPLEMENTATIONS = {
         "_preset_templates", "_public_models", "get_models_state", "_saved_model_key",
         "discover_models_for_web", "_MODELS_LOCK", "mutate_models", "_apply_model_action",
     ),
+    "report_convergence": (
+        "record_analysis_snapshot", "clear_session_snapshots", "get_session_convergence", "export_html_report_for_web",
+    ),
     "analysis_pcb": (
         "_build_smt_summary", "_split_diag_title_and_why", "_enrich_diagnostics",
         "_resolve_client_sync_capability", "_PCB_VIEW_SESSIONS", "_PCB_VIEW_LOCK", "_PCB_FILENAME",

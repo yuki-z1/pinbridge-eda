@@ -63,6 +63,9 @@ class PagesDemoTests(unittest.TestCase):
         self.assertIsNone(re.search(r"(?i)\bsrc\s*=|@import|url\s*\((?!#)|\bfetch\s*\(|"
                                     r"XMLHttpRequest|WebSocket|<link\b|(?:href|src)=['\x22]//", self.page))
         for url in re.findall(r"https?://[^\s\x22<>]+", self.page):
+            if url in {"https://jlc-ext.com/item/eda_wlpvltbk/pinbridge-eda-bridge",
+                       "https://www.bilibili.com/video/BV1Cu2KzWENK/"}:
+                continue
             self.assertRegex(url, r"^https://github\.com/yuki-z1/pinbridge-eda(?:/|\.git$|$)")
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is needed to check the inline script")
@@ -171,6 +174,15 @@ class PagesDemoTests(unittest.TestCase):
                 self.assertIn(code, view)
                 self.assertIn(f"[{code}]", prompt)
 
+    def test_trio_inline_convergence(self):
+        card = self.page.split('<article class="trio">')[1].split("</article>")[0]
+        self.assertIn("TRIO 多轮返工收敛实证", card)
+        self.assertIn('aria-label="返工收敛趋势"', card)
+        self.assertIn("CONVERGED · P0=0 P1=0", card)
+        self.assertEqual(re.findall(r"<td>R(\d)</td><td>(.*?)</td><td>(\d)</td><td>(\d)</td>", card), [
+            ("1", "04 初版布线", "0", "1"), ("2", "04r1 改焊环回归", "1", "1"),
+            ("3", "04r3 修复间距", "0", "0"), ("4", "05 终版签核", "0", "0")])
+
     def test_revision_patch(self):
         for token in ("FOOTPRINT_LCSC_MISMATCH", "C2286", "PA0 → PA1", "ticket", "Unified Diff",
                       'class="del">--- a/board_pins.h', 'class="add">+++ b/board_pins.h', "@@"):
@@ -192,10 +204,10 @@ class PagesDemoTests(unittest.TestCase):
         self.assertIn('data-copy="doctor-cmd"', self.page)
         footer = self.page.split("<footer>")[1].split("</footer>")[0]
         for token in ("pinbridge doctor", "零弹窗", "不拉起 lceda-pro", "MCP stdio",
-                      "topology/", "web/services/", "firmware/", "web/static/app*.js", "8 模块",
-                      "38 个模块", "6 套公开样例", "离线原理图 SVG 渲染", "L4"):
+                      "topology/", "web/services/", "firmware/", "web/static/app*.js", "9 模块",
+                      "41 个模块", "6 套公开样例", "离线原理图 SVG 渲染", "L4"):
             self.assertIn(token, footer)
-        self.assertIn("859 项单测", footer)
+        self.assertIn("926 项单测", footer)
         self.assertIn("25 个 MCU 家族/子系", footer)
         self.assertNotRegex(footer, r"\b(?:708|732|757)\b")
 

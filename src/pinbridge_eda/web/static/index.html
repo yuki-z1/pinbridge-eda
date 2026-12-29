@@ -172,6 +172,15 @@
             <div class="pin-review-scroll" id="pinReviewTableWrap" data-role="pin-review-table"></div>
           </div>
         </div>
+        <div class="card pcb-panel" id="convergencePanel" data-role="convergence-panel">
+          <div class="pcb-panel-head">
+            <h2>多轮收敛追踪</h2>
+            <button class="btn ghost sm" id="btnRefreshConvergence" type="button">刷新轨迹</button>
+            <button class="btn sm" id="btnExportHtmlReport" data-role="export-html-report" type="button" disabled>导出 HTML 签核报告</button>
+          </div>
+          <p id="convergenceSummary" role="status">选择工程后可追踪本次会话最近 12 次体检。</p>
+          <div id="convergenceSvgBox"></div>
+        </div>
         <div class="card pcb-panel" id="pcbLayoutPanel" data-role="pcb-layout-panel">
           <div class="pcb-panel-head">
             <h2>PCB 2D 实图与排版体检</h2>
@@ -561,6 +570,7 @@
 <script src="./app_diff_layout.js"></script>
 <script src="./app_models.js"></script>
 <script src="./app_actions.js"></script>
+<script src="./app_report.js"></script>
 <script src="./app.js"></script>
 </body>
 </html>

@@ -233,6 +233,16 @@ def translate_drc_violations(
             }
         )
 
+    interface_advice = {
+        "USBC_CC_RESISTOR_ISSUE": ("Type-C 的 CC 端接缺失、共用或阻值可疑。",
+            "按端口角色核对 CC1 和 CC2 的独立端接，排查短接，并确认是否由协议芯片管理。"),
+        "I2C_PULLUP_MISSING": ("I²C 信号未发现上拉至电源轨。",
+            "分别核对 SCL、SDA 的上拉电源与阻值，计入模块自带上拉及总线电容。"),
+        "XTAL_LOAD_CAP_ISSUE": ("无源晶振两端的负载电容配置可疑。",
+            "核对两端对地电容，按晶体标称负载与寄生电容复算，并检查芯片内部电容配置。"),
+        "REGULATOR_DECOUPLING_MISSING": ("稳压器输入或输出未发现对地去耦。",
+            "按稳压器手册核对输入、输出电容的有效容值和 ESR，并检查就近接地回路。"),
+    }
     fix_map = {
         "PCB_COMPONENT_OVERLAP_SUSPECT": "请在嘉立创 EDA 中核对同面器件丝印、焊盘和 3D 封装高度间距，确认是否存在真实物理干涉。",
         "PCB_SILKSCREEN_ON_PAD": "微调丝印位号或字符位置以避开焊盘开窗区域，避免贴片或焊接污染、丝印断字影响可读性。",
@@ -255,13 +265,14 @@ def translate_drc_violations(
     }
     for issue in (diagnostics or {}).get("issues") or []:
         code = issue.get("code", "DIAG")
+        summary, hint = interface_advice.get(code, ("", fix_map.get(code, "请根据提示核对对应器件或网络。")))
         translated.append(
             {
                 "source": "TopologyDiagnostics",
                 "code": code,
                 "severity": issue.get("severity", "warning"),
-                "summary_zh": issue.get("message", ""),
-                "fix_hint_zh": fix_map.get(code, "请根据提示核对对应器件或网络。"),
+                "summary_zh": issue.get("message") or issue.get("message_zh") or summary,
+                "fix_hint_zh": issue.get("fix_hint_zh") or hint,
                 "highlight_targets": issue.get("targets", []),
             }
         )
