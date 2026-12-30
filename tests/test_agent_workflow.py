@@ -426,3 +426,168 @@ class GateTests(unittest.TestCase):
             row = run_agent_gate(project, self.root / number, "S2_SCH")
             self.assertEqual(row["decision"], decision)
             self.assertEqual(before, {f: f.stat().st_mtime_ns for f in project.rglob("*")})
+
+
+class S3DeferralTests(unittest.TestCase):
+    def setUp(self):
+        tmp = _workspace()
+        self.root = tmp.__enter__()
+        self.addCleanup(tmp.__exit__, None, None, None)
+        self.policy = dict(require_native_check=True, max_rounds_budget=12)
+
+    def write(self, name, data):
+        path = self.root / name
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        return path
+
+    def board_snap(self, errors=("PCB_UNROUTED_NET",), warnings=(), *, consistency_ok=True):
+        def make(codes):
+            return [dict(code=c, targets=["NET_A"], message_zh="风险 " + c) for c in codes]
+
+        return dict(
+            project_name="S3Demo", has_pcb=True,
+            pcb_consistency=dict(checked=True, ok=consistency_ok),
+            deep_check=dict(enabled=True, issues=[dict(code=c, severity="error", targets=["NET_A"]) for c in errors]),
+            diagnostics={"issues": []},
+            repair_brief=dict(p0_blockers=make(errors), p1_warnings=make(warnings)),
+        )
+
+    def no_conn(self, idx=1):
+        return {
+            "ruleName": "Common", "errorType": "No Connection", "layerIds": [1],
+            "position": {"x": 100.0 + idx, "y": -200.0},
+            "obj1": f"pad{idx}", "obj1Type": "SMD Pad", "explanation": "Common",
+        }
+
+    def spacing(self):
+        return {
+            "ruleName": "copperThickness1oz", "errorType": "Safe Spacing", "layerIds": [1],
+            "position": {"x": 1425.7, "y": -1116.5},
+            "obj1": "trk1", "obj1Type": "Track", "obj2": "via1", "obj2Type": "Via",
+            "minDistance": 0.1677, "clearance": 0.5984, "explanation": "copperThickness1oz",
+        }
+
+    def drc(self, violations, **extra):
+        return {"state": "failed", "totalCount": len(violations), "failedItems": 0, "violations": violations, **extra}
+
+    def run_cli_gate(self, snap_path, stage, folder, native_path=None):
+        args = ["agent-gate", str(snap_path), "--stage", stage, "--run-dir", str(self.root / folder),
+                "--profile", str(self.write("profile.json", self.policy)), "--native-kind", "drc", "--json"]
+        if native_path is not None:
+            args.extend(["--native-report", str(native_path)])
+        with redirect_stdout(io.StringIO()) as out:
+            code = main(args)
+        return code, json.loads(out.getvalue())
+
+    def test_native_structured_fields_and_completeness(self):
+        parsed = parse_native_check_payload(self.drc([self.no_conn(1), self.spacing()]), "drc")
+        self.assertEqual(parsed["status"], "FAIL")
+        self.assertTrue(parsed["details_complete"])
+        self.assertEqual(parsed["error_count"], 2)
+        first, second = parsed["issues"]
+        self.assertEqual(first["error_type"], "No Connection")
+        self.assertEqual(first["code"], "No Connection")
+        self.assertIn("SMD Pad(pad1)", first["message_zh"])
+        self.assertEqual(second["error_type"], "Safe Spacing")
+        self.assertEqual(second["min_distance"], 0.1677)
+        self.assertIn("Track(trk1) ↔ Via(via1)", second["message_zh"])
+
+        for bad in (
+            {"state": "failed", "totalCount": 5, "violations": [self.no_conn(1)]},
+            {"state": "failed", "count": 2, "violations": [self.no_conn(1)]},
+            {"state": "failed", "totalCount": 1, "truncated": True, "violations": [self.no_conn(1)]},
+            {"state": "failed", "totalCount": 1, "count": 2, "violations": [self.no_conn(1)]},
+        ):
+            res = parse_native_check_payload(bad, "drc")
+            self.assertEqual(res["status"], "UNKNOWN")
+            self.assertFalse(res["details_complete"])
+
+        summary_only = parse_native_check_payload({"passed": False, "totalCount": 2}, "drc")
+        self.assertEqual(summary_only["status"], "FAIL")
+        self.assertFalse(summary_only["details_complete"])
+
+    def test_s3_pure_unrouted_defers_without_washing_fail(self):
+        snap = self.write("s3_pure.json", self.board_snap())
+        nat = self.write("drc_pure.json", self.drc([self.no_conn(1), self.no_conn(2)]))
+        code, row = self.run_cli_gate(snap, "S3_LAYOUT", "s3-pure", nat)
+        self.assertEqual(code, 0)
+        self.assertEqual(row["decision"], READY)
+        self.assertEqual(row["check_statuses"]["native_drc"], "FAIL")
+        self.assertEqual(row["check_statuses"]["pcb_deep_check"], "FAIL")
+        self.assertFalse(row["all_requested_checks_passed"])
+        self.assertEqual(row["p0_count"], 1)
+        self.assertEqual(row["native_report"]["error_count"], 2)
+        d = row["deferred_to_s4"]
+        self.assertTrue(d["active"])
+        self.assertEqual((d["core_unrouted_count"], d["native_unrouted_count"]), (1, 2))
+        self.assertIn("允许进入 S4 布线", " ".join(row["decision_reasons"]) + d["summary_zh"])
+        self.assertIn("不代表整板验收", " ".join(row["decision_reasons"]))
+        report = (self.root / "s3-pure" / "workflow_report.md").read_text("utf-8")
+        self.assertIn("### 待 S4 复核", report)
+        self.assertNotIn("无待办风险", report)
+        self.assertIn("No Connection", report)
+
+        # S3 另含未接受 P1 时仍须 USER_DECISION_P1
+        snap_p1 = self.write("s3_p1.json", self.board_snap(warnings=("PCB_SILKSCREEN_ON_PAD",)))
+        code_p1, row_p1 = self.run_cli_gate(snap_p1, "S3_LAYOUT", "s3-p1", nat)
+        self.assertEqual(code_p1, 1)
+        self.assertEqual(row_p1["decision"], "USER_DECISION_P1")
+        self.assertTrue(row_p1["deferred_to_s4"]["active"])
+
+    def test_s3_mixed_spacing_or_core_error_blocks(self):
+        snap_pure = self.write("s3_pure.json", self.board_snap())
+        nat_mixed = self.write("drc_mixed.json", self.drc([self.no_conn(1), self.spacing()]))
+        code_a, row_a = self.run_cli_gate(snap_pure, "S3_LAYOUT", "mix-native", nat_mixed)
+        self.assertEqual((code_a, row_a["decision"], row_a["deferred_to_s4"]), (1, FIX, None))
+
+        snap_clr = self.write("s3_clr.json", self.board_snap(errors=("PCB_UNROUTED_NET", "PCB_CLEARANCE_RISK")))
+        nat_pure = self.write("drc_pure.json", self.drc([self.no_conn(1)]))
+        code_b, row_b = self.run_cli_gate(snap_clr, "S3_LAYOUT", "mix-core", nat_pure)
+        self.assertEqual((code_b, row_b["decision"], row_b["deferred_to_s4"]), (1, FIX, None))
+
+        snap_bad_cons = self.write("s3_cons.json", self.board_snap(consistency_ok=False))
+        code_c, row_c = self.run_cli_gate(snap_bad_cons, "S3_LAYOUT", "mix-cons", nat_pure)
+        self.assertEqual((code_c, row_c["decision"], row_c["deferred_to_s4"]), (1, FIX, None))
+
+    def test_s3_missing_unknown_or_truncated_native_blocks(self):
+        snap = self.write("s3_pure.json", self.board_snap())
+        code_m, row_m = self.run_cli_gate(snap, "S3_LAYOUT", "missing-nat", None)
+        self.assertEqual((code_m, row_m["decision"], row_m["deferred_to_s4"]), (1, BLOCKED, None))
+        code_f, row_f = self.run_cli_gate(snap, "S3_LAYOUT", "missing-file", self.root / "absent.json")
+        self.assertEqual((code_f, row_f["decision"], row_f["deferred_to_s4"]), (1, BLOCKED, None))
+
+        for name, payload, expected in (
+            ("unknown_env", {"foo": "bar"}, BLOCKED),
+            ("missing_type", self.drc([{"obj1": "pad1", "ruleName": "Common"}]), FIX),
+            ("unknown_type", self.drc([{"errorType": "Mystery Rule", "obj1": "pad1"}]), FIX),
+            ("truncated_count", {"state": "failed", "totalCount": 3, "violations": [self.no_conn(1)]}, BLOCKED),
+            ("summary_only", {"passed": False, "totalCount": 2}, FIX),
+        ):
+            with self.subTest(name=name):
+                nat = self.write(name + ".json", payload)
+                code, row = self.run_cli_gate(snap, "S3_LAYOUT", "bad-" + name, nat)
+                self.assertEqual((code, row["decision"], row["deferred_to_s4"]), (1, expected, None))
+
+    def test_s4_and_s5_still_block_unrouted(self):
+        snap = self.write("unrouted.json", self.board_snap())
+        nat = self.write("drc_unrouted.json", self.drc([self.no_conn(1), self.no_conn(2)]))
+        # 同一账本先 S3 进入布线，紧接着 S4/S5 残留飞线均须硬阻断（各用独立后继账本避开连续无进展升级干扰）
+        for stage in ("S4_PCB", "S5_FINAL"):
+            with self.subTest(stage=stage):
+                folder = "s3-to-" + stage.lower()
+                code_s3, row_s3 = self.run_cli_gate(snap, "S3_LAYOUT", folder, nat)
+                self.assertEqual((code_s3, row_s3["decision"]), (0, READY))
+                code, row = self.run_cli_gate(snap, stage, folder, nat)
+                self.assertEqual((code, row["decision"], row["deferred_to_s4"]), (1, FIX, None))
+                self.assertEqual(row["effective_p0_count"], 3)
+
+    def test_final_real_clearance_blocks_with_ample_budget(self):
+        snap = self.write("clr.json", self.board_snap(errors=("PCB_CLEARANCE_RISK",)))
+        nat = self.write("drc_clr.json", self.drc([self.spacing(), self.spacing()]))
+        for stage in ("S4_PCB", "S5_FINAL"):
+            code, row = self.run_cli_gate(snap, stage, "final-" + stage, nat)
+            self.assertEqual((code, row["decision"], row["deferred_to_s4"]), (1, FIX, None))
+            self.assertEqual(row["effective_p0_count"], 3)
+            report = (self.root / ("final-" + stage) / "workflow_report.md").read_text("utf-8")
+            self.assertIn("Safe Spacing", report)
+            self.assertIn("Track(trk1) ↔ Via(via1)", report)

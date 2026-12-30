@@ -87,12 +87,47 @@ def _digest(value):
 _NATIVE_LISTS = ("drc", "erc", "drcViolations", "violations", "issues", "errors")
 _NATIVE_FIELDS = (*_NATIVE_LISTS, "passed", "detailedDrc", "detailedErc")
 _MISSING = ("unavailable", "toolchain_missing", "host_unavailable", "cli_not_found")
+_NATIVE_UNROUTED_TYPES = frozenset({
+    "no connection", "unrouted net", "unrouted", "incomplete net", "ratline", "pcb unrouted net",
+})
+
+
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _kind(kind):
     if not isinstance(kind, str) or kind.lower() not in ("erc", "drc"):
         raise ValueError("native_kind 仅支持 erc 或 drc")
     return kind.lower()
+
+
+def _native_message(row, error_type, rule_name, obj1, obj1_type, obj2, obj2_type,
+                    position, min_distance, clearance, explanation):
+    direct = row.get("message_zh") or row.get("message") or row.get("description")
+    if direct:
+        return convergence._clean(direct)
+    parts = []
+    head = error_type or rule_name
+    if head:
+        if error_type and rule_name and rule_name != error_type:
+            head = f"{error_type} ({rule_name})"
+        parts.append(head)
+    left = f"{obj1_type}({obj1})" if obj1_type and obj1 else (obj1 or obj1_type)
+    right = f"{obj2_type}({obj2})" if obj2_type and obj2 else (obj2 or obj2_type)
+    if left and right:
+        parts.append(f"{left} ↔ {right}")
+    elif left:
+        parts.append(left)
+    if position is not None:
+        parts.append(f"@({position['x']:g}, {position['y']:g})")
+    if min_distance is not None and clearance is not None:
+        parts.append(f"min={min_distance:g}/req={clearance:g}")
+    elif min_distance is not None:
+        parts.append(f"min={min_distance:g}")
+    if explanation and explanation not in (error_type, rule_name):
+        parts.append(explanation)
+    return convergence._clean(" ".join(parts))
 
 
 def _native_issues(rows, default="error", *, severity_field=True):
@@ -106,10 +141,42 @@ def _native_issues(rows, default="error", *, severity_field=True):
             raise ValueError("违规项格式无效")
         level = str(row.get("severity", "")).lower() if severity_field else ""
         severity = {"warn": "warning", "warning": "warning", "info": "info"}.get(level, default)
-        message = row.get("message_zh") or row.get("message") or row.get("description")
-        result.append(dict(severity=severity, code=convergence._clean(row.get("code")),
-                           message_zh=convergence._clean(message),
-                           targets=convergence._names(row.get("targets"))))
+        error_type = convergence._clean(row.get("errorType") or row.get("error_type") or row.get("drcType"))
+        rule_name = convergence._clean(row.get("ruleName") or row.get("rule_name") or row.get("rule"))
+        explanation = convergence._clean(row.get("explanation"))
+        obj1 = convergence._clean(row.get("obj1"))
+        obj1_type = convergence._clean(row.get("obj1Type"))
+        obj2 = convergence._clean(row.get("obj2"))
+        obj2_type = convergence._clean(row.get("obj2Type"))
+        global_index = convergence._clean(row.get("globalIndex"))
+        raw_pos = row.get("position")
+        position = None
+        if isinstance(raw_pos, dict) and _is_number(raw_pos.get("x")) and _is_number(raw_pos.get("y")):
+            position = {"x": float(raw_pos["x"]), "y": float(raw_pos["y"])}
+        raw_layers = row.get("layerIds")
+        layer_ids = [item for item in raw_layers if isinstance(item, int) and not isinstance(item, bool)] \
+            if isinstance(raw_layers, list) else []
+        min_distance = float(row["minDistance"]) if _is_number(row.get("minDistance")) else None
+        clearance = float(row["clearance"]) if _is_number(row.get("clearance")) else None
+        code = convergence._clean(row.get("code")) or error_type or rule_name
+        message = _native_message(row, error_type, rule_name, obj1, obj1_type, obj2, obj2_type,
+                                  position, min_distance, clearance, explanation)
+        entry = dict(severity=severity, code=code, message_zh=message,
+                     targets=convergence._names(row.get("targets")))
+        for k, v in (("error_type", error_type), ("rule_name", rule_name), ("explanation", explanation),
+                     ("obj1", obj1), ("obj1_type", obj1_type), ("obj2", obj2), ("obj2_type", obj2_type),
+                     ("global_index", global_index)):
+            if v:
+                entry[k] = v
+        if position is not None:
+            entry["position"] = position
+        if layer_ids:
+            entry["layer_ids"] = layer_ids
+        if min_distance is not None:
+            entry["min_distance"] = min_distance
+        if clearance is not None:
+            entry["clearance"] = clearance
+        result.append(entry)
     return result
 
 
@@ -122,8 +189,9 @@ def _decode_native(data):
         if any(str(data.get(k)).lower() in _MISSING for k in ("status", "code")):
             raise FileNotFoundError("原生工具不可用")
         if (any(data.get(k, True) is not True for k in ("ok", "success"))
-                or data.get("skipped") or data.get("degraded") or data.get("error")):
-            raise ValueError("原生调用失败、跳过或降级")
+                or data.get("skipped") or data.get("degraded") or data.get("error")
+                or data.get("truncated") is True):
+            raise ValueError("原生调用失败、跳过、降级或已截断")
         if any(k in data for k in _NATIVE_FIELDS):
             break
         wrappers = [k for k in ("value", "result", "data") if k in data]
@@ -133,21 +201,25 @@ def _decode_native(data):
 
     passed = data.get("passed")
     total = data.get("totalCount")
+    count_field = data.get("count")
     errors = data.get("errorCount")
     if "passed" in data and type(passed) is not bool:
         raise ValueError("passed 类型无效")
-    for key in ("totalCount", "errorCount"):
+    for key in ("totalCount", "count", "errorCount"):
         if key in data and (type(data[key]) is not int or data[key] < 0):
             raise ValueError("违规计数无效")
-    if total is not None and errors is not None and errors > total:
+    if total is not None and count_field is not None and total != count_field:
+        raise ValueError("违规计数矛盾")
+    declared_total = total if total is not None else count_field
+    if declared_total is not None and errors is not None and errors > declared_total:
         raise ValueError("错误数超过总数")
-    summary = (passed is True and total == 0) or (
-        passed is False and total is not None and total > 0 and errors != 0)
+    summary = (passed is True and declared_total == 0) or (
+        passed is False and declared_total is not None and declared_total > 0 and errors != 0)
     if any(data.get(k, False) is None for k in ("detailedDrc", "detailedErc")) and not summary:
         raise ValueError("原生明细缺失")
     keys = [k for k in _NATIVE_LISTS if k in data]
     if not keys and summary:
-        return "passed", [], total
+        return "passed", [], declared_total
     if len(keys) != 1:
         raise ValueError("原生回包缺少一致的明细或计数")
     key = keys[0]
@@ -155,10 +227,10 @@ def _decode_native(data):
     if key == "errors" and data.get("warnings") is not None:
         issues.extend(_native_issues(data["warnings"], "warning", severity_field=False))
     count = sum(i["severity"] == "error" for i in issues)
-    if not issues and passed is False and (errors or total) and errors != 0:
-        return key, [], errors or total
+    if not issues and passed is False and (errors or declared_total) and errors != 0:
+        return key, [], errors or declared_total
     if (passed is not None and passed != (count == 0)
-            or total is not None and total != len(issues)
+            or declared_total is not None and declared_total != len(issues)
             or errors is not None and errors != count):
         raise ValueError("原生明细与计数矛盾")
     return key, issues, 0
@@ -174,14 +246,15 @@ def parse_native_check_payload(raw_payload, kind="erc"):
     except (ValueError, FileNotFoundError, RecursionError) as exc:
         status = "UNAVAILABLE" if isinstance(exc, FileNotFoundError) else "UNKNOWN"
         reason = "原生工具不可用" if status == "UNAVAILABLE" else "无法确认原生检查结果"
-        return dict(kind=kind, status=status, valid=False, format="unknown", issues=[],
+        return dict(kind=kind, status=status, valid=False, details_complete=False, format="unknown", issues=[],
                     error_count=0, warning_count=0, info_count=0, total_count=0,
                     summary_zh=reason, raw_error=reason)
     errors = extra + sum(i["severity"] == "error" for i in issues)
     warnings = sum(i["severity"] == "warning" for i in issues)
     infos = len(issues) + extra - errors - warnings
-    return dict(kind=kind, status="FAIL" if errors else "PASS", valid=True, format=fmt,
-                issues=issues, error_count=errors, warning_count=warnings, info_count=infos,
+    details_complete = (extra == 0) and (len(issues) == errors + warnings + infos)
+    return dict(kind=kind, status="FAIL" if errors else "PASS", valid=True, details_complete=details_complete,
+                format=fmt, issues=issues, error_count=errors, warning_count=warnings, info_count=infos,
                 total_count=len(issues) + extra, raw_error="",
                 summary_zh=f"{kind.upper()} 错误 {errors}，警告 {warnings}，提示 {infos}")
 
@@ -367,22 +440,99 @@ def _accept(items, approvals, records, index):
                                for r in records)
 
 
+def _is_native_unrouted_issue(issue):
+    if not isinstance(issue, dict):
+        return False
+    raw = issue.get("error_type") if issue.get("error_type") else issue.get("code")
+    if not isinstance(raw, str) or not raw.strip():
+        return False
+    normalized = re.sub(r"[\s_-]+", " ", raw.strip().lower())
+    return normalized in _NATIVE_UNROUTED_TYPES
+
+
+def _evaluate_s3_unrouted_deferral(row):
+    """Only in S3_LAYOUT with complete evidence and zero non-routing P0s, defer unrouted items to S4."""
+    if row.get("stage") != "S3_LAYOUT":
+        return None
+    states = row.get("check_statuses") or {}
+    requested = row.get("requested_checks") or []
+    if any(states.get(k) not in ("PASS", "FAIL") for k in requested):
+        return None
+    if any(states.get(k) == "FAIL" for k in requested if k not in ("pcb_deep_check", "native_drc")):
+        return None
+
+    core_items = list(row.get("p0_items") or [])
+    if states.get("pcb_deep_check") == "FAIL":
+        if not core_items or any(item.get("code") != "PCB_UNROUTED_NET" for item in core_items):
+            return None
+        core_unrouted = core_items
+    else:
+        if core_items:
+            return None
+        core_unrouted = []
+
+    native_unrouted = []
+    if states.get("native_drc") == "FAIL":
+        if "native_drc" not in requested:
+            return None
+        native = row.get("native_report")
+        if not isinstance(native, dict) or not native.get("valid") or not native.get("details_complete"):
+            return None
+        error_issues = [i for i in (native.get("issues") or []) if i.get("severity") == "error"]
+        if not error_issues or len(error_issues) != native.get("error_count"):
+            return None
+        if not all(_is_native_unrouted_issue(i) for i in error_issues):
+            return None
+        native_unrouted = error_issues
+
+    if not core_unrouted and not native_unrouted:
+        return None
+
+    native_source = None
+    if native_unrouted:
+        native_source = dict(
+            kind="drc", status="FAIL", error_count=len(native_unrouted),
+            error_types=sorted({i.get("error_type") or i.get("code") for i in native_unrouted}),
+            sample_items=native_unrouted[:10],
+        )
+    return dict(
+        active=True, stage="S3_LAYOUT",
+        core_unrouted_count=len(core_unrouted),
+        native_unrouted_count=len(native_unrouted),
+        total_deferred_findings=len(core_unrouted) + len(native_unrouted),
+        core_items=[dict(code=i["code"], targets=i.get("targets", []), message_zh=i.get("message_zh", ""))
+                    for i in core_unrouted],
+        native_source=native_source,
+        recheck_required_in_stages=["S4_PCB", "S5_FINAL"],
+        summary_zh=(
+            f"S3 仅检测到待布线项（Core 未布线 {len(core_unrouted)} 项、原生 DRC 未连接 {len(native_unrouted)} 条），"
+            "已列为「待 S4 复核」；仅允许进入 S4 布线，不代表布线通过或整板验收。"
+            "S4_PCB 与 S5_FINAL 必须重新核对当前工程，残留飞线/No Connection 将硬阻断。"
+        ),
+    )
+
+
 def _effective(row):
+    deferred = _evaluate_s3_unrouted_deferral(row)
+    row["deferred_to_s4"] = deferred
     pending = [i for i in row["p1_items"] if not i["accepted"]]
-    signature = ["P0-" + _issue_key(i) for i in row["p0_items"]]
-    signature.extend("P1-" + i["p1_id"] for i in pending)
-    count = row["p0_count"]
-    for key, status in row["check_statuses"].items():
-        if status != "FAIL":
-            continue
-        if key.startswith("native_"):
-            native = row["native_report"]
-            count += native["error_count"]
-            signature.append(key + "-" + _digest([native["error_count"], sorted(
-                _issue_key(i) for i in native["issues"] if i["severity"] == "error")]))
-        elif key in _FIRMWARE or key in ("target_compile", "evidence_binding") or not row["p0_count"]:
-            count += 1
-            signature.append(key)
+    signature = ["P1-" + i["p1_id"] for i in pending]
+    if deferred:
+        count = 0
+    else:
+        signature.extend("P0-" + _issue_key(i) for i in row["p0_items"])
+        count = row["p0_count"]
+        for key, status in row["check_statuses"].items():
+            if status != "FAIL":
+                continue
+            if key.startswith("native_"):
+                native = row["native_report"]
+                count += native["error_count"]
+                signature.append(key + "-" + _digest([native["error_count"], sorted(
+                    _issue_key(i) for i in native["issues"] if i["severity"] == "error")]))
+            elif key in _FIRMWARE or key in ("target_compile", "evidence_binding") or not row["p0_count"]:
+                count += 1
+                signature.append(key)
     row.update(effective_p0_count=count, unaccepted_p1_count=len(pending),
                effective_total=count + len(pending), unresolved_signature=sorted(signature))
 
@@ -457,6 +607,17 @@ def _decide(row, history, profile):
         return "MUST_FIX_P0", [f"仍有 {row['effective_p0_count']} 项阻断"]
     if row["unaccepted_p1_count"]:
         return "USER_DECISION_P1", [f"仍有 {row['unaccepted_p1_count']} 项 P1 待确认"]
+    if deferred := row.get("deferred_to_s4"):
+        fail_sources = [k for k in ("pcb_deep_check", "native_drc") if row["check_statuses"].get(k) == "FAIL"]
+        detail = (
+            f"S3 允许进入 S4 布线（仅含待布线项：Core 未布线 {deferred['core_unrouted_count']} 项、"
+            f"原生未连接 {deferred['native_unrouted_count']} 条，已列为待 S4 复核；"
+            f"原始失败状态保留：{'、'.join(fail_sources)} 仍为 FAIL），不代表整板验收通过"
+        )
+        skipped = row["skipped_checks"]
+        if skipped:
+            detail += f"；另有 {len(skipped)} 项未执行（SKIPPED：{'、'.join(skipped)}）"
+        return "READY_FOR_NEXT_STAGE", [detail]
     skipped = row["skipped_checks"]
     if skipped:
         return "READY_FOR_NEXT_STAGE", [
@@ -478,6 +639,12 @@ def _report(history):
             lines.append(row["native_report"]["summary_zh"])
             lines.extend(f"- {i['severity']} {i['code']} {i['message_zh']}"
                          for i in row["native_report"]["issues"])
+        if deferred := row.get("deferred_to_s4"):
+            lines.extend(["", "### 待 S4 复核（仅允许 S3 进入布线，不代表整板验收）", deferred["summary_zh"]])
+            lines.extend(f"- Core PCB_UNROUTED_NET {'、'.join(i['targets'])} {i['message_zh']}"
+                         for i in deferred["core_items"])
+            if ns := deferred.get("native_source"):
+                lines.append(f"- 原生 DRC（状态保持 FAIL）：共 {ns['error_count']} 条，类型 {'、'.join(ns['error_types'])}")
         for key in ("verification", "syntax_check", "hal_verification", "target_compile"):
             if key in row:
                 lines.append(f"- {key}　" + json.dumps(row[key], ensure_ascii=False))
@@ -525,6 +692,12 @@ def _report(history):
                 lines.append(f"- 功能退化阻断 {c['message']}")
             if not row["functional_changes"]:
                 lines.append("- 功能退化阻断，请核对需求或基线变更。")
+        elif row.get("deferred_to_s4") and not row["effective_total"]:
+            d = row["deferred_to_s4"]
+            lines.append(
+                f"- 待 S4 复核：本轮 S3 无非待布线类阻断，仍有 Core 未布线 {d['core_unrouted_count']} 项、"
+                f"原生未连接 {d['native_unrouted_count']} 条须在 S4 布线清零（可进入布线，不代表整板验收通过）。"
+            )
         elif not row["effective_total"]:
             lines.append("无待办风险。")
         lines.append("")
