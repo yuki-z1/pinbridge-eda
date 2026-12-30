@@ -12,7 +12,7 @@ import struct
 import subprocess
 import sys
 import unittest
-import uuid
+import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
@@ -623,10 +623,9 @@ class TestExtension(unittest.TestCase):
 
 class TestPackage(unittest.TestCase):
     def setUp(self):
-        # Use a private worktree fixture. Inherit the worktree ACL on Windows.
-        self.temp = ROOT / ("tmp_eext_verify_" + uuid.uuid4().hex)
-        self.temp.mkdir()
-        self.addCleanup(shutil.rmtree, self.temp)
+        directory = tempfile.TemporaryDirectory(prefix="tmp_eext_verify_")
+        self.addCleanup(directory.cleanup)
+        self.temp = Path(directory.name)
         # Simulate a checkout and an adjacent release directory entirely inside the fixture.
         self.repo = self.temp / "checkout"
         self.ext = self.repo / "extensions/easyeda-pro"

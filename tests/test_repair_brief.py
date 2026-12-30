@@ -65,9 +65,14 @@ class RepairBriefTests(unittest.TestCase):
                 if hint:
                     self.assertEqual(item["fix_hint_zh"], hint)
 
+    def test_legacy_brief(self):
+        brief = build_repair_brief({})
+        self.assertNotIn("evidence_fingerprint", brief)
+        self.assertNotIn("parse_coverage", brief)
+
     def test_normal_and_top_level_contract(self):
         rb = build_repair_brief(analyze_project(NORMAL))
-        self.assertEqual(set(rb), {"check_statuses", "all_requested_checks_passed", "status", "ready_for_firmware", "p0_count", "p1_count",
+        self.assertEqual(set(rb), {"evidence_fingerprint", "parse_coverage", "check_statuses", "all_requested_checks_passed", "status", "ready_for_firmware", "p0_count", "p1_count",
                                    "p0_blockers", "p1_warnings", "disclaimer_zh", "prompt_markdown"})
         self.assertEqual(rb["status"], "pass")
         self.assertTrue(rb["ready_for_firmware"])
@@ -168,6 +173,37 @@ class RepairBriefTests(unittest.TestCase):
         self.assertTrue(rb["ready_for_firmware"])
         for override in ({"has_pcb": False}, {"pcb_skipped": True}):
             self.assertEqual(build_repair_brief({}, layout_check={**layout, **override})["p1_count"], 0)
+
+    def test_pcb_present_but_deep_check_skipped_notice(self):
+        # Grok Build P1 #4: has_pcb=True without PCB deep check must disclose skipped_checks and warn in markdown.
+        notice = "工程含 PCB 但本轮未执行 PCB 深度检查，仅覆盖原理图范围，不可视为全板通过"
+        pcb_analysis = analyze_project(PCB)
+        for label, layout in (("none", None), ("skipped", {"has_pcb": True, "pcb_skipped": True})):
+            with self.subTest(label=label):
+                rb = build_repair_brief(pcb_analysis, layout_check=layout)
+                self.assertEqual(rb["check_statuses"]["pcb_deep_check"], "SKIPPED")
+                self.assertIn("pcb_deep_check", rb["skipped_checks"])
+                self.assertIn(notice, rb["prompt_markdown"])
+        # No-PCB board and PCB board with deep check executed must stay unchanged (no skipped_checks key).
+        normal_rb = build_repair_brief(analyze_project(NORMAL))
+        self.assertNotIn("skipped_checks", normal_rb)
+        self.assertNotIn(notice, normal_rb["prompt_markdown"])
+        pcb_checked_rb = build_repair_brief(pcb_analysis, layout_check=pcb_layout.inspect_and_render_pcb_layout(PCB))
+        self.assertNotIn("skipped_checks", pcb_checked_rb)
+        self.assertNotIn(notice, pcb_checked_rb["prompt_markdown"])
+
+    def test_cli_pcb_without_view_carries_skipped_notice(self):
+        notice = "工程含 PCB 但本轮未执行 PCB 深度检查，仅覆盖原理图范围，不可视为全板通过"
+        out_txt = io.StringIO()
+        out_json = io.StringIO()
+        with redirect_stdout(out_txt):
+            self.assertEqual(cli.main(["analyze", str(PCB), "--repair-brief"]), 0)
+        with redirect_stdout(out_json):
+            self.assertEqual(cli.main(["analyze", str(PCB), "--repair-brief", "--json"]), 0)
+        self.assertIn(notice, out_txt.getvalue())
+        rb = json.loads(out_json.getvalue())["repair_brief"]
+        self.assertIn("pcb_deep_check", rb["skipped_checks"])
+        self.assertIn(notice, rb["prompt_markdown"])
 
     def test_esp32_strapping_and_l4_fallback(self):
         analysis = analyze_project(ESP)

@@ -100,6 +100,11 @@ class ConvergenceTests(unittest.TestCase):
         r = analyze_convergence([first, weak])
         step, = r["transitions"]
         change, = step["check_changes"]
+        self.assertEqual(step["resolved"], [])
+        self.assertEqual(len(step["unverified"]), 2)
+        self.assertEqual(step["relaxed_unverified_count"], 2)
+        self.assertEqual(r["summary"]["total_resolved"], 0)
+        self.assertEqual(r["summary"]["total_unverified"], 2)
         self.assertEqual(change["kind"], "threshold_relaxed")
         self.assertEqual(change["affected_codes"], ["PCB_POWER_TRACE_THIN", "PCB_SIGNAL_TRACE_THIN"])
         self.assertTrue(step["has_check_standard_change"] and step["has_threshold_relaxation"])

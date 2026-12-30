@@ -191,22 +191,10 @@ def _guard_root(root, directory):
         raise PermissionError("门禁目录必须在原工程外")
 
 
-def _project_digest(root):
-    files = []
-    for path in sorted(root.rglob("*")):
-        if path.suffix.lower() in (".eprj3", ".esch2", ".epcb2", ".epan2") and path.is_file():
-            digest = hashlib.sha256()
-            with path.open("rb") as stream:
-                for chunk in iter(lambda: stream.read(65536), b""):
-                    digest.update(chunk)
-            files.append((path.relative_to(root).as_posix(), digest.hexdigest()))
-    return _digest(files)
-
-
-def _inspect(path, directory, profile, board, mcu):
+def _inspect(path, directory, profile, board, mcu, *, need_components=False):
     with convergence._project(path) as project:
         data = analyze_project(project, board=board, mcu_designator=mcu,
-                               include_layout_preview=False, include_review_summary=True)
+                               include_layout_preview=need_components, include_review_summary=True)
         root = Path(data["project_root"])
         _guard_root(root, directory)
         data["l4_constraints"] = evaluate_l4_pin_constraints(data.get("mcu"))
@@ -217,7 +205,7 @@ def _inspect(path, directory, profile, board, mcu):
                     min_power_mil=profile.min_power_mil, min_signal_mil=profile.min_signal_mil)
         topology = build_project_topology(parse_eprj3_project(project, board=board))
         data["topology_summary"] = convergence._topology_summary(dict(topology, mcu=data.get("mcu")))
-        return data, _project_digest(root)
+        return data, data["evidence_fingerprint"]["project_digest"]
 
 
 def _snapshot(path):
@@ -392,11 +380,27 @@ def _effective(row):
             count += native["error_count"]
             signature.append(key + "-" + _digest([native["error_count"], sorted(
                 _issue_key(i) for i in native["issues"] if i["severity"] == "error")]))
-        elif key in _FIRMWARE or key == "target_compile" or not row["p0_count"]:
+        elif key in _FIRMWARE or key in ("target_compile", "evidence_binding") or not row["p0_count"]:
             count += 1
             signature.append(key)
     row.update(effective_p0_count=count, unaccepted_p1_count=len(pending),
                effective_total=count + len(pending), unresolved_signature=sorted(signature))
+
+
+_BLOCKED_EVIDENCE_HINTS = {
+    "native_drc": "需导出有效原生 DRC JSON 报告并通过 --native-report 传入",
+    "native_erc": "需导出有效原生 ERC JSON 报告并通过 --native-report 传入",
+    "pcb_consistency": "需提供有效 .epcb2 板图并完成 PCB 焊盘网络一致性检查",
+    "pcb_deep_check": "需提供有效 .epcb2 板图并完成离线 PCB 深度检查",
+    "target_compile": "需配置目标交叉编译工具链与 SDK 头文件并重跑 --target-compile",
+    "pin_netlist": "需传入固件头文件完成引脚网表一致性校验",
+    "gpio_mapping": "需传入固件头文件/HAL 源文件完成 GPIO 映射校验",
+    "host_syntax": "需传入固件头文件/源文件完成宿主 C 语法检查",
+    "evidence_binding": "需传入含有效 evidence_fingerprint 的同版验收报告 JSON",
+    "schematic_diagnostics": "需补齐可解析的原理图诊断结果",
+    "l4_constraints": "需补齐主控引脚定义以完成 L4 硬件约束检查",
+    "visual_review": "需完成图面实图视觉复核并记录结果",
+}
 
 
 def _decide(row, history, profile):
@@ -408,10 +412,25 @@ def _decide(row, history, profile):
     row.update(transition=transition, no_progress_rounds=streak,
                has_functional_regression=bool(transition and transition["has_functional_regression"]),
                functional_changes=transition["functional_changes"] if transition else [])
+    binding = row.get("evidence_binding", {})
+    if check := row.get("requirements_check"):
+        if check["has_regression"] and not row["allow_functional_regression"]:
+            row["functional_changes"] = row["functional_changes"] + check["regressed"]
+            row["has_functional_regression"] = True
     missing = [f"{k} {row['check_statuses'][k]}" for k in row["requested_checks"]
                if row["check_statuses"][k] not in ("PASS", "FAIL")]
     if missing:
-        return "BLOCKED_INCOMPLETE", missing
+        reasons = list(missing)
+        failed = [f"{k} FAIL" for k, v in row["check_statuses"].items() if v == "FAIL"]
+        if failed:
+            reasons.append(f"另存在失败项：{'、'.join(failed)}")
+        if binding.get("status") == "STALE_EVIDENCE":
+            reasons.append(binding["message_zh"])
+        if not failed and row["p0_count"]:
+            reasons.append(f"另存在 {row['p0_count']} 项 P0 阻断")
+        return "BLOCKED_INCOMPLETE", reasons
+    if binding.get("status") == "STALE_EVIDENCE":
+        return "MUST_FIX_P0", [binding["message_zh"]]
     if row["has_functional_regression"] and not row["allow_functional_regression"]:
         return "FUNCTIONAL_REGRESSION_HOLD", [c["message"] for c in row["functional_changes"]]
     reasons = []
@@ -435,6 +454,11 @@ def _decide(row, history, profile):
         return "MUST_FIX_P0", [f"仍有 {row['effective_p0_count']} 项阻断"]
     if row["unaccepted_p1_count"]:
         return "USER_DECISION_P1", [f"仍有 {row['unaccepted_p1_count']} 项 P1 待确认"]
+    skipped = row["skipped_checks"]
+    if skipped:
+        return "READY_FOR_NEXT_STAGE", [
+            f"本阶段已请求项通过，仍有 {len(skipped)} 项未执行（SKIPPED：{'、'.join(skipped)}），不构成整板最终签核"
+        ]
     return "READY_FOR_NEXT_STAGE", ["本阶段所请求检查均为 PASS，未决问题为零"]
 
 
@@ -454,6 +478,13 @@ def _report(history):
         for key in ("verification", "syntax_check", "hal_verification", "target_compile"):
             if key in row:
                 lines.append(f"- {key}　" + json.dumps(row[key], ensure_ascii=False))
+        if binding := row.get("evidence_binding"):
+            lines.append(binding["message_zh"])
+        if check := row.get("requirements_check"):
+            lines.extend(["", "### 需求核对（已验 / 退化 / 待人工 / 待实物）", check["summary_zh"]])
+            for group in ("verified", "regressed", "pending_manual", "pending_hardware"):
+                for item in check[group]:
+                    lines.append(f"- {item.get('code', group)} {item.get('message') or item.get('description')}")
         change = row["transition"]
         if change:
             lines.append(f"收敛变化　P0 {change['p0_delta']:+}，P1 {change['p1_delta']:+}，"
@@ -469,7 +500,29 @@ def _report(history):
                 lines.append(f"- {item.get('p1_id', 'P0')} {item['code']} "
                              f"{'、'.join(item['targets'])} {item['message_zh']} {item['fix_hint_zh']}")
         lines.extend(f"- P0 {k} FAIL" for k, v in row["check_statuses"].items() if v == "FAIL")
-        if not row["effective_total"]:
+        if row["decision"] == "BLOCKED_INCOMPLETE":
+            blocked_keys = []
+            seen_blocked = set()
+            for k in row["requested_checks"]:
+                if row["check_statuses"].get(k) not in ("PASS", "FAIL") and k not in seen_blocked:
+                    blocked_keys.append(k)
+                    seen_blocked.add(k)
+            for k, v in row["check_statuses"].items():
+                if v in ("UNAVAILABLE", "UNKNOWN") and k not in seen_blocked:
+                    blocked_keys.append(k)
+                    seen_blocked.add(k)
+            for k in blocked_keys:
+                v = row["check_statuses"].get(k, "UNKNOWN")
+                hint = _BLOCKED_EVIDENCE_HINTS.get(k, "需补齐对应检查的完整有效证据后重跑门禁")
+                lines.append(f"- 阻断 {k} {v}：{hint}")
+            if not blocked_keys:
+                lines.append("- 阻断 检查未完成，需补齐缺失证据后重跑门禁。")
+        elif row["decision"] == "FUNCTIONAL_REGRESSION_HOLD" and not row["effective_total"]:
+            for c in row["functional_changes"]:
+                lines.append(f"- 功能退化阻断 {c['message']}")
+            if not row["functional_changes"]:
+                lines.append("- 功能退化阻断，请核对需求或基线变更。")
+        elif not row["effective_total"]:
             lines.append("无待办风险。")
         lines.append("")
     lines.extend(["## 已接受的 P1 风险与用户理由", ""])
@@ -534,7 +587,7 @@ def _refresh(history, state, report):
 def run_agent_gate(project_or_snapshot, run_dir, stage, *, native_report=None, native_kind=None,
                    profile=None, accept_p1=(), board=None, mcu=None, header=None, source=None,
                    hal=None, hal_source=None, target_compile=False, allow_functional_regression=False,
-                   label=None):
+                   label=None, evidence_report=None, requirements=None):
     """Append one independent round. The two summaries are derived from machine records."""
     if stage not in STAGES:
         raise ValueError("无效门禁阶段")
@@ -556,7 +609,7 @@ def run_agent_gate(project_or_snapshot, run_dir, stage, *, native_report=None, n
         if path.resolve() in (dest.resolve(), state.resolve(), report.resolve()):
             raise PermissionError("门禁文件禁止覆盖输入")
         data, fingerprint = (_snapshot(path) if snapshot else
-                             _inspect(path, directory, profile, board, mcu))
+                             _inspect(path, directory, profile, board, mcu, need_components=requirements is not None))
         layout, brief = _prepare(data)
         checks = _checks(data, layout, profile, stage, native_kind, native_report, header=header,
                          source=source, hal=hal, hal_source=hal_source, target_compile=target_compile)
@@ -572,6 +625,18 @@ def run_agent_gate(project_or_snapshot, run_dir, stage, *, native_report=None, n
                    project_name=data.get("project_name") or brief.get("project_name") or path.stem,
                    project_fingerprint=fingerprint, allow_functional_regression=allow_functional_regression,
                    accepted_p1_records=records, disclaimer_zh=_DISCLAIMER, **checks)
+        if evidence_report is not None:
+            from .evidence import verify_evidence_binding
+            binding = verify_evidence_binding(path, evidence_report)
+            row["evidence_binding"] = binding
+            row["requested_checks"].append("evidence_binding")
+            states = row["check_statuses"]
+            states["evidence_binding"] = {"MATCH": "PASS", "STALE_EVIDENCE": "FAIL",
+                                          "MISSING_FINGERPRINT": "UNKNOWN"}[binding["status"]]
+            row.update(check_status.summarize_checks(states, row["requested_checks"]))
+        if requirements is not None:
+            from .requirements import evaluate_requirements
+            row["requirements_check"] = evaluate_requirements(requirements, data, board=board, mcu=mcu)
         _effective(row)
         row["decision"], row["decision_reasons"] = _decide(row, history, profile)
         _save(dest, _clean(row))

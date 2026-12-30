@@ -263,3 +263,9 @@ Codex、Antigravity、Claude Code 在授权宿主内按下表执行。下文四�
 **验证范围**。宿主机回归包含 43 个模块共 993 项单测（验收目标 `993/993`）。路径 A 按量 API 实测 6 家，首轮 9/9。路径 B 的 Agent 宿主实测 8 款独立留证，不并入路径 A。内置适配模板覆盖 11 家，CLI `bench --list-providers` 列出 12 个提供方 ID。
 
 四端零门槛交付（GitHub / PyPI / 零 CDN 在线展台 / 嘉立创扩展广场）+ Windows 免装便携包 + 演示视频。
+
+## 离线验收证据与需求核对
+
+- 用 `req-init board --out outputs/requirements.json --json` 生成需求草案。人工确认必留器件、供电轨和接口后保留基线。人工与实物项初始为 `pending`，核实后可改为 `verified`。给 `agent-gate` 或 `convergence` 加 `--requirements outputs/requirements.json` 核对当前轮或末轮。
+- CASE-013 用 `check-evidence board --report outputs/analysis.json --json` 校验旧报告，或给 `agent-gate` 加 `--evidence-report outputs/analysis.json`。指纹过期（`STALE_EVIDENCE`）需重跑检查，缺指纹需补证。紧凑报告只能核对摘要与文件数。
+- `parse_coverage` 表示日志记录识别范围。请单独查看跳过行、未处理类型与未识别内嵌文档。指纹一致或覆盖率 100% 均不授予通电许可。

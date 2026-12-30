@@ -49,6 +49,126 @@ class GateTests(unittest.TestCase):
             status = main(["agent-gate", "--json", *map(str, args)])
         return status, json.loads(out.getvalue())
 
+    def test_blocked_keeps_fail_and_lists_missing_evidence(self):
+        # Grok Build P1 #1/#2: BLOCKED_INCOMPLETE must not swallow FAIL or claim no pending risk.
+        data = snapshot(native_report={"drc": [{"severity": "error", "message": "short"}]},
+                        target_compile={"status": "toolchain_missing"})
+        row = self.gate(data, stage="S5_FINAL", folder="blocked-with-fail",
+                        native_kind="drc", target_compile=True, profile={"require_native_check": True})
+        self.assertEqual(row["decision"], BLOCKED)
+        self.assertEqual(row["check_statuses"]["native_drc"], "FAIL")
+        self.assertEqual(row["check_statuses"]["target_compile"], "UNAVAILABLE")
+        self.assertIn("target_compile UNAVAILABLE", row["decision_reasons"])
+        self.assertIn("另存在失败项：native_drc FAIL", row["decision_reasons"])
+        report = (self.root / "blocked-with-fail" / "workflow_report.md").read_text("utf-8")
+        todo = report.split("### 待办 P0 / P1", 1)[1].split("## 已接受的 P1 风险与用户理由", 1)[0]
+        self.assertNotIn("无待办风险", todo)
+        self.assertIn("- P0 native_drc FAIL", todo)
+        self.assertIn("阻断 target_compile UNAVAILABLE", todo)
+        self.assertIn("工具链", todo)
+
+        # STALE_EVIDENCE combined with UNKNOWN native check must not swallow missing.
+        project = next(EXAMPLES.glob("01*"))
+        stale_report = self.root / "stale.json"
+        stale_report.write_text(json.dumps({"project_fingerprint": "0" * 64}), "utf-8")
+        bad_native = self.root / "bad_native.json"
+        bad_native.write_text("{bad", "utf-8")
+        stale_row = run_agent_gate(project, self.root / "stale-and-unknown", "S2_SCH",
+                                   evidence_report=stale_report, native_report=bad_native)
+        self.assertEqual(stale_row["decision"], BLOCKED)
+        self.assertIn("native_erc UNKNOWN", stale_row["decision_reasons"])
+        self.assertTrue(any("evidence_binding FAIL" in r for r in stale_row["decision_reasons"]))
+        self.assertTrue(any("STALE_EVIDENCE" in r for r in stale_row["decision_reasons"]))
+
+        # Pure BLOCKED_INCOMPLETE with effective_total == 0 must never say 无待办风险.
+        for label, raw, expect in (("unavail", self.root / "missing.json", "UNAVAILABLE"),
+                                   ("unknown", bad_native, "UNKNOWN")):
+            pure = self.gate(snapshot(), stage="S2_SCH", folder="pure-" + label, native_report=raw)
+            self.assertEqual(pure["decision"], BLOCKED)
+            self.assertEqual(pure["effective_total"], 0)
+            pure_report = (self.root / ("pure-" + label) / "workflow_report.md").read_text("utf-8")
+            pure_todo = pure_report.split("### 待办 P0 / P1", 1)[1].split("## 已接受的 P1 风险与用户理由", 1)[0]
+            self.assertNotIn("无待办风险", pure_todo)
+            self.assertIn(f"阻断 native_erc {expect}", pure_todo)
+            self.assertIn("原生 ERC", pure_todo)
+
+        # Pure FUNCTIONAL_REGRESSION_HOLD with effective_total == 0 must never say 无待办风险.
+        for a, b in (("U1.1", "U1.3"), ("U1.3", "U1.1")):
+            hold = self.gate(snapshot(topology_summary=dict(net_endpoints={"KEY1": [a], "KEY3": [b]})),
+                             stage="S2_SCH", folder="hold-zero")
+        self.assertEqual(hold["decision"], HOLD)
+        self.assertEqual(hold["effective_total"], 0)
+        hold_report = (self.root / "hold-zero" / "workflow_report.md").read_text("utf-8")
+        hold_todo = hold_report.rsplit("### 待办 P0 / P1", 1)[1].split("## 已接受的 P1 风险与用户理由", 1)[0]
+        self.assertNotIn("无待办风险", hold_todo)
+        self.assertIn("功能退化阻断", hold_todo)
+
+    def test_ready_discloses_skipped_checks(self):
+        # Grok Build P1 #3: READY_FOR_NEXT_STAGE must disclose SKIPPED checks instead of saying 未决问题为零.
+        for stage in ("S2_SCH", "S5_FINAL"):
+            row = self.gate(snapshot(), stage=stage, folder="ready-" + stage)
+            self.assertEqual(row["decision"], READY)
+            self.assertTrue(row["skipped_checks"])
+            reason = row["decision_reasons"][0]
+            self.assertIn(f"本阶段已请求项通过，仍有 {len(row['skipped_checks'])} 项未执行", reason)
+            self.assertIn("SKIPPED：", reason)
+            self.assertIn("不构成整板最终签核", reason)
+            self.assertNotIn("未决问题为零", reason)
+
+        # When every known check is requested and passes (skipped_checks == []), keep exact original message.
+        full_data = snapshot(
+            pcb_consistency=dict(checked=True, ok=True),
+            deep_check={"issues": []},
+            verification=dict(ok=True, errors=[], gpio_mapping={"errors": 0}),
+            syntax_check=dict(ok=True, errors=[], verification_level="static_only"),
+            target_compile=dict(status="compiled"),
+        )
+        full_data["visual_review_requested"] = True
+        full_data["visual_review_executed"] = True
+        full_data["visual_review"] = {"status": "PASS"}
+        native_ok = self.root / "native_ok.json"
+        native_ok.write_text("[]", "utf-8")
+        # Both native_erc and native_drc are in _CHECKS; patch skipped_checks to empty to test the zero-skip branch.
+        with patch("pinbridge_eda.agent_workflow._checks", return_value=dict(
+            requested_checks=list(("schematic_diagnostics", "l4_constraints", "pcb_consistency",
+                                   "pcb_deep_check", "visual_review", "pin_netlist", "gpio_mapping",
+                                   "host_syntax", "target_compile", "native_erc", "native_drc")),
+            skipped_checks=[], native_report=None,
+            check_statuses={k: "PASS" for k in (
+                "schematic_diagnostics", "l4_constraints", "pcb_consistency", "pcb_deep_check",
+                "visual_review", "pin_netlist", "gpio_mapping", "host_syntax", "target_compile",
+                "native_erc", "native_drc")},
+            all_requested_checks_passed=True,
+        )):
+            full_row = self.gate(full_data, stage="S5_FINAL", folder="ready-all")
+        self.assertEqual(full_row["decision"], READY)
+        self.assertEqual(full_row["skipped_checks"], [])
+        self.assertEqual(full_row["decision_reasons"], ["本阶段所请求检查均为 PASS，未决问题为零"])
+
+    def test_optional_checks(self):
+        original = self.gate(snapshot())
+        self.assertEqual(set(original["check_statuses"]), {
+            "schematic_diagnostics", "l4_constraints", "pcb_consistency", "pcb_deep_check",
+            "visual_review", "pin_netlist", "gpio_mapping", "host_syntax", "target_compile",
+            "native_erc", "native_drc"})
+        self.assertNotIn("evidence_binding", original["skipped_checks"] + original["requested_checks"])
+        project = next(EXAMPLES.glob("01*"))
+        from pinbridge_eda.requirements import extract_requirements_draft
+        req = extract_requirements_draft(project)
+        first = run_agent_gate(project, self.root / "other", "S2_SCH", requirements=req)
+        self.assertFalse(first["requirements_check"]["has_regression"])
+        for path in (self.root / "missing.json", self.root / "invalid.json"):
+            if path.name == "invalid.json":
+                path.write_text("[]", "utf8")
+            code, err = self.cli(project, "--stage", "S2_SCH", "--run-dir", self.root / "bad",
+                                 "--evidence-report", path)
+            self.assertEqual(code, 2)
+            self.assertNotIn(self.root.name, str(err))
+        for report, state, decision in ((first, "PASS", READY), ({}, "UNKNOWN", BLOCKED)):
+            row = run_agent_gate(project, self.root / state, "S2_SCH", evidence_report=report)
+            self.assertEqual(row["check_statuses"]["evidence_binding"], state)
+            self.assertEqual(row["decision"], decision)
+
     def test_swapped_keys_hold(self):
         # CASE-010: identical counts and retained pins do not justify advancing.
         for a, b in (("U1.1", "U1.3"), ("U1.3", "U1.1")):

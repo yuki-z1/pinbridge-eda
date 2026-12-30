@@ -171,6 +171,7 @@ def _format_item(item: dict[str, Any]) -> str:
 
 def build_repair_brief(
     analysis: dict[str, Any], *, layout_check: dict[str, Any] | None = None,
+    evidence_fingerprint=None, parse_coverage=None,
 ) -> dict[str, Any]:
     """仅提取定位与修复所需字段，不回写分析结果或 PCB 检查结果。"""
     health = analysis.get("project_health") or {}
@@ -222,19 +223,37 @@ def build_repair_brief(
     if "/" in name or "\\" in name or re.match(r"^[a-z]:", name, re.IGNORECASE):
         name = _safe_basename(name)
     controller = " ".join(filter(None, (ref, _text(mcu.get("name"))))) or "未识别"
+    checks = analysis_checks({"l4_constraints": l4, **analysis}, layout_check)
+    board = layout_check if isinstance(layout_check, dict) else {}
+    has_pcb = bool(analysis["has_pcb"]) if "has_pcb" in analysis else bool(board.get("has_pcb"))
+    pcb_deep_skipped = has_pcb and checks["check_statuses"].get("pcb_deep_check") == "SKIPPED"
+    skipped_checks = []
     lines = [
         "# 画板返工单",
         f"工程：{_sanitize_text(name)} · 主控：{controller}",
         "请按位号、脚号与网名定位，仅精准修改确认有误的部分，不要误改正常电路。修改后重跑体检并核对差异。",
     ]
+    if pcb_deep_skipped:
+        skipped_checks = [k for k in ("pcb_consistency", "pcb_deep_check")
+                          if checks["check_statuses"].get(k) == "SKIPPED"]
+        if "pcb_deep_check" not in skipped_checks:
+            skipped_checks.append("pcb_deep_check")
+        lines.append("> ⚠ 工程含 PCB 但本轮未执行 PCB 深度检查，仅覆盖原理图范围，不可视为全板通过。")
     for heading, items in (("P0 必改项", p0), ("P1 风险提前说明（由设计者或上游画板 Agent 决定是否修改）", p1)):
         lines.extend(("", f"## {heading} · {len(items)}"))
         lines.extend([_format_item(item) for item in items] or ["无"])
     lines.extend(("", "> " + _DISCLAIMER))
     ready = (not p0 and health.get("has_schematics") is not False
              and (analysis.get("component_count") or 0) > 0)
+    from .evidence import compact_fingerprint
+    from .eprj3_parser import compact_parse_coverage
+    fp = compact_fingerprint(evidence_fingerprint or analysis.get("evidence_fingerprint"))
+    cov = compact_parse_coverage(parse_coverage or analysis.get("parse_coverage"))
     return {
-        **analysis_checks({"l4_constraints": l4, **analysis}, layout_check),
+        **({"evidence_fingerprint": fp} if fp else {}),
+        **({"parse_coverage": cov} if cov else {}),
+        **checks,
+        **({"skipped_checks": skipped_checks} if skipped_checks else {}),
         "status": "blocked" if p0 else "warning_only" if p1 else "pass",
         "ready_for_firmware": ready,
         "p0_count": len(p0), "p1_count": len(p1),

@@ -185,7 +185,13 @@ def _format_compact_peer(peer: dict[str, Any]) -> str:
 
 def _compact_analyze_payload(payload: dict[str, Any], keep_review: bool = False) -> dict[str, Any]:
     """深度压缩 analyze --compact / --review 输出体积，同时保留信号连接、极性与通电审查状态。"""
+    from .evidence import compact_fingerprint
+    from .eprj3_parser import compact_parse_coverage
     payload = payload.copy()
+    if "evidence_fingerprint" in payload:
+        payload["evidence_fingerprint"] = compact_fingerprint(payload["evidence_fingerprint"])
+    if "parse_coverage" in payload:
+        payload["parse_coverage"] = compact_parse_coverage(payload["parse_coverage"])
     if "components" in payload and "topology_summary" not in payload:
         # Session snapshots receive a full analysis here. Preserve the evidence
         # before dropping component lists and shortening MCU peer records.
@@ -345,7 +351,7 @@ def _cmd_sch_view(args: argparse.Namespace) -> int:
 def _cmd_convergence(args: argparse.Namespace) -> int:
     from .convergence import analyze_convergence, write_convergence_artifacts
 
-    report = analyze_convergence(args.snapshots, labels=args.label, min_power_mil=args.min_power_mil,
+    report = analyze_convergence(args.snapshots, labels=args.label, requirements=args.requirements, min_power_mil=args.min_power_mil,
                                  min_signal_mil=args.min_signal_mil, clearance_mil=args.clearance_mil)
     if args.out:
         root = Path(args.out).resolve()
@@ -406,6 +412,19 @@ def _cmd_review_pack(args: argparse.Namespace) -> int:
     print("未执行实图视觉复核，未联网核验原厂数据手册。"
           "不替代原生 ERC/DRC 与人工签核，不作为打样/通电放行依据。")
     return 0
+
+
+def _public_payload(value):
+    """Keep nested report schemas and relative evidence names while removing local paths."""
+    from .convergence import _clean
+    if isinstance(value, dict):
+        return {k: _public_payload(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_public_payload(v) for v in value]
+    if isinstance(value, str) and (Path(value).is_absolute() or chr(92) in value
+                                   or "://" in value or ":/" in value):
+        return _clean(value)
+    return value
 
 
 def _cmd_analyze(args: argparse.Namespace) -> int:
@@ -513,6 +532,7 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
         payload["live"] = live_data
 
     if args.json:
+        payload = _public_payload(payload)
         if slim_mode:
             print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
         else:
@@ -521,7 +541,7 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
 
     print(summary_zh(payload))
     if analysis.get("resolved_from_subdir"):
-        print(f"提示: 检测到传入路径为工程子目录，已自动向上定位到工程根目录: {analysis.get('project_root')}")
+        print("提示: 已从子目录向上定位到工程根目录。")
     health = analysis.get("project_health") or {}
     if health.get("is_orphan_index"):
         print("提示: 检测到当前 .eprj3 缺少同目录配套原理图文件，请保留完整工程文件夹后再打开。")
@@ -720,13 +740,16 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     }
     if hal_verification is not None:
         payload["hal_verification"] = hal_verification
+    from .evidence import compact_fingerprint
+    if fp := compact_fingerprint(analysis.get("evidence_fingerprint")):
+        payload["evidence_fingerprint"] = fp
     payload.update(verification_checks(verify_res, syntax_res, cross, requested=requested, hal=hal_verification))
     if isinstance(cross, dict):
         payload["target_compile"] = cross
         if not args.json:
             print(f"目标编译 {target} [{cross.get('status', 'UNKNOWN')}] {cross.get('message', '')}")
     if args.json:
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        print(json.dumps(_public_payload(payload), ensure_ascii=False, indent=2))
     else:
         print(summary_zh(payload))
         if verification_level == "compiled":
@@ -945,6 +968,22 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
     return serve_mcp_stdio(framing_mode=args.framing)
 
 
+def _cmd_baseline(args):
+    from .evidence import verify_evidence_binding
+    from .requirements import write_requirements_draft
+
+    if args.project_dir and args.project_opt:
+        raise ValueError("工程位置参数与 --project 只能指定一个")
+    project = _resolve_project_arg(args)
+    if args.command == "req-init":
+        draft = write_requirements_draft(project, args.out, board=args.board, mcu=args.mcu)
+        result = dict(ok=True, message_zh="已写出需求草案，请人工确认", **draft)
+    else:
+        result = verify_evidence_binding(project, args.report)
+    print(json.dumps(result, ensure_ascii=False, indent=2) if args.json else result["message_zh"])
+    return 0 if result["ok"] else 1
+
+
 def _cmd_agent_gate(args: argparse.Namespace) -> int:
     from .agent_workflow import run_agent_gate
 
@@ -955,6 +994,7 @@ def _cmd_agent_gate(args: argparse.Namespace) -> int:
         native_report=args.native_report, native_kind=args.native_kind, accept_p1=args.accept_p1,
         board=args.board, mcu=args.mcu, header=args.header, source=args.source, hal=args.hal,
         hal_source=args.hal_source, target_compile=args.target_compile, label=args.label,
+        evidence_report=args.evidence_report, requirements=args.requirements,
         allow_functional_regression=args.allow_functional_regression)
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -987,6 +1027,19 @@ def build_parser() -> argparse.ArgumentParser:
         gate.add_argument("--" + option)
     for option in ("target-compile", "allow-functional-regression", "json"):
         gate.add_argument("--" + option, action="store_true")
+    check = sub.add_parser("check-evidence", help="核对报告与当前工程指纹")
+    init = sub.add_parser("req-init", help="生成需求清单草案")
+    for command in (check, init):
+        command.add_argument("project_dir", nargs="?")
+        command.add_argument("--project", dest="project_opt")
+        command.add_argument("--json", action="store_true")
+        command.set_defaults(func=_cmd_baseline)
+    check.add_argument("--report", required=True)
+    init.add_argument("--out", required=True)
+    init.add_argument("--board")
+    init.add_argument("--mcu")
+    gate.add_argument("--evidence-report")
+    gate.add_argument("--requirements")
     gate.set_defaults(func=_cmd_agent_gate)
 
     doctor = sub.add_parser("doctor", help="只读离线体检，检查可选工具路径，不启动客户端")
@@ -1024,6 +1077,7 @@ def build_parser() -> argparse.ArgumentParser:
     convergence.add_argument("--label", action="append", help="按快照顺序逐次指定标签")
     convergence.add_argument("--out", help="写入 JSON、Markdown 和 SVG 的目录")
     convergence.add_argument("--json", action="store_true")
+    convergence.add_argument("--requirements")
     convergence.set_defaults(func=_cmd_convergence)
 
     report = sub.add_parser("report", help="导出离线单文件 HTML 签核报告")
@@ -1184,15 +1238,18 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.command in {"convergence", "report", "agent-gate"}:
+    if args.command in {"convergence", "report", "agent-gate", "check-evidence", "req-init"}:
         from .convergence import _clean
 
         try:
             return args.func(args)
         except (ValueError, OSError) as exc:
-            message = _clean(exc)
+            code = getattr(exc, "code", None)
+            if isinstance(exc, MultiProjectParentError):
+                code = "MULTI_PROJECT_PARENT_DIR"
+            message = _clean(exc) if not isinstance(exc, OSError) or not exc.filename else "文件不存在或无法访问"
             if args.json:
-                print(json.dumps({"ok": False, "error": message}, ensure_ascii=False))
+                print(json.dumps({"ok": False, "error": message, **({"code": code} if code else {})}, ensure_ascii=False))
             else:
                 print(f"错误: {message}", file=sys.stderr)
             return 2

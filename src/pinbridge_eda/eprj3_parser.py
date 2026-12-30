@@ -24,7 +24,6 @@ from pinbridge_eda.epro2_loader import (
     is_epro2_path,
     is_legacy_eprj2_path,
     is_legacy_epro_path,
-    open_epro2_as_eprj3_dir,
     raise_if_legacy_project_path,
 )
 
@@ -271,6 +270,7 @@ class ParsedLogDocument:
     bus_entries: list[dict[str, Any]] = field(default_factory=list)
     short_bridges: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[ParseWarning] = field(default_factory=list)
+    parse_stats: dict[str, Any] = field(default_factory=dict)
     drawing_frames: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -681,10 +681,44 @@ def parse_log_document(path: str | Path) -> ParsedLogDocument:
     return _parse_log_pages(Path(path))[-1]
 
 
+_KNOWN_LOG_RECORD_TYPES = frozenset("""
+DOCHEAD META CANVAS DELETE_DOC LAYER UNIVERSAL COMPONENT ATTR PIN PART WIRE LINE BUS BUSENTRY
+NETLABEL PORT NO_CONNECT NOCONNECT RECT POLY POLYGON CIRCLE ELLIPSE ARC PATH TEXT STRING PAD
+PAD_NET VIA FILL POUR POURED REGION
+""".split())
+
+
+def compact_parse_coverage(cov: dict | None) -> dict | None:
+    keys = ("file_count", "parsed_records", "warning_skipped_lines", "unhandled_record_count",
+            "unhandled_record_types", "unrecognized_embedded_docs", "coverage_ratio", "has_unhandled_records")
+    return {key: cov[key] for key in keys if key in cov} if cov else None
+
+
+def _coverage(documents):
+    stats = {doc["path"]: doc["parse_stats"] for doc in documents}.values()
+    totals = {key: sum(s[key] for s in stats) for key in (
+        "parsed_records", "non_empty_lines", "warning_skipped_lines",
+        "empty_placeholder_records", "unrecognized_embedded_docs")}
+    unknown = sorted({t for s in stats for t in s["unhandled_record_types"]})
+    count = sum(s["record_types"][t] for s in stats for t in s["unhandled_record_types"])
+    unknown = sorted({t if re.fullmatch(r"[\w.-]+", t) else "未知类型" for t in unknown})
+    parsed = totals["parsed_records"]
+    denominator = parsed + totals["warning_skipped_lines"]
+    ratio = round(max(0, parsed - count) / denominator, 6) if denominator else 1.0
+    embedded = totals["unrecognized_embedded_docs"]
+    return dict(totals, file_count=len(stats), unhandled_record_types=unknown,
+                unhandled_record_count=count, coverage_ratio=ratio,
+                has_unhandled_records=bool(count or embedded),
+                summary_zh=f"解析覆盖率 {ratio:.1%}，未处理 {count} 条，未识别内嵌文档 {embedded} 个")
+
+
 def _parse_log_pages(file_path: Path) -> list[ParsedLogDocument]:
     """Keep pages separate while sharing the container's embedded library."""
     doc = ParsedLogDocument(path=str(file_path))
 
+    from collections import Counter
+    from copy import deepcopy
+    non_empty = placeholders = 0
     sub_docs: list[list[tuple[dict[str, Any], Any]]] = []
     current_rows: list[tuple[dict[str, Any], Any]] | None = None
 
@@ -694,6 +728,7 @@ def _parse_log_pages(file_path: Path) -> list[ParsedLogDocument]:
             if not stripped:
                 continue
 
+            non_empty += 1
             if "||" not in stripped:
                 doc.warnings.append(
                     ParseWarning(file=str(file_path), line=line_no, message="缺少 '||' 分隔符，已跳过该行")
@@ -726,6 +761,8 @@ def _parse_log_pages(file_path: Path) -> list[ParsedLogDocument]:
                         current_rows = []
                         sub_docs.append(current_rows)
                     current_rows.append((outer, ""))
+                else:
+                    placeholders += 1
                 continue
 
             try:
@@ -763,6 +800,12 @@ def _parse_log_pages(file_path: Path) -> list[ParsedLogDocument]:
                     sub_docs.append(current_rows)
                 current_rows.append((outer, inner))
 
+    types = Counter(str(head["type"]) for rows in sub_docs for head, _ in rows)
+    doc.parse_stats = dict(non_empty_lines=non_empty, parsed_records=sum(types.values()),
+                           empty_placeholder_records=placeholders, warning_skipped_lines=len(doc.warnings),
+                           record_types=dict(sorted(types.items())),
+                           unhandled_record_types=sorted(types.keys() - _KNOWN_LOG_RECORD_TYPES),
+                           unrecognized_embedded_docs=0)
     if not sub_docs:
         return [doc]
 
@@ -796,10 +839,12 @@ def _parse_log_pages(file_path: Path) -> list[ParsedLogDocument]:
         if fp_entry:
             fp_uuid, fp_info = fp_entry
             doc.embedded_footprints[fp_uuid] = fp_info
+        elif not any(head["type"] == "DELETE_DOC" for head, _ in sub_rows):
+            doc.parse_stats["unrecognized_embedded_docs"] += 1
 
     result = []
     for rows in pages[:-1]:
-        page = ParsedLogDocument(path=doc.path, embedded_doc_count=doc.embedded_doc_count,
+        page = ParsedLogDocument(path=doc.path, parse_stats=deepcopy(doc.parse_stats), embedded_doc_count=doc.embedded_doc_count,
                                  embedded_symbols=doc.embedded_symbols, embedded_devices=doc.embedded_devices,
                                  embedded_footprints=doc.embedded_footprints)
         result.append(_parse_main_document(page, rows))
@@ -1548,6 +1593,7 @@ def _parse_eprj3_directory(
         health_status = "ok"
         summary_zh = "工程目录完整（当前仅含原理图，将跳过 PCB 检查）" if pcb_skipped else "工程目录与图纸完整"
 
+    from .evidence import compute_root_fingerprint
     file_checklist = _build_file_checklist(root_dir, index_files, esch_files, epcb_files)
     project_health = {
         "status": health_status,
@@ -1563,6 +1609,8 @@ def _parse_eprj3_directory(
     }
 
     return {
+        "evidence_fingerprint": compute_root_fingerprint(root_dir),
+        "parse_coverage": _coverage(schematics + pcbs + panels),
         "project_root": str(root_dir),
         "index_file": str(index_files[0]) if index_files else None,
         "resolved_from_subdir": resolved_from_subdir,
@@ -1585,7 +1633,8 @@ def parse_eprj3_project(project_path: str | Path, board: str | None = None) -> d
     if is_epro2_path(target):
         if not target.exists() or not target.is_file():
             raise FileNotFoundError(f"工程文件不存在: {target}")
-        with open_epro2_as_eprj3_dir(target) as tmp_root:
+        from .evidence import _open_project_root
+        with _open_project_root(target) as tmp_root:
             result = _parse_eprj3_directory(tmp_root, resolved_from_subdir=False, board=board)
             _redact_temp_root_in_result(result, tmp_root, target)
             result["project_root"] = str(target)

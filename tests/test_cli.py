@@ -95,6 +95,22 @@ class ReportCliTests(unittest.TestCase):
                 self.assertFalse((project / "out").exists())
 
 
+    def test_baseline_commands(self):
+        from pinbridge_eda.evidence import _workspace, compute_project_fingerprint
+        with _workspace() as root:
+            path = root / "report.json"
+            check = ["check-evidence", "--project", self.project, "--report", str(path), "--json"]
+            self.assertEqual(_run_cli(check)[0], 2)
+            for data, code in (("bad", 2), ("{}", 1), (json.dumps(dict(
+                    evidence_fingerprint=compute_project_fingerprint(self.project))), 0)):
+                path.write_text(data, "utf8")
+                self.assertEqual(_run_cli(check)[0], code)
+            init = ["req-init", self.project, "--json", "--out"]
+            self.assertEqual(_run_cli(init + [str(path)])[0], 0)
+            self.assertEqual(json.loads(path.read_text("utf8"))["schema_version"], "1.0")
+            self.assertEqual(_run_cli(init + [self.project + "/blocked.json"])[0], 2)
+
+
 class TestUnifiedCli(unittest.TestCase):
     def test_invalid_widths(self):
         for command in ("analyze", "pcb-view"):
@@ -369,6 +385,8 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertEqual(code, 0, out)
             vdata = json.loads(out)
             self.assertTrue(vdata["ok"])
+            self.assertEqual(len(vdata["evidence_fingerprint"]["project_digest"]), 64)
+            self.assertNotIn("files", vdata["evidence_fingerprint"])
             self.assertIn(vdata["verification_level"], {"compiled", "static_only"})
             self.assertEqual(vdata["verification_level"], vdata["syntax_check"]["verification_level"])
 

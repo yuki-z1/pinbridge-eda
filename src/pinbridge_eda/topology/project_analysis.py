@@ -541,6 +541,7 @@ def _build_review_summaries(
                 "lcsc_id": item["lcsc_id"],
                 "part_class": item["part_class"],
                 "kind": item["kind"],
+                **({"reserved": True} if item["reserved"] else {}),
                 "pin_count": len(pins),
                 "connected_pin_count": connected_pins,
                 "nets": nets,
@@ -790,6 +791,8 @@ def analyze_project(
     power_on_review = _build_power_on_review(parsed, topology, diagnostics, pcb_consistency, review)
     health = parsed.get("project_health") or {}
     result = {
+        "evidence_fingerprint": parsed.get("evidence_fingerprint"),
+        "parse_coverage": parsed.get("parse_coverage"),
         "project_name": topology["project_name"] or Path(parsed["project_root"]).name,
         "project_root": parsed["project_root"],
         "index_file": parsed.get("index_file"),

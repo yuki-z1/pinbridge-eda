@@ -2,23 +2,14 @@
 from __future__ import annotations
 
 import json
-import os
 import re
-import shutil
-import stat
-import struct
-import tempfile
 import time
 import unicodedata
-import zipfile
 from collections import Counter, defaultdict
-from contextlib import contextmanager
 from html import escape
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
 
-from . import epro2_loader as loader
 from .firmware.storage_and_gate import _atomic_write_text, _guard_output_path
 from .l4_pin_constraints import build_l4_summary, evaluate_l4_pin_constraints
 from .pcb_deep_rules import (
@@ -29,9 +20,9 @@ from .pcb_layout import inspect_and_render_pcb_layout
 from .repair_brief import _safe_basename, _sanitize_text, build_repair_brief
 from .topology_engine import analyze_project, build_project_topology, parse_eprj3_project
 
-_ARCHIVES = {".epro2", ".epru", ".zip"}
-_MAX_PLAIN_ZIP_ENTRIES = 512
-_MAX_PLAIN_ZIP_BYTES = loader.MAX_EPRO2_ARCHIVE_BYTES
+from .evidence import (_ARCHIVES, _MAX_PLAIN_ZIP_ENTRIES, _workspace, _project,
+                       compact_fingerprint, extract_evidence_fingerprint)
+
 _THRESHOLDS = {
     "clearance_mil": ("PCB_CLEARANCE_RISK", "PCB_NPTH_COPPER_INTRUSION"),
     "min_power_mil": ("PCB_POWER_TRACE_THIN",),
@@ -57,143 +48,6 @@ def _parameters(power, signal, clearance):
     return dict(min_power_mil=validate_min_power_mil(power),
                 min_signal_mil=validate_min_signal_mil(signal),
                 clearance_mil=validate_clearance_mil(clearance))
-
-
-@contextmanager
-def _workspace():
-    # Python 3.13+ creates Windows temp dirs with a private ACL which can
-    # exclude the restricted process itself. Inherit the temp parent's ACL.
-    if os.name != "nt":
-        with tempfile.TemporaryDirectory() as directory:
-            yield Path(directory)
-        return
-    stage = Path(tempfile.gettempdir()) / ("pb-" + uuid4().hex)
-    stage.mkdir(mode=0o777)
-    try:
-        yield stage
-    finally:
-        shutil.rmtree(stage)
-
-
-def _extract_eprj3_zip(archive: zipfile.ZipFile, stage: Path) -> Path:
-    """Safely extract a plain .zip containing exactly one top-level or single-nested .eprj3 project."""
-    infos = archive.infolist()
-    if len(infos) > _MAX_PLAIN_ZIP_ENTRIES:
-        raise ValueError("普通 ZIP 归档成员数超过安全上限")
-
-    loader._validate_raw_zip_names(archive, infos)
-    seen_names: set[str] = set()
-    eprj3_candidates: list[list[str]] = []
-    entries: list[tuple[zipfile.ZipInfo, list[str]]] = []
-    total_declared = 0
-
-    for info in infos:
-        loader._validate_zip_entry_name(info.filename)
-        unix_mode = info.external_attr >> 16
-        if (stat.S_ISLNK(unix_mode) or stat.S_ISFIFO(unix_mode) or stat.S_ISCHR(unix_mode)
-                or stat.S_ISBLK(unix_mode) or stat.S_ISSOCK(unix_mode)):
-            raise ValueError("普通 ZIP 归档包含非法链接或特殊文件条目，已拒绝解包")
-        if info.flag_bits & 0x1:
-            raise ValueError("普通 ZIP 归档已加密，暂不支持直接解包")
-
-        parts = [p for p in info.filename.replace("\\", "/").split("/") if p not in ("", ".")]
-        if not parts or parts[0].lower() == "__macosx":
-            continue
-        key = "/".join(parts).lower()
-        if key in seen_names:
-            raise ValueError("普通 ZIP 归档包含重复路径条目")
-        seen_names.add(key)
-
-        if info.is_dir():
-            continue
-
-        uncompressed = int(info.file_size or 0)
-        compressed = int(info.compress_size or 0)
-        total_declared += uncompressed
-        if uncompressed > _MAX_PLAIN_ZIP_BYTES or total_declared > _MAX_PLAIN_ZIP_BYTES:
-            raise ValueError("普通 ZIP 归档解压体积超过安全上限")
-        if uncompressed >= loader._RATIO_CHECK_MIN_UNCOMPRESSED_BYTES:
-            if compressed <= 0 or (uncompressed / float(compressed)) > loader.MAX_EPRO2_COMPRESSION_RATIO:
-                raise ValueError("普通 ZIP 归档压缩比异常，已拒绝解包")
-
-        if parts[-1].lower().endswith(".eprj3"):
-            eprj3_candidates.append(parts)
-        entries.append((info, parts))
-
-    if len(eprj3_candidates) != 1 or len(eprj3_candidates[0]) not in (1, 2):
-        raise ValueError("普通 ZIP 归档既非 .epro2 工程包，也不包含唯一的顶层或单层 .eprj3 工程索引")
-
-    extract_root = stage / "project"
-    extract_root.mkdir(parents=True, exist_ok=True)
-    extract_resolved = extract_root.resolve()
-    total_written = 0
-
-    for info, parts in entries:
-        remaining = _MAX_PLAIN_ZIP_BYTES - total_written
-        if remaining < 0:
-            raise ValueError("普通 ZIP 归档解压体积超过安全上限")
-        data = loader._read_zip_member_bounded(archive, info, remaining)
-        total_written += len(data)
-        dest = (extract_root / Path(*parts)).resolve()
-        try:
-            dest.relative_to(extract_resolved)
-        except ValueError as exc:
-            raise ValueError("普通 ZIP 归档条目试图越界写入，已拒绝解包") from exc
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(data)
-
-    eprj3_parts = eprj3_candidates[0]
-    return extract_root if len(eprj3_parts) == 1 else extract_root / eprj3_parts[0]
-
-
-@contextmanager
-def _project(path: Path):
-    if path.is_dir() or path.suffix.lower() not in _ARCHIVES:
-        yield path
-        return
-
-    # Cross-platform unified validation and bounded extraction stage.
-    if path.stat().st_size > loader.MAX_EPRO2_ARCHIVE_BYTES:
-        raise ValueError("工程包超过大小限制")
-    suffix = path.suffix.lower()
-    meta: dict[str, Any] = {}
-    if suffix == ".epru":
-        try:
-            stream = path.read_text("utf-8")
-        except (UnicodeDecodeError, OSError) as exc:
-            raise ValueError("工程数据流编码或读取失败") from exc
-        with _workspace() as stage:
-            root = stage / "project"
-            loader.unpack_epru_text_to_eprj3_dir(stream, root, project_meta_override=meta,
-                                                 default_name=path.stem)
-            yield root
-        return
-
-    try:
-        archive = zipfile.ZipFile(path, "r")
-    except (zipfile.BadZipFile, EOFError, OSError, struct.error) as exc:
-        raise ValueError("工程压缩包损坏或格式无效") from exc
-    with archive:
-        try:
-            data, info = loader._validate_epro2_archive(archive)
-        except loader.Epro2FormatError as exc:
-            if suffix == ".zip" and exc.code == "EPRO2_MISSING_EPRU":
-                with _workspace() as stage:
-                    yield _extract_eprj3_zip(archive, stage)
-                return
-            raise
-        stream = loader._read_zip_member_bounded(
-            archive, data, loader.MAX_EPRO2_SINGLE_FILE_BYTES).decode("utf-8")
-        if info:
-            value = loader._load_json(loader._read_zip_member_bounded(
-                archive, info, 4 * 1024 * 1024).decode("utf-8"))
-            if isinstance(value, dict):
-                meta = value
-    with _workspace() as stage:
-        root = stage / "project"
-        loader.unpack_epru_text_to_eprj3_dir(stream, root, project_meta_override=meta,
-                                             default_name=path.stem)
-        yield root
 
 
 def _guard_destination(path: Path) -> None:
@@ -433,6 +287,8 @@ def _saved(path):
             brief = build_repair_brief(payload, layout_check=payload.get("layout_check"))
         except (AttributeError, TypeError, KeyError) as exc:
             raise ValueError("JSON 分析结构无效") from exc
+    if fp := compact_fingerprint(extract_evidence_fingerprint(payload)):
+        brief = dict(brief, evidence_fingerprint=fp)
     compact = payload.get("compact")
     if not isinstance(compact, (dict, list)):
         compact = {k: payload[k] for k in ("project_name", "mcu", "component_count", "net_count",
@@ -498,14 +354,20 @@ def _transition(prev, curr):
         skipped.update(_PCB_DEEP_CODES)
     if curr.get("pcb_layout_checked") is False:
         skipped.update(_PCB_LAYOUT_CODES)
+    checks = list(_threshold_changes(prev.get("check_parameters", {}), curr.get("check_parameters", {})))
+    relaxed = {code for c in checks if c["kind"] == "threshold_relaxed" for code in c["affected_codes"]}
     resolved, unverified = [], []
     for key, item in old.items():
         if key not in new:
-            (unverified if item["code"] in skipped else resolved).append(item)
-    checks = list(_threshold_changes(prev.get("check_parameters", {}), curr.get("check_parameters", {})))
-    if unverified or (prev.get("pcb_deep_checked") and curr.get("pcb_deep_checked") is False):
-        checks.append(dict(kind="pcb_deep_check_skipped", skipped_count=len(unverified),
-                           message=f"本轮跳过部分 PCB 检查，{len(unverified)} 项未复核，请按原范围复检。"))
+            if item["code"] in skipped | relaxed:
+                reason = "skipped" if item["code"] in skipped else "relaxed"
+                unverified.append(dict(item, reason=reason))
+            else:
+                resolved.append(item)
+    skipped_count = sum(i["reason"] == "skipped" for i in unverified)
+    if skipped_count or (prev.get("pcb_deep_checked") and curr.get("pcb_deep_checked") is False):
+        checks.append(dict(kind="pcb_deep_check_skipped", skipped_count=skipped_count,
+                           message=f"本轮跳过部分 PCB 检查，{skipped_count} 项未复核，请按原范围复检。"))
     changes = _functional_changes(prev.get("topology_summary", {}), curr.get("topology_summary", {}))
     return dict(functional_changes=changes, has_functional_regression=bool(changes),
                 check_changes=checks, has_check_standard_change=bool(checks),
@@ -515,13 +377,13 @@ def _transition(prev, curr):
                 p0_delta=curr["p0_count"] - prev["p0_count"],
                 p1_delta=curr["p1_count"] - prev["p1_count"],
                 total_delta=curr["total_issues"] - prev["total_issues"],
-                resolved=resolved, unverified=unverified,
+                resolved=resolved, unverified=unverified, relaxed_unverified_count=len(unverified) - skipped_count,
                 introduced=introduced, persisted=[item for key, item in new.items() if key in old],
                 has_regression=bool(introduced))
 
 
 def analyze_convergence(snapshots, *, min_power_mil=DEFAULT_MIN_POWER_MIL, min_signal_mil=None,
-                        clearance_mil=DEFAULT_CLEARANCE_MIL, labels=None) -> dict[str, Any]:
+                        clearance_mil=DEFAULT_CLEARANCE_MIL, labels=None, requirements=None) -> dict[str, Any]:
     """Compare ordered snapshots, retaining multiplicity even for identical findings."""
     parameters = _parameters(min_power_mil, min_signal_mil, clearance_mil)
     unordered = (str, bytes, dict, set, frozenset)
@@ -554,14 +416,20 @@ def analyze_convergence(snapshots, *, min_power_mil=DEFAULT_MIN_POWER_MIL, min_s
         project_name = project_name or (_clean(_safe_basename(str(name))) if name else "")
         rows.append(_snapshot_row(brief, compact, topology=topology, index=index, label=label or path.stem,
                                   kind=kind, check_meta=meta, elapsed_ms=(time.perf_counter() - start) * 1000))
-    return _build_ledger(project_name, rows, parameters)
+    report = _build_ledger(project_name, rows, parameters)
+    if requirements is not None:
+        from .requirements import evaluate_requirements
+        report["requirements_check"] = evaluate_requirements(requirements, paths[-1])
+        report["markdown"] = render_convergence_markdown(report)
+    return report
 
 
 def _snapshot_row(brief, compact, *, index, label, kind, elapsed_ms, topology=None, check_meta=None):
     p0 = [_normalize(item, "P0") for item in brief["p0_blockers"]]
     p1 = [_normalize(item, "P1") for item in brief["p1_warnings"]]
     size = len(json.dumps(compact, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-    return dict(index=index, label=_clean(label) or f"R{index}", source_kind=kind,
+    fp = compact_fingerprint(brief.get("evidence_fingerprint"))
+    return dict(**({"evidence_fingerprint": fp} if fp else {}), index=index, label=_clean(label) or f"R{index}", source_kind=kind,
                 p0_count=len(p0), p1_count=len(p1), total_issues=len(p0) + len(p1),
                 status="blocked" if p0 else "warning_only" if p1 else "pass",
                 ready_for_firmware=not p0 and brief.get("ready_for_firmware") is True,
@@ -793,9 +661,15 @@ def render_convergence_markdown(report) -> str:
         for key, title in (("introduced", "新增"), ("resolved", "解决"), ("persisted", "持续"),
                            ("unverified", "未复核（检查已跳过，禁判已解决）")):
             for item in t.get(key, []):
+                if key == "unverified":
+                    title = ("未复核（阈值已放宽，禁判已解决）" if item.get("reason") == "relaxed"
+                             else "未复核（检查已跳过，禁判已解决）")
                 location = " ".join(item["targets"] + [item["sheet"], item["side"]])
                 lines.append(f'- {title} · {item["severity"]} {cell(item["code"])} '
                              f'{cell(location)} · {cell(item["message_zh"])}')
+    if check := report.get("requirements_check"):
+        lines.extend(["", "## 需求核对", check["status"], check["summary_zh"]])
+        lines.extend(f"- {r['code']} {cell(r['message'])}" for r in check["regressed"])
     return "\n".join(lines) + "\n"
 
 
