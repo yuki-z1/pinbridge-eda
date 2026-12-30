@@ -1,5 +1,6 @@
 """Offline regression tests for the public, self-contained Pages artifact."""
 import html
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -145,6 +146,36 @@ class PagesDemoTests(unittest.TestCase):
                 self.assertIn(token, card)
         digests = re.findall(r"<code>([a-f0-9]{12})</code>", gate)
         self.assertEqual(len(set(digests)), 2)
+        spec = importlib.util.spec_from_file_location("build_pages_demo_eol_check", BUILD)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        src_sch = ROOT / "examples/01_normal_stm32_board/sch"
+        results = {}
+        with tempfile.TemporaryDirectory() as directory:
+            tmp_root = Path(directory)
+            for mode in ("lf", "crlf"):
+                ex_dir = tmp_root / f"examples_{mode}"
+                dst_sch = ex_dir / "01_normal_stm32_board/sch"
+                for item in sorted(src_sch.rglob("*")):
+                    target = dst_sch / item.relative_to(src_sch)
+                    if item.is_dir():
+                        target.mkdir(parents=True, exist_ok=True)
+                    elif item.is_file():
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        raw = item.read_bytes().replace(b"\r\n", b"\n")
+                        if mode == "crlf":
+                            raw = raw.replace(b"\n", b"\r\n")
+                        target.write_bytes(raw)
+                orig_examples = module.EXAMPLES
+                try:
+                    module.EXAMPLES = ex_dir
+                    work = tmp_root / f"work_{mode}"
+                    work.mkdir()
+                    results[mode] = module.stale_case(work)
+                finally:
+                    module.EXAMPLES = orig_examples
+        self.assertEqual(results["lf"], results["crlf"])
+        self.assertEqual(re.findall(r"<code>([a-f0-9]{12})</code>", results["lf"][1]), digests)
 
     def test_requirements_four_states_coverage_and_fault_registry(self):
         gate = self.page.split('id="gate"')[1].split("</section>")[0]

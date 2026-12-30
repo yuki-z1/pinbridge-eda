@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import shutil
 import sys
 import time
 from html import escape
@@ -1014,7 +1013,14 @@ def key_cases(tmp):
 
 def stale_case(tmp):
     project = tmp / "case013_board"
-    shutil.copytree(EXAMPLES / "01_normal_stm32_board/sch", project / "sch")
+    src_sch = EXAMPLES / "01_normal_stm32_board/sch"
+    for item in sorted(src_sch.rglob("*")):
+        target = project / "sch" / item.relative_to(src_sch)
+        if item.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+        elif item.is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(item.read_bytes().replace(b"\r\n", b"\n"))
     index = project / "demo.eprj3"
     index.write_bytes(b"{}")
     old = compute_project_fingerprint(project)
