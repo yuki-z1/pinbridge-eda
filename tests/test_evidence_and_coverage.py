@@ -145,6 +145,25 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(cov["unhandled_record_count"], 1)
         self.assertTrue(cov["has_unhandled_records"])
 
+    def test_ch32v_gap_d3_bezier_and_blob_embedded_doc(self):
+        self.sch.write_text(
+            '{"type":"DOCHEAD"}||{"docType":"BLOB","uuid":"icon"}|\n'
+            '{"type":"BLOB"}||{"data":"data:image/svg+xml;base64,PHN2Zy8+"}|\n'
+            '{"type":"DOCHEAD"}||{"docType":"SCH_PAGE"}|\n'
+            '{"type":"D3_ATTRIBUTE"}||{"boardColor":"green"}|\n'
+            '{"type":"BEZIER","id":"a"}||{}|\n'
+            '{"type":"BEZIER","id":"b"}||{}|\n'
+            '{"type":"FUTURE_UNKNOWN_REC"}||{}|\n', "utf8")
+        stats = _parse_log_pages(self.sch)[0].parse_stats
+        self.assertIn("D3_ATTRIBUTE", stats["ignored_metadata_types"])
+        cov = parse_eprj3_project(self.root)["parse_coverage"]
+        self.assertEqual(cov["ignored_metadata_count"], 2)  # BLOB 和 D3_ATTRIBUTE
+        self.assertEqual(cov["unhandled_record_types"], ["BEZIER", "FUTURE_UNKNOWN_REC"])
+        self.assertEqual(cov["unhandled_record_count"], 3)
+        self.assertIs(cov["has_unhandled_records"], True)
+        self.assertEqual(cov["unrecognized_embedded_docs"], 1)
+        self.assertEqual(cov["unrecognized_embedded_doc_types"], ["BLOB"])
+
     def test_html_without_optional_evidence(self):
         def legacy_brief(*args, **kwargs):
             brief = build_repair_brief(*args, **kwargs)

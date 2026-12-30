@@ -689,8 +689,9 @@ PAD_NET VIA FILL POUR POURED REGION
 """.split())
 
 
+# D3_ATTRIBUTE 仅控制 3D 渲染外观（板色、丝印工艺、喷锡色、背景色、基材材质），与电气和机械安全无关。
 _KNOWN_IGNORED_METADATA_TYPES = frozenset("""
-ACTIVE_LAYER BLOB DIMENSION ELE_PLACEHOLDER GROUP IMAGE LAYER_FILL LAYER_PHYS META_PLACEHOLDER
+ACTIVE_LAYER BLOB D3_ATTRIBUTE DIMENSION ELE_PLACEHOLDER GROUP IMAGE LAYER_FILL LAYER_PHYS META_PLACEHOLDER
 NET OBJ PANELIZE PREFERENCE PRIMITIVE RULE RULE_SELECTOR RULE_TEMPLATE SILK_OPTS TABLE TEARDROP
 """.split())
 _ALL_KNOWN_RECORD_TYPES = _KNOWN_LOG_RECORD_TYPES | _KNOWN_IGNORED_METADATA_TYPES
@@ -718,7 +719,9 @@ def _coverage(documents):
     denominator = parsed + warnings
     ratio = round(recognized / denominator, 6) if denominator else 1.0
     embedded = totals["unrecognized_embedded_docs"]
+    embedded_types = sorted({dt for s in stats for dt in s["unrecognized_embedded_doc_types"]})
     return dict(totals, file_count=len(stats), unhandled_record_types=unknown,
+                unrecognized_embedded_doc_types=embedded_types,
                 unhandled_record_count=count, coverage_ratio=ratio,
                 has_unhandled_records=bool(count or embedded),
                 summary_zh=f"解析覆盖率 {ratio:.1%}：已识别 {recognized} 条（含非电气元数据 {ignored} 条）"
@@ -822,7 +825,7 @@ def _parse_log_pages(file_path: Path) -> list[ParsedLogDocument]:
                            ignored_metadata_types=ignored_metadata_types,
                            ignored_metadata_count=sum(types[t] for t in ignored_metadata_types),
                            unhandled_record_types=sorted(types.keys() - _ALL_KNOWN_RECORD_TYPES),
-                           unrecognized_embedded_docs=0)
+                           unrecognized_embedded_docs=0, unrecognized_embedded_doc_types=[])
     if not sub_docs:
         return [doc]
 
@@ -841,6 +844,7 @@ def _parse_log_pages(file_path: Path) -> list[ParsedLogDocument]:
         embedded, pages = sub_docs[:-1], sub_docs[-1:]
 
     doc.embedded_doc_count = len(embedded)
+    embedded_types = set()
     for sub_rows in embedded:
         sym_entry = _parse_embedded_symbol(sub_rows)
         if sym_entry:
@@ -858,6 +862,10 @@ def _parse_log_pages(file_path: Path) -> list[ParsedLogDocument]:
             doc.embedded_footprints[fp_uuid] = fp_info
         elif not any(head["type"] == "DELETE_DOC" for head, _ in sub_rows):
             doc.parse_stats["unrecognized_embedded_docs"] += 1
+            head, data = sub_rows[0]
+            dt = data.get("docType") if head.get("type") == "DOCHEAD" and isinstance(data, dict) else None
+            embedded_types.add(dt if isinstance(dt, str) and re.fullmatch(r"[\w.-]+", dt) else "未知类型")
+    doc.parse_stats["unrecognized_embedded_doc_types"] = sorted(embedded_types)
 
     result = []
     for rows in pages[:-1]:
