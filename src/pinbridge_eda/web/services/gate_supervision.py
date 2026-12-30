@@ -11,11 +11,12 @@ from threading import Lock
 from ...agent_workflow import run_agent_gate
 from ...check_status import CHECK_STATUSES, analysis_checks
 from ...convergence import _guard_destination, _parameters
-from ...evidence import _open_project_root, compute_project_fingerprint, verify_evidence_binding
+from ...evidence import _open_project_root, _workspace, compute_project_fingerprint, verify_evidence_binding
 from ...firmware.storage_and_gate import _atomic_write_text
 from ...pin_overrides import normalize_project_key
 from ...l4_pin_constraints import evaluate_l4_pin_constraints
 from ...requirements import evaluate_requirements, extract_requirements_draft, load_requirements
+from ...pcb_layout import inspect_and_render_pcb_layout
 from ...topology_engine import analyze_project
 from ..storage import get_data_dir
 from ._facade_deps import service_function
@@ -83,12 +84,11 @@ def _baseline(project):
     return path
 
 
-def _analysis(project, board, mcu):
+def _analysis(root, board, mcu):
     if any(v is not None and not isinstance(v, str) for v in (board, mcu)):
         raise ValueError("板名或主控位号无效")
-    with _open_project_root(project) as root:
-        return service_function(analyze_project)(root, board=board, mcu_designator=mcu,
-                                                include_layout_preview=True, include_review_summary=True)
+    return service_function(analyze_project)(root, board=board, mcu_designator=mcu,
+                                             include_layout_preview=True, include_review_summary=True)
 
 
 def gate_overview(project_path, *, board=None, mcu_designator=None):
@@ -96,10 +96,15 @@ def gate_overview(project_path, *, board=None, mcu_designator=None):
     with _LOCK:
         path = _baseline(project)
         req = load_requirements(path) if path.exists() else None
-    data = _analysis(project, board, mcu_designator)
-    data["l4_constraints"] = evaluate_l4_pin_constraints(data.get("mcu"))
+    layout = None
+    with _open_project_root(project) as root:
+        data = _analysis(root, board, mcu_designator)
+        data["l4_constraints"] = evaluate_l4_pin_constraints(data.get("mcu"))
+        if data.get("has_pcb") and not data.get("pcb_skipped"):
+            with _workspace() as tmp:
+                layout = service_function(inspect_and_render_pcb_layout)(root, tmp, board=board, analysis=data)
     return _result(project_name=data.get("project_name"), project_fingerprint=compute_project_fingerprint(project),
-                   parse_coverage=data.get("parse_coverage"), **analysis_checks(data),
+                   parse_coverage=data.get("parse_coverage"), **analysis_checks(data, layout),
                    status_options=CHECK_STATUSES, saved_requirements=req,
                    requirements_eval=evaluate_requirements(req, data) if req else None,
                    prompt_templates=_PROMPTS)
@@ -114,7 +119,8 @@ def gate_requirements(project_path, action, *, requirements=None, board=None, mc
         if action == "reset":
             path.unlink(missing_ok=True)
             return _result(saved=False, requirements=None, evaluation=None)
-        data = _analysis(project, board, mcu_designator)
+        with _open_project_root(project) as root:
+            data = _analysis(root, board, mcu_designator)
         if action == "init":
             req = extract_requirements_draft(data)
         elif action == "evaluate" and requirements is None:
@@ -135,13 +141,11 @@ def _report(value, *, native=False):
         value = json.loads(value.lstrip("\ufeff"))
     if not isinstance(value, (dict, list) if native else dict):
         raise ValueError("报告格式无效")
-    # The core accepts a digest under project_fingerprint, but expects
-    # a full file manifest under evidence_fingerprint.
+    # Keep the web boundary strict when both fingerprint keys are supplied.
     if not native and isinstance(value.get("project_fingerprint"), dict):
         manifest = value["project_fingerprint"]
         if "evidence_fingerprint" in value and value["evidence_fingerprint"] != manifest:
             raise ValueError("报告包含冲突的指纹")
-        value = dict(value, evidence_fingerprint=manifest)
     json.dumps(value, allow_nan=False)
     return value
 

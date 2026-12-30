@@ -7,6 +7,7 @@ import re
 from collections import defaultdict
 from typing import Any
 
+from ..eprj3_parser import _TEMPLATE_RE
 from .signal_rules import _is_multibit_bus_name, _select_canonical_net_name
 
 _EPS = 0.1
@@ -601,6 +602,11 @@ def extract_sheet_netlist(sheet: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _component_value(comp: dict[str, Any]) -> str:
+    value = str(comp.get("value") or (comp.get("attributes") or {}).get("Value") or "").strip()
+    return "" if _TEMPLATE_RE.match(value) else value
+
+
 def build_project_topology(parsed_project: dict[str, Any]) -> dict[str, Any]:
     """跨页聚合整个 .eprj3 工程的电气网表拓扑与器件引脚映射。"""
     schematics = parsed_project.get("schematics") or []
@@ -675,6 +681,7 @@ def build_project_topology(parsed_project: dict[str, Any]) -> dict[str, Any]:
                     "designator": comp.get("designator") or "",
                     "name": comp.get("name") or "",
                     "footprint": comp.get("footprint") or "",
+                    "value": _component_value(comp),
                     "lcsc_id": comp.get("lcsc_id") or "",
                     "part_class": comp.get("part_class") or "",
                     "x": float(comp.get("x") or 0.0),

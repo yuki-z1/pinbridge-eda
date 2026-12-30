@@ -1,5 +1,6 @@
 import io
 import json
+import shutil
 import unittest
 import xml.etree.ElementTree as ET
 from contextlib import redirect_stdout
@@ -12,6 +13,76 @@ from pinbridge_eda.convergence import _workspace, analyze_convergence
 from pinbridge_eda.requirements import (
     evaluate_requirements, extract_requirements_draft, load_requirements, write_requirements_draft,
 )
+
+
+class RealBoardRequirementsTests(unittest.TestCase):
+    def setUp(self):
+        workspace = _workspace()
+        self.tmp = workspace.__enter__()
+        self.addCleanup(workspace.__exit__, None, None, None)
+        source = Path(__file__).resolve().parents[1] / "examples/01_normal_stm32_board"
+        self.board = shutil.copytree(source, self.tmp / "board")
+        self.sheet = self.board / "sch/MainSch/P1.esch2"
+        self.path = self.tmp / "requirements.json"
+
+    def test_real_draft(self):
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["req-init", str(self.board), "--out", str(self.path), "--json"]), 0)
+        req = load_requirements(self.path)
+        self.assertEqual(req, extract_requirements_draft(self.board))
+        parts = {row["designator"]: row for row in req["required_components"]}
+        self.assertEqual(parts["R1"]["value"], "1k")
+        self.assertEqual(parts["R1"]["lcsc_part"], "C11702")
+        self.assertEqual(parts["U1"]["lcsc_part"], "C8734")
+        result = evaluate_requirements(self.path, self.board)
+        self.assertEqual(result["counts"]["verified"], 38)
+        self.assertEqual(result["regressed"], [])
+
+    def check_change(self, key, old, new, expected):
+        write_requirements_draft(self.board, self.path)
+        original = self.sheet.read_bytes()
+        attr = f'"parentId": "c_r1", "key": "{key}", "value": "{old}"'.encode()
+        self.assertEqual(original.count(attr), 1)
+        self.sheet.write_bytes(original.replace(attr, attr.replace(old.encode(), new.encode())))
+        result = evaluate_requirements(self.path, self.board)
+        self.assertIn(expected, [r["code"] for r in result["regressed"]])
+        with redirect_stdout(io.StringIO()) as buf:
+            code = main(["agent-gate", str(self.board), "--stage", "S2_SCH",
+                         "--run-dir", str(self.tmp / "run"), "--requirements", str(self.path), "--json"])
+        self.assertEqual(code, 1)
+        report = json.loads(buf.getvalue())
+        self.assertEqual(report["decision"], "FUNCTIONAL_REGRESSION_HOLD")
+        self.assertIn(expected, [r["code"] for r in report["requirements_check"]["regressed"]])
+        return result
+
+    def test_supplier_change(self):
+        self.check_change("Supplier Part", "C11702", "C99999", "REQ_COMPONENT_LCSC_CHANGED")
+
+    def test_value_change(self):
+        self.check_change("Value", "1k", "4.7k", "REQ_COMPONENT_VALUE_CHANGED")
+
+    def test_value_change_with_manufacturer_part(self):
+        with self.sheet.open("ab") as stream:
+            stream.write(b'\n{"type":"ATTR","id":"c_r1_mpn","ticket":9999}||'
+                         b'{"parentId":"c_r1","key":"Manufacturer Part","value":"R_TEST"}|\n')
+        req = extract_requirements_draft(self.board)
+        self.assertEqual(next(r["name"] for r in req["required_components"]
+                              if r["designator"] == "R1"), "R_TEST")
+        result = self.check_change("Value", "1k", "4.7k", "REQ_COMPONENT_VALUE_CHANGED")
+        self.assertEqual([r["code"] for r in result["regressed"]], ["REQ_COMPONENT_VALUE_CHANGED"])
+
+    def test_manual_parameters(self):
+        req = extract_requirements_draft(self.board)
+        row = next(r for r in req["required_components"] if r["designator"] == "R1")
+        row.update(value="1k", lcsc_part="C11702")
+        self.assertEqual(evaluate_requirements(req, self.board)["regressed"], [])
+
+    def test_legacy_file(self):
+        req = extract_requirements_draft(self.board)
+        for row in req["required_components"]:
+            del row["value"], row["lcsc_part"]
+        self.path.write_text(json.dumps(req), encoding="utf8")
+        self.assertEqual(evaluate_requirements(self.path, self.board)["regressed"], [])
 
 
 def circuit():

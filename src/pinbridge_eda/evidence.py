@@ -259,8 +259,11 @@ def extract_evidence_fingerprint(payload_or_path) -> dict | None:
         raise ValueError(error)
     sources = [data, *(data.get(k) for k in ("repair_brief", "analysis", "compact"))]
     candidates = [s.get("evidence_fingerprint") for s in sources if isinstance(s, dict)]
-    if _hex(data.get("project_fingerprint")):
-        candidates.append(dict(project_digest=data["project_fingerprint"]))
+    pf = data.get("project_fingerprint")
+    if _hex(pf):
+        candidates.append(dict(project_digest=pf))
+    elif isinstance(pf, dict):
+        candidates.append(pf)
     result = {}
     mapping = None
     for raw in candidates:

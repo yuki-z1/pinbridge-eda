@@ -113,7 +113,7 @@ def _draft(data):
         if not ref or part.get("reserved") or part.get("dnp") or _is_ignored_reserved_component(part, ""):
             ignored.add(ref)
             continue
-        suppliers = (_clean(part.get(k)).strip() for k in ("lcsc_part", "lcsc", "supplier_part"))
+        suppliers = (_clean(part.get(k)).strip() for k in ("lcsc_id", "lcsc_part", "lcsc", "supplier_part"))
         components.append(dict(id="component-" + ref, designator=ref, name=_clean(part.get("name")),
                                value=_clean(part.get("value")).strip(),
                                lcsc_part=next(filter(bool, suppliers), ""),

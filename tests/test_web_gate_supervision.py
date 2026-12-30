@@ -9,7 +9,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from pinbridge_eda.evidence import _workspace, compute_project_fingerprint
+from pinbridge_eda.evidence import _workspace, compute_project_fingerprint, verify_evidence_binding
 from pinbridge_eda.pin_overrides import normalize_project_key
 from pinbridge_eda.web import service
 from pinbridge_eda.web.server import create_server
@@ -60,6 +60,8 @@ class GateTests(unittest.TestCase):
 
     def test_overview(self):
         data = self.post("overview")
+        self.assertEqual(data["check_statuses"]["pcb_deep_check"], "SKIPPED")
+        self.assertIs(data["all_requested_checks_passed"], True)
         self.assertEqual(len(data["prompt_templates"]), 3)
         self.assertTrue(all(len(t) > 30 for t in data["prompt_templates"]))
         self.assertEqual(data["status_options"], ["PASS", "FAIL", "SKIPPED", "UNAVAILABLE", "UNKNOWN"])
@@ -67,6 +69,34 @@ class GateTests(unittest.TestCase):
         self.assertTrue(data["parse_coverage"]["parsed_records"])
         self.assertIsNone(data["saved_requirements"])
         self.assertEqual(data["project_fingerprint"], compute_project_fingerprint(self.project))
+
+    def test_pcb_overview(self):
+        board = shutil.copytree(ROOT / "examples/04_pcb_layout_demo", self.base / "pcb")
+        before = sorted(board.rglob("*"))
+        fingerprint = compute_project_fingerprint(board)
+        data = self.post("overview", project_path=str(board))
+        self.assertEqual(data["check_statuses"]["pcb_deep_check"], "FAIL")
+        self.assertIs(data["all_requested_checks_passed"], False)
+        self.assertEqual(sorted(board.rglob("*")), before)
+        self.assertEqual(compute_project_fingerprint(board), fingerprint)
+
+    def test_offline_overview_binding(self):
+        report = self.post("overview")
+        self.assertNotIn("evidence_fingerprint", report)
+        self.assertEqual(verify_evidence_binding(self.project, report)["status"], "MATCH")
+        entry = report["project_fingerprint"]["files"][0]
+        original = entry["sha256"]
+        entry["sha256"] = "0" * 64
+        stale = verify_evidence_binding(self.project, report)
+        self.assertEqual(stale["status"], "STALE_EVIDENCE")
+        self.assertIn(entry["rel_path"], stale["changed_files"])
+        entry["sha256"] = original
+        sheet = next(self.project.rglob("*.esch2"))
+        with sheet.open("ab") as stream:
+            stream.write(b"\n")
+        stale = verify_evidence_binding(self.project, report)
+        self.assertEqual(stale["status"], "STALE_EVIDENCE")
+        self.assertIn(sheet.relative_to(self.project).as_posix(), stale["changed_files"])
 
     def test_requirements_lifecycle(self):
         other = shutil.copytree(self.project, self.base / "other")

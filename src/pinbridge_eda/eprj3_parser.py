@@ -241,6 +241,7 @@ class ComponentSummary:
     y_axis_direction: str = "down"
     attributes: dict[str, Any] = field(default_factory=dict)
     raw: dict[str, Any] = field(default_factory=dict)
+    value: str = ""
 
 
 @dataclass
@@ -1043,6 +1044,10 @@ def _parse_main_document(doc: ParsedLogDocument, rows: list[tuple[dict[str, Any]
             footprint = resolved_fp_from_uuid or direct_fp.get("title") or next(
                 (v.strip() for v in raw_fp_candidates[:3] if isinstance(v, str) and _HEX16_RE.match(v.strip())), ""
             )
+        raw_value = comp_data.get("value") or merged_attrs.get("Value")
+        value_str = _resolve_template(raw_value, merged_attrs).strip()
+        if _TEMPLATE_RE.match(value_str):
+            value_str = ""
         lcsc_id = str(
             comp_data.get("lcscId")
             or merged_attrs.get("Supplier Part")
@@ -1059,6 +1064,7 @@ def _parse_main_document(doc: ParsedLogDocument, rows: list[tuple[dict[str, Any]
                 name=name,
                 footprint=footprint,
                 lcsc_id=lcsc_id,
+                value=value_str,
                 part_class=part_class,
                 datasheet=datasheet,
                 x=cx,

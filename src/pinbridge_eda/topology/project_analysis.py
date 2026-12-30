@@ -13,7 +13,7 @@ from pinbridge_eda.epro2_loader import _load_json
 from .interface_rules import run_interface_checks
 from .diagnostics_rules import _is_mechanical_mounting_hole, run_schematic_diagnostics
 from .mcu_classifier import extract_mcu_pinmap, list_mcu_candidates
-from .netlist_builder import build_project_topology
+from .netlist_builder import _component_value, build_project_topology
 from .polarity_analyzer import _classify_component_kind, _is_ignored_reserved_component
 from .signal_rules import _is_buzzer_or_speaker, _is_ground_net, _is_power_rail_net, _pin_number_key
 
@@ -507,6 +507,7 @@ def _build_review_summaries(
                 "designator": des,
                 "name": str(comp.get("name") or "").strip(),
                 "footprint": str(comp.get("footprint") or "").strip(),
+                "value": _component_value(comp),
                 "lcsc_id": str(comp.get("lcsc_id") or "").strip(),
                 "part_class": str(comp.get("part_class") or "").strip(),
                 "sheet": str(comp.get("sheet") or "").strip(),
@@ -516,9 +517,10 @@ def _build_review_summaries(
                 "pins": list(comp.get("pins") or []),
             }
         else:
-            for field in ("name", "footprint", "lcsc_id", "part_class", "sheet"):
-                if not entry[field] and comp.get(field):
-                    entry[field] = str(comp.get(field) or "").strip()
+            for field in ("name", "value", "footprint", "lcsc_id", "part_class", "sheet"):
+                candidate = _component_value(comp) if field == "value" else comp.get(field)
+                if not entry[field] and candidate:
+                    entry[field] = str(candidate).strip()
             if extra_desc and extra_desc not in entry["extra_desc"]:
                 entry["extra_desc"] = f"{entry['extra_desc']} {extra_desc}".strip()
             entry["pins"].extend(comp.get("pins") or [])
@@ -538,6 +540,7 @@ def _build_review_summaries(
                 "designator": des,
                 "name": item["name"],
                 "footprint": item["footprint"],
+                "value": item["value"],
                 "lcsc_id": item["lcsc_id"],
                 "part_class": item["part_class"],
                 "kind": item["kind"],
