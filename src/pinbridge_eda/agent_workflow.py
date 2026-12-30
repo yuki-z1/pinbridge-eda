@@ -16,7 +16,10 @@ from .pcb_deep_rules import (
 )
 from .pcb_layout import inspect_and_render_pcb_layout
 from .repair_brief import build_repair_brief
-from .requirements import _clean_record as _clean, _decision_results, _summarize, evaluate_requirements, load_requirements
+from .requirements import (
+    _clean_record as _clean, _decision_results, _manual_evidence, _same_component_value,
+    _same_lcsc_part, _summarize, evaluate_requirements, load_requirements,
+)
 from .topology_engine import analyze_project, build_project_topology, parse_eprj3_project
 
 STAGES = ("S2_SCH", "S3_LAYOUT", "S4_PCB", "S5_FINAL")
@@ -548,6 +551,8 @@ _BLOCKED_EVIDENCE_HINTS = {
     "gpio_mapping": "需传入固件头文件/HAL 源文件完成 GPIO 映射校验",
     "host_syntax": "需传入固件头文件/源文件完成宿主 C 语法检查",
     "evidence_binding": "需传入含有效 evidence_fingerprint 的同版验收报告 JSON",
+    "requirements_baseline": ("已锁定需求基线，但本轮快照缺少完整器件列表（如 --compact / --review），"
+                              "请补交完整 analyze JSON 或原始工程路径重跑门禁"),
     "requirements_evidence": "请核实必需网表外证据，在对应人工项填写 evidence_ref 后重跑门禁",
     "schematic_diagnostics": "需补齐可解析的原理图诊断结果",
     "l4_constraints": "需补齐主控引脚定义以完成 L4 硬件约束检查",
@@ -739,12 +744,14 @@ def _decide(row, history, profile, *, approved_pair=None):
     row["budget_summary"] = metrics
     row["escalation_summary"] = None
 
-    if any(c.get("code") == "REQ_BASELINE_SILENT_REPLACED" for c in changes):
+    if any(c.get("code") in ("REQ_BASELINE_SILENT_REPLACED", "REQ_BASELINE_UNAUTHORIZED_CHANGE")
+           for c in changes):
         return "FUNCTIONAL_REGRESSION_HOLD", [c["message"] for c in changes] + missing
 
     if is_missing:
         missing_reasons = list(missing)
         missing_reasons.extend(_missing_detail(m) for m in check.get("missing_required_evidence", []))
+        missing_reasons.extend(_missing_detail(m) for m in row.get("locked_missing_evidence", []))
         failed = [f"{k} FAIL" for k, v in row["check_statuses"].items() if v == "FAIL"]
         if failed:
             missing_reasons.append(f"另存在失败项：{'、'.join(failed)}")
@@ -885,6 +892,7 @@ def _report(history):
             lines.append(binding["message_zh"])
         if row.get("requirements_baseline_status") == "SKIPPED_INCOMPLETE_SNAPSHOT":
             lines.append("精简快照缺少完整器件列表，本轮跳过锁定需求基线核对。")
+            lines.extend("- " + _missing_detail(m) for m in row.get("locked_missing_evidence", []))
         if check := row.get("requirements_check"):
             lines.extend(_requirements_report(row, check))
             for group in ("verified", "regressed", "pending_manual", "pending_hardware"):
@@ -1010,17 +1018,78 @@ def _refresh(history, state, report):
     _atomic_write_text(report, _report(history).encode("utf-8"))
 
 
-def _check_retained_baseline(locked, supplied, data):
+def _manual_policy(item):
+    return (item["stage"], item["description"], item.get("required_evidence"), bool(item.get("blocks_gate")))
+
+
+def _diff_requirements(locked, supplied):
+    """Compare requirement IDs independently of list order and evidence progress."""
+    changes = []
+    if locked["mcu"] != supplied["mcu"]:
+        changes.append(("mcu", "主控变更"))
+    old_rails, new_rails = (set(req["required_power_rails"]) for req in (locked, supplied))
+    for net in sorted(old_rails ^ new_rails):
+        changes.append(("rail-" + net, "删除供电轨" if net in old_rails else "新增供电轨"))
+
+    groups = (
+        ("required_components", "器件", ("designator", "name", "footprint", "category")),
+        ("required_interfaces", "接口", ("net", "mcu_pin", "role", "peer_designators")),
+        ("manual_verify_items", "人工核验策略", ()),
+        ("user_decisions", "用户决定", ("confirmed_requirement", "user_quote", "evidence_required",
+                                     "confirmation_status", "linked_component_ids", "linked_interface_ids",
+                                     "linked_manual_ids")),
+    )
+    for group, label, fields in groups:
+        old, new = ({item["id"]: item for item in req.get(group, [])} for req in (locked, supplied))
+        for key in sorted(old.keys() | new.keys()):
+            if key not in old or key not in new:
+                changes.append((key, ("删除" if key in old else "新增") + label))
+                continue
+            before, after = old[key], new[key]
+            changed = [k for k in fields if before.get(k) != after.get(k)]
+            if group == "required_components":
+                for field, same in (("value", _same_component_value), ("lcsc_part", _same_lcsc_part)):
+                    if not same(before.get(field) or "", after.get(field) or ""):
+                        changed.append(field)
+            elif group == "manual_verify_items" and _manual_policy(before) != _manual_policy(after):
+                changes.append((key, "人工核验策略变更"))
+            if changed:
+                changes.append((key, label + "变更 " + "、".join(changed)))
+
+    history = {c["id"]: c for c in supplied.get("change_log", [])}
+    for entry in locked.get("change_log", []):
+        if history.get(entry["id"]) != entry:
+            changes.append((entry["id"], "历史审批被删除或改写"))
+    return changes
+
+
+def _check_retained_baseline(locked, supplied, data, *, unauthorized=(), approved_ids=()):
     # Evidence may arrive after locking. Never accept a relaxed evidence policy as proof.
     manual = {m["id"]: m for m in supplied["manual_verify_items"]}
     items = []
+    policy_edited = False
     for item in locked["manual_verify_items"]:
         update = manual.get(item["id"])
-        if update and all(item.get(k) == update.get(k) for k in ("stage", "description", "required_evidence")):
-            item = dict(item, status=update["status"], evidence_ref=update.get("evidence_ref", ""))
+        if update:
+            if _manual_policy(item) == _manual_policy(update):
+                item = dict(item, status=update["status"], evidence_ref=update.get("evidence_ref", ""))
+            else:
+                policy_edited = True
         items.append(item)
     original = dict(locked, manual_verify_items=items)
     retained = evaluate_requirements(original, data)
+    # Preserve both findings and the original blocking reason for an unlogged
+    # draft already blocked by the lock. Approval and policy edits take priority.
+    blocked_draft = (not policy_edited and locked.get("change_log", []) == supplied.get("change_log", [])
+                     and (retained["has_regression"] or retained["has_missing_evidence"]))
+    if unauthorized and not blocked_draft:
+        detail = "、".join(f"{key}（{description}）" for key, description in unauthorized)
+        scope = "、".join(sorted(approved_ids)) or "无"
+        retained["regressed"].append(dict(
+            id="requirements_baseline", code="REQ_BASELINE_UNAUTHORIZED_CHANGE",
+            message=f"越界变更 {detail}，本轮批准范围 {scope}，保留原锁定基线"))
+        return _summarize(retained)
+
     candidate = evaluate_requirements(supplied, data)
     # Preserve both sets of findings. A regenerated draft can drop a decision or reuse its ID.
     for key in ("regressed", "missing_required_evidence", "pending_manual", "pending_hardware"):
@@ -1060,6 +1129,17 @@ def _check_baseline(row, data, requirements, path, history):
         if row["source_kind"] == "snapshot" and not data.get("components"):
             row["requirements_baseline_status"] = "SKIPPED_INCOMPLETE_SNAPSHOT"
             row["requirements_fingerprint"] = last_digest or _digest(locked)
+            states = row["check_statuses"]
+            row["requested_checks"].append("requirements_baseline")
+            states["requirements_baseline"] = "UNAVAILABLE"
+            items = locked["manual_verify_items"]
+            if any(m.get("blocks_gate") for m in items):
+                missing = _manual_evidence(items)
+                row["requested_checks"].append("requirements_evidence")
+                states["requirements_evidence"] = "UNAVAILABLE" if missing else "UNKNOWN"
+                if missing:
+                    row["locked_missing_evidence"] = missing
+            row.update(check_status.summarize_checks(states, row["requested_checks"]))
             return None, None
         supplied = locked
     else:
@@ -1076,7 +1156,17 @@ def _check_baseline(row, data, requirements, path, history):
     else:
         old_ids = {c["id"] for c in locked.get("change_log", [])}
         approvals = [c for c in supplied.get("change_log", []) if c["id"] not in old_ids]
-        if approvals:
+        approved_ids = {c["target_id"] for c in approvals if "target_id" in c}
+        for approval in approvals:
+            approved_ids.update(approval.get("affected_ids", []))
+        # A new approval cannot authorize edits to the audit trail itself.
+        unauthorized = [(key, detail) for key, detail in _diff_requirements(locked, supplied)
+                        if key in old_ids or key not in approved_ids]
+        if unauthorized:
+            status = "LOCKED_RETAINED_SCOPE_EXCEEDED"
+            check = _check_retained_baseline(locked, supplied, data, unauthorized=unauthorized,
+                                             approved_ids=approved_ids)
+        elif approvals:
             status = "UPDATED_WITH_APPROVAL"
             row["baseline_approved_changes"] = approvals
             pair = locked, supplied

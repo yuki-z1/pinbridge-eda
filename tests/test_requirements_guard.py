@@ -47,7 +47,8 @@ class RealBoardRequirementsTests(unittest.TestCase):
         self.assertEqual(result["regressed"], [])
 
     def check_change(self, key, old, new, expected):
-        write_requirements_draft(self.board, self.path)
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["req-init", str(self.board), "--out", str(self.path), "--json"]), 0)
         original = self.sheet.read_bytes()
         attr = f'"parentId": "c_r1", "key": "{key}", "value": "{old}"'.encode()
         self.assertEqual(original.count(attr), 1)
@@ -69,15 +70,28 @@ class RealBoardRequirementsTests(unittest.TestCase):
     def test_value_change(self):
         self.check_change("Value", "1k", "4.7k", "REQ_COMPONENT_VALUE_CHANGED")
 
-    def test_value_change_with_manufacturer_part(self):
+    def set_manufacturer_part(self):
         with self.sheet.open("ab") as stream:
             stream.write(b'\n{"type":"ATTR","id":"c_r1_mpn","ticket":9999}||'
                          b'{"parentId":"c_r1","key":"Manufacturer Part","value":"R_TEST"}|\n')
         req = extract_requirements_draft(self.board)
         self.assertEqual(next(r["name"] for r in req["required_components"]
                               if r["designator"] == "R1"), "R_TEST")
+
+    def test_value_change_with_manufacturer_part(self):
+        self.set_manufacturer_part()
         result = self.check_change("Value", "1k", "4.7k", "REQ_COMPONENT_VALUE_CHANGED")
         self.assertEqual([r["code"] for r in result["regressed"]], ["REQ_COMPONENT_VALUE_CHANGED"])
+
+    def test_real_board_si_prefix_change(self):
+        self.set_manufacturer_part()
+        attr = b'"parentId": "c_r1", "key": "Value", "value": "1k"'
+        self.sheet.write_bytes(self.sheet.read_bytes().replace(attr, attr.replace(b"1k", "1MΩ".encode())))
+        result = self.check_change("Value", "1MΩ", "1mΩ", "REQ_COMPONENT_VALUE_CHANGED")
+        self.assertEqual([r["code"] for r in result["regressed"]], ["REQ_COMPONENT_VALUE_CHANGED"])
+        before = load_requirements(self.path)
+        next(r for r in before["required_components"] if r["designator"] == "R1")["value"] = "1mΩ"
+        self.assertEqual(before, extract_requirements_draft(self.board))
 
     def test_manual_parameters(self):
         req = extract_requirements_draft(self.board)
@@ -272,6 +286,24 @@ class RequirementTests(unittest.TestCase):
         self.assertEqual(impact["affected_designators"], ["K1"])
         part.update(name="Switch", value=None, supplier_part=None)
         self.check("REQ_COMPONENT_VALUE_CHANGED", "REQ_COMPONENT_LCSC_CHANGED")
+
+    def test_si_prefix_and_part_number_comparison(self):
+        part = self.data["components"][0]
+        row = self.req["required_components"][0]
+        row["lcsc_part"] = "C11702"
+        part["lcsc_part"] = " c11702 "
+        for before, after in (("1MΩ", "1mΩ"), ("10M", "10m"), ("1uF", "1UF"),
+                              ("1pF", "1PF"), ("100nF", "100NF"), ("TypeA", "typea"), ("1kV", "1KV")):
+            with self.subTest(before=before):
+                row["value"], part["value"] = before, after
+                self.check("REQ_COMPONENT_VALUE_CHANGED")
+        for before, after in ((" 10k ", "10k"), ("1  MΩ", "1 MΩ"), ("10kΩ", "10KΩ"),
+                              ("-2.2 KΩ", "-2.2kΩ"), ("+5 k", "+5K")):
+            with self.subTest(before=before):
+                row["value"], part["value"] = before, after
+                self.check()
+        part["lcsc_part"] = "C11703"
+        self.check("REQ_COMPONENT_LCSC_CHANGED")
 
     def test_invalid(self):
         for key, field, bad in (

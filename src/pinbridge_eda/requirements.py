@@ -37,6 +37,19 @@ _LINKS = {
 }
 
 
+def _same_lcsc_part(before: str, after: str) -> bool:
+    return before.casefold().split() == after.casefold().split()
+
+
+def _same_component_value(before: str, after: str) -> bool:
+    def normalize(value):
+        value = " ".join(value.split())
+        # Only the standalone kilo / kilohm convention permits a capital K.
+        return re.sub(r"^([+-]?\d+(?:\.\d+)?)\s*[kK](Ω)?$", r"\1k\2", value)
+
+    return normalize(before) == normalize(after)
+
+
 def _signal(value):
     return bool(value and value.upper() not in {"POWER", "UNCONNECTED", "NC", "DNC"} and not _nc(value))
 
@@ -325,7 +338,7 @@ def _impact_category(code):
         return "component_param_changed"
     if code == "REQ_POWER_RAIL_MISSING":
         return "power_rail"
-    if code == "REQ_BASELINE_SILENT_REPLACED":
+    if code in ("REQ_BASELINE_SILENT_REPLACED", "REQ_BASELINE_UNAUTHORIZED_CHANGE"):
         return "baseline"
     return "interface"
 
@@ -439,7 +452,8 @@ def evaluate_requirements(requirements_or_path, analysis_or_project, *, board=No
             changes.append(("REQ_COMPONENT_SPEC_CHANGED", label))
         for field, (code, description) in _PARAMETERS.items():
             before, after = _clean(r.get(field)).strip(), part[field]
-            if before and before.casefold().split() != after.casefold().split():
+            same = _same_component_value if field == "value" else _same_lcsc_part
+            if before and not same(before, after):
                 changes.append((code, f"{label} {description}变化：{before} → {after or '未提供'}"))
         for code, message in changes:
             record(r["id"], message, code, [ref])

@@ -4,11 +4,12 @@ import json
 import os
 import unittest
 from contextlib import redirect_stdout
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
 from pinbridge_eda.agent_workflow import (
-    WorkflowProfile, load_workflow_profile, parse_native_check_payload, run_agent_gate,
+    WorkflowProfile, _diff_requirements, load_workflow_profile, parse_native_check_payload, run_agent_gate,
 )
 from pinbridge_eda.cli import main
 from pinbridge_eda.convergence import _workspace
@@ -216,7 +217,14 @@ class GateTests(unittest.TestCase):
         for path in self.run_dir.iterdir():
             self.assertNotIn(self.root.name, path.read_text("utf8"))
             self.assertNotIn(b"\r", path.read_bytes())
-        self.assertEqual(self.gate(snapshot())["requirements_baseline_status"], "SKIPPED_INCOMPLETE_SNAPSHOT")
+        self.write(snapshot())
+        code, row = self.cli(self.path, "--stage", "S2_SCH", "--run-dir", self.run_dir)
+        self.assertEqual(row["requirements_baseline_status"], "SKIPPED_INCOMPLETE_SNAPSHOT")
+        self.assertEqual((code, row["decision"]), (1, BLOCKED))
+        self.assertIs(row["all_requested_checks_passed"], False)
+        self.assertEqual(row["check_statuses"]["requirements_baseline"], "UNAVAILABLE")
+        self.assertEqual(row["check_statuses"]["requirements_evidence"], "UNKNOWN")
+        self.assertNotIn("requirements_check", row)
         data["components"].pop()
         row = self.gate(data)
         self.assertEqual(row["requirements_baseline_status"], "REUSED_LOCKED_BASELINE")
@@ -234,6 +242,80 @@ class GateTests(unittest.TestCase):
                          {"REQ_BASELINE_SILENT_REPLACED", "REQ_COMPONENT_MISSING"})
         self.assertIn("REQ_BASELINE_SILENT_REPLACED", str(check["acceptance_items"]))
         self.assertIn("两个按键都要保留", str(check["acceptance_items"]))
+
+    def test_locked_missing_evidence_on_incomplete_snapshot(self):
+        data, req = keys_board()
+        item = req["manual_verify_items"][0]
+        item["evidence_ref"] = ""
+        first = self.gate(data, requirements=req)
+        self.assertEqual(first["decision"], BLOCKED)
+        self.write(snapshot(components=[]))
+        code, row = self.cli(self.path, "--stage", "S2_SCH", "--run-dir", self.run_dir)
+        self.assertEqual((code, row["decision"]), (1, BLOCKED))
+        self.assertIs(row["all_requested_checks_passed"], False)
+        self.assertEqual(row["requirements_fingerprint"], first["requirements_fingerprint"])
+        for key in ("requirements_baseline", "requirements_evidence"):
+            self.assertIn(key, row["requested_checks"])
+            self.assertEqual(row["check_statuses"][key], "UNAVAILABLE")
+        self.assertNotIn("requirements_check", row)
+        self.assertEqual(row["locked_missing_evidence"], first["requirements_check"]["missing_required_evidence"])
+        report = (self.run_dir / "workflow_report.md").read_text("utf8").split("## R2 ·")[-1]
+        for field in ("description", "required_evidence"):
+            self.assertIn(item[field], str(row["decision_reasons"]))
+            self.assertIn(item[field], report)
+        self.assertIn("完整 analyze JSON", report)
+        item["evidence_ref"] = "记录第 4 页"
+        self.assertEqual(self.gate(data, requirements=req)["decision"], READY)
+
+    def test_incomplete_snapshot_respects_budget_and_retry_caps(self):
+        data, req = keys_board()
+        req["manual_verify_items"][0]["evidence_ref"] = ""
+        self.gate(data, folder="skip-budget", requirements=req)
+        self.write(snapshot(components=[]))
+        decisions = [
+            run_agent_gate(self.path, self.root / "skip-budget", "S2_SCH")["decision"]
+            for _ in range(7)
+        ]
+        self.assertEqual(decisions, [BLOCKED] * 6 + [ESCALATE])
+        pol = dict(max_rounds_budget=6, max_evidence_retry_rounds=2)
+        self.assertEqual(
+            self.gate(data, folder="skip-retry", requirements=req, profile=pol)["decision"], BLOCKED
+        )
+        self.write(snapshot(components=[]))
+        self.assertEqual(
+            run_agent_gate(self.path, self.root / "skip-retry", "S2_SCH", profile=pol)["decision"], BLOCKED
+        )
+        r3 = run_agent_gate(self.path, self.root / "skip-retry", "S2_SCH", profile=pol)
+        self.assertEqual(r3["decision"], ESCALATE)
+        self.assertTrue(any("补证重试次数已超限" in x for x in r3["decision_reasons"]))
+
+    def test_locked_analyze_snapshots_require_full_components(self):
+        project = next(EXAMPLES.glob("01_*"))
+        req = extract_requirements_draft(project)
+        for flag in ("--compact", "--review"):
+            with self.subTest(flag=flag):
+                folder = self.root / flag[2:]
+                first = run_agent_gate(project, folder, "S2_SCH", requirements=req)
+                self.assertEqual(first["decision"], READY)
+                args = ("--stage", "S2_SCH", "--run-dir", folder)
+                with redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(main(["analyze", str(project), flag, "--json"]), 0)
+                self.write(json.loads(out.getvalue()))
+                code, row = self.cli(self.path, *args)
+                self.assertEqual((code, row["decision"]), (1, BLOCKED))
+                self.assertIs(row["all_requested_checks_passed"], False)
+                self.assertEqual(row["check_statuses"]["requirements_baseline"], "UNAVAILABLE")
+                self.assertNotIn("requirements_evidence", row["check_statuses"])
+                source = project
+                if flag == "--review":
+                    with redirect_stdout(io.StringIO()) as out:
+                        self.assertEqual(main(["analyze", str(project), "--json"]), 0)
+                    self.write(json.loads(out.getvalue()))
+                    source = self.path
+                code, row = self.cli(source, *args)
+                self.assertEqual((code, row["decision"]), (0, READY))
+                self.assertEqual(row["requirements_baseline_status"], "REUSED_LOCKED_BASELINE")
+                self.assertEqual(row["requirements_fingerprint"], first["requirements_fingerprint"])
 
     def test_replacement_cannot_hide_either_set_of_findings(self):
         data, req = keys_board()
@@ -295,6 +377,144 @@ class GateTests(unittest.TestCase):
         self.assertNotIn("requirements_evidence", row["requested_checks"])
         self.assertEqual(run_agent_gate(project, self.run_dir, "S2_SCH")["requirements_baseline_status"],
                          "REUSED_LOCKED_BASELINE")
+
+    def test_requirements_diff_by_id(self):
+        _, req = keys_board()
+        req["required_components"][0].update(value="10kΩ", lcsc_part="C11702")
+        proposal = deepcopy(req)
+        proposal["required_components"][0].update(value=" 10 KΩ ", lcsc_part="c11702")
+        proposal["required_components"].reverse()
+        proposal["required_interfaces"].reverse()
+        proposal["required_power_rails"].reverse()
+        proposal["manual_verify_items"][0].update(status="pending", evidence_ref="")
+        proposal["user_decisions"][0]["notes"] = "附注"
+        self.assertEqual(_diff_requirements(req, proposal), [])
+
+        proposal["mcu"]["name"] = "Other"
+        proposal["required_power_rails"] = ["GND", "VDD"]
+        proposal["required_components"][0]["category"] = "OTHER_CATEGORY"
+        proposal["required_components"][1]["lcsc_part"] = "C11703"
+        proposal["required_interfaces"][0]["peer_designators"] = ["K1"]
+        proposal["required_interfaces"][1]["role"] = "INPUT"
+        proposal["manual_verify_items"][0].pop("blocks_gate")
+        proposal["user_decisions"][0]["linked_component_ids"] = ["component-K1"]
+        self.assertCountEqual([key for key, _ in _diff_requirements(req, proposal)],
+                              ["mcu", "rail-VCC", "rail-VDD", "component-K1", "component-K3",
+                               "interface-1", "interface-3", "trial", "keys"])
+        for group in ("required_components", "required_interfaces", "manual_verify_items", "user_decisions"):
+            with self.subTest(group=group):
+                proposal = deepcopy(req)
+                old_id = proposal[group][0]["id"]
+                proposal[group][0]["id"] = "replacement"
+                self.assertCountEqual([key for key, _ in _diff_requirements(req, proposal)], [old_id, "replacement"])
+
+    def test_component_approval_scope_and_reuse(self):
+        for case in ("only_r3", "also_r1", "no_scope"):
+            with self.subTest(case=case):
+                folder = self.root / case
+                data = snapshot(components=[dict(designator="R3", value="10k", lcsc_part="C11702"),
+                                            dict(designator="R1", value="1MΩ")])
+                req = extract_requirements_draft(data)
+                self.gate(data, folder=case, requirements=req)
+                baseline = folder / "requirements_baseline.json"
+                saved = baseline.read_bytes()
+                data["components"][0]["value"] = "4.7k"
+                if case == "also_r1":
+                    data["components"][1]["value"] = "1mΩ"
+                proposal = record_approved_requirement_change(
+                    req, "10k", "调整电阻", "同意改 R3", target_id=None if case == "no_scope" else "component-R3")
+                proposal["required_components"] = extract_requirements_draft(data)["required_components"]
+                proposal["required_components"][0]["lcsc_part"] = "c11702"
+                path = self.root / "proposal.json"
+                path.write_text(json.dumps(proposal), "utf8")
+                self.write(data)
+                args = (self.path, "--stage", "S2_SCH", "--run-dir", folder)
+                code, row = self.cli(*args, "--requirements", path)
+                if case == "only_r3":
+                    self.assertEqual((code, row["decision"]), (0, READY))
+                    self.assertEqual(row["requirements_baseline_status"], "UPDATED_WITH_APPROVAL")
+                    self.assertEqual(json.loads(baseline.read_bytes()), proposal)
+                    expected = READY
+                else:
+                    self.assertEqual((code, row["decision"]), (1, HOLD))
+                    self.assertEqual(row["requirements_baseline_status"], "LOCKED_RETAINED_SCOPE_EXCEEDED")
+                    self.assertEqual(saved, baseline.read_bytes())
+                    self.assertNotIn("baseline_approved_changes", row)
+                    issues = row["requirements_check"]["regressed"]
+                    detail = next(i["message"] for i in issues if i["code"] == "REQ_BASELINE_UNAUTHORIZED_CHANGE")
+                    self.assertIn("component-R3", detail)
+                    if case == "also_r1":
+                        self.assertIn("component-R1", detail)
+                    expected = HOLD
+                code, reused = self.cli(*args)
+                self.assertEqual(reused["requirements_baseline_status"], "REUSED_LOCKED_BASELINE")
+                self.assertEqual((code, reused["decision"]), (0 if expected == READY else 1, expected))
+
+    def test_approval_cannot_relax_evidence_policy(self):
+        for case in ("swap", "policy_only", "unlogged", "description", "required_evidence", "stage"):
+            with self.subTest(case=case):
+                data, req = keys_board()
+                req["manual_verify_items"][0]["status"] = "pending"
+                self.gate(data, folder=case, requirements=req)
+                baseline = self.root / case / "requirements_baseline.json"
+                saved = baseline.read_bytes()
+                proposal = record_approved_requirement_change(
+                    req, "原键位", "面板转向", "批准换键", target_id="keys",
+                    affected_ids=["interface-1", "interface-3"])
+                if case == "unlogged":
+                    proposal.pop("change_log")
+                if case == "swap":
+                    swap_keys(data)
+                    proposal["required_interfaces"] = extract_requirements_draft(data)["required_interfaces"]
+                item = proposal["manual_verify_items"][0]
+                item.update(status="verified", evidence_ref="提案记录")
+                if case in ("swap", "policy_only", "unlogged"):
+                    item["blocks_gate"] = False
+                else:
+                    item[case] = "manual_review" if case == "stage" else "改写"
+                row = self.gate(data, folder=case, requirements=proposal, allow_functional_regression=True)
+                self.assertEqual(row["decision"], HOLD)
+                self.assertEqual(row["requirements_baseline_status"], "LOCKED_RETAINED_SCOPE_EXCEEDED")
+                self.assertEqual(baseline.read_bytes(), saved)
+                check = row["requirements_check"]
+                self.assertEqual(check["missing_required_evidence"][0]["id"], "trial")
+                self.assertIn("trial", str(row["decision_reasons"]))
+                self.assertIn("REQ_BASELINE_UNAUTHORIZED_CHANGE", str(check["acceptance_items"]))
+                self.assertEqual(check["impact_summary"]["counts_by_category"]["baseline"], 1)
+                self.assertEqual(check["counts"]["regressed"], len(check["regressed"]))
+                self.assertIn(f"退化 {len(check['regressed'])}", check["summary_zh"])
+
+    def test_old_approval_does_not_authorize_new_decision_change(self):
+        data, req = keys_board()
+        req = record_approved_requirement_change(req, "原决定", "原因", "初次确认", target_id="keys")
+        self.gate(data, requirements=req)
+        baseline = self.run_dir / "requirements_baseline.json"
+        saved = baseline.read_bytes()
+        req["user_decisions"][0]["confirmation_status"] = "superseded"
+        row = self.gate(data, requirements=req)
+        self.assertEqual(row["decision"], HOLD)
+        self.assertEqual(row["requirements_baseline_status"], "LOCKED_RETAINED_SCOPE_EXCEEDED")
+        self.assertIn("REQ_BASELINE_UNAUTHORIZED_CHANGE", str(row["functional_changes"]))
+        self.assertEqual(saved, baseline.read_bytes())
+
+    def test_history_cannot_be_deleted_or_rewritten(self):
+        for case in ("delete", "rewrite"):
+            with self.subTest(case=case):
+                data, req = keys_board()
+                req = record_approved_requirement_change(req, "原决定", "原因", "初次确认", target_id="keys")
+                self.gate(data, folder=case, requirements=req)
+                baseline = self.root / case / "requirements_baseline.json"
+                saved = baseline.read_bytes()
+                proposal = record_approved_requirement_change(req, "原决定", "原因", "再次确认", target_id="change-1")
+                if case == "delete":
+                    proposal["change_log"].pop(0)
+                else:
+                    proposal["change_log"][0]["reason"] = "改写历史"
+                row = self.gate(data, folder=case, requirements=proposal)
+                self.assertEqual(row["decision"], HOLD)
+                self.assertEqual(row["requirements_baseline_status"], "LOCKED_RETAINED_SCOPE_EXCEEDED")
+                self.assertIn("change-1", str(row["decision_reasons"]))
+                self.assertEqual(saved, baseline.read_bytes())
 
     def test_approved_key_swap_preserves_other_requirements(self):
         for case, expected in (("keys", READY), ("power", HOLD), ("button", HOLD),
