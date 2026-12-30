@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -421,9 +422,13 @@ def _public_payload(value):
         return {k: _public_payload(v) for k, v in value.items()}
     if isinstance(value, list):
         return [_public_payload(v) for v in value]
-    if isinstance(value, str) and (Path(value).is_absolute() or chr(92) in value
-                                   or "://" in value or ":/" in value):
-        return _clean(value)
+    if isinstance(value, str):
+        if (re.match(r"(?i)^https?://\S+$", value.strip())
+                and not re.search(r"(?i)file://|\\|(?<![a-z0-9])[a-z]:[/\\]", value)):
+            return value
+        if re.search(r"(?i)file://|(?<![a-z0-9])[a-z]:[/\\]|\\\\|pinbridge_epro2_|pb-[0-9a-f]{32}"
+                     r"|(?<![\w/:])/(?:home|users|tmp|var|private|mnt|etc|opt|root)/|^/[\w.-]+/", value):
+            return _clean(value)
     return value
 
 

@@ -242,16 +242,24 @@ def _header(analysis, brief, l4, params, name, sheet_count):
                         for key, value in params.items())
     badges = "".join(f'<span class="badge {state_name}">{CHECK_LABELS[key]} · {state_name}</span>'
                      for key, state_name in brief["check_statuses"].items())
-    fp = brief["evidence_fingerprint"]
-    cov = brief["parse_coverage"]
-    info = (f"证据指纹 sha256:{fp['project_digest'][:12]}（{fp['file_count']} 个文件）"
-            f" · 解析覆盖率 {cov['coverage_ratio']:.1%}")
-    if cov["has_unhandled_records"]:
-        info += (f" · 能力边界：未处理记录 {cov['unhandled_record_count']} 条"
-                 f"（{'、'.join(cov['unhandled_record_types'])}），"
-                 f"未识别内嵌文档 {cov['unrecognized_embedded_docs']} 个")
+    fp = brief.get("evidence_fingerprint")
+    cov = brief.get("parse_coverage")
+    parts = []
+    if (isinstance(fp, dict) and isinstance(fp.get("project_digest"), str)
+            and fp["project_digest"] and isinstance(fp.get("file_count"), int)):
+        parts.append(f"证据指纹 sha256:{fp['project_digest'][:12]}（{fp['file_count']} 个文件）")
+    if isinstance(cov, dict) and isinstance(cov.get("coverage_ratio"), (float, int)):
+        parts.append(f"解析覆盖率 {cov['coverage_ratio']:.1%}")
+        types = cov.get("unhandled_record_types")
+        if (cov.get("has_unhandled_records") and isinstance(types, list)
+                and all(isinstance(t, str) for t in types)
+                and isinstance(cov.get("unhandled_record_count"), int)
+                and isinstance(cov.get("unrecognized_embedded_docs"), int)):
+            parts.append(f"能力边界：未处理记录 {cov['unhandled_record_count']} 条"
+                         f"（{'、'.join(types)}），未识别内嵌文档 {cov['unrecognized_embedded_docs']} 个")
+    info = f"<p>{_h(' · '.join(parts))}</p>" if parts else ""
     return f"""<header>
-<p>{_h(info)}</p>
+{info}
 <div class="bar"><span class="eyebrow">PINBRIDGE / 离线硬件签核报告</span>
 <button id="print">打印 / 导出 PDF</button></div>
 <h1>{_h(name)}</h1>
@@ -304,7 +312,7 @@ def build_html_report(project_path, *, board=None, mcu_designator=None,
                 has_pcb=analysis["has_pcb"], sheet_count=sch["sheet_count"],
                 p0_count=brief["p0_count"], p1_count=brief["p1_count"], status=brief["status"],
                 component_count=analysis["component_count"], net_count=analysis["net_count"],
-                evidence_fingerprint=brief["evidence_fingerprint"], parse_coverage=brief["parse_coverage"],
+                evidence_fingerprint=brief.get("evidence_fingerprint"), parse_coverage=brief.get("parse_coverage"),
                 check_statuses=brief["check_statuses"],
                 all_requested_checks_passed=brief["all_requested_checks_passed"],
                 disclaimer_zh=_DISCLAIMER, visual_review_executed=False)

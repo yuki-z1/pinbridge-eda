@@ -132,7 +132,10 @@ def _draft(data):
 
 
 def extract_requirements_draft(project_path, *, board=None, mcu=None) -> dict:
-    return load_requirements(_draft(_analysis(project_path, board, mcu)))
+    raw_data = _analysis(project_path, board, mcu)
+    if raw_data.get("components") is None:
+        raise ValueError("快照缺少完整器件列表，请传入完整 analyze JSON 或原始工程路径执行需求核对")
+    return load_requirements(_draft(raw_data))
 
 
 def _interfaces(baseline, current, record):
@@ -166,7 +169,10 @@ def _interfaces(baseline, current, record):
 
 def evaluate_requirements(requirements_or_path, analysis_or_project, *, board=None, mcu=None) -> dict:
     req = load_requirements(requirements_or_path)
-    current = _draft(_analysis(analysis_or_project, board, mcu))
+    raw_data = _analysis(analysis_or_project, board, mcu)
+    if req["required_components"] and raw_data.get("components") is None:
+        raise ValueError("快照缺少完整器件列表，请传入完整 analyze JSON 或原始工程路径执行需求核对")
+    current = _draft(raw_data)
     verified, regressed = [], []
 
     def record(key, message, code=None):

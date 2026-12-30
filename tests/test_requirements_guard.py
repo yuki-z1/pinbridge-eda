@@ -1,11 +1,13 @@
 import io
 import json
 import unittest
+import xml.etree.ElementTree as ET
 from contextlib import redirect_stdout
 from copy import deepcopy
 from pathlib import Path
 
-from pinbridge_eda.cli import main
+from pinbridge_eda.cli import _compact_analyze_payload, main
+from pinbridge_eda.topology_engine import analyze_project
 from pinbridge_eda.convergence import _workspace, analyze_convergence
 from pinbridge_eda.requirements import (
     evaluate_requirements, extract_requirements_draft, load_requirements, write_requirements_draft,
@@ -102,6 +104,33 @@ class RequirementTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 write_requirements_draft(archive, archive)
 
+    def test_incomplete_snapshots(self):
+        project = next((Path(__file__).resolve().parents[1] / "examples").glob("01_*"))
+        full = analyze_project(project)
+        req = extract_requirements_draft(project)
+        self.assertTrue(req["required_components"])
+        for source in (project, full):
+            self.assertFalse(evaluate_requirements(req, source)["has_regression"])
+        message = "快照缺少完整器件列表"
+        with _workspace() as tmp:
+            baseline = tmp / "req.json"
+            baseline.write_text(json.dumps(req), "utf8")
+            for i, data in enumerate((_compact_analyze_payload(full),
+                                      analyze_project(project, include_layout_preview=False),
+                                      dict(full, components=None))):
+                with self.subTest(i=i):
+                    with self.assertRaisesRegex(ValueError, message):
+                        evaluate_requirements(req, data)
+                    with self.assertRaisesRegex(ValueError, message):
+                        extract_requirements_draft(data)
+                    path = tmp / "snapshot.json"
+                    path.write_text(json.dumps(data), "utf8")
+                    with redirect_stdout(io.StringIO()) as buf:
+                        code = main(["agent-gate", str(path), "--stage", "S2_SCH", "--run-dir",
+                                     str(tmp / f"run{i}"), "--requirements", str(baseline), "--json"])
+                    self.assertEqual(code, 2)
+                    self.assertIn(message, json.loads(buf.getvalue())["error"])
+
     def test_gate_and_convergence(self):
         with _workspace() as tmp:
             path, req = tmp / "board.json", tmp / "req.json"
@@ -110,7 +139,16 @@ class RequirementTests(unittest.TestCase):
             path.write_text(json.dumps(self.data), "utf8")
             report = analyze_convergence([path, path], requirements=req)
             self.assertTrue(report["requirements_check"]["has_regression"])
-            self.assertIn("需求核对", report["markdown"])
+            last = report["snapshots"][-1]
+            self.assertEqual((last["p0_count"], last["p1_count"]), (0, 0))
+            self.assertIs(report["converged"], False)
+            top = report["markdown"].split("| 轮次")[0]
+            self.assertIn("**未收敛 · 需求未满足（存在功能退化）**", top)
+            self.assertIn("> ⚠ **需求核对未通过", top)
+            self.assertIn("## 需求核对", report["markdown"])
+            ET.fromstring(report["svg"])
+            self.assertIn("REQ_FAIL(需求未满足) · P0=0 P1=0", report["svg"])
+            self.assertNotIn("CONVERGED", report["svg"])
             with redirect_stdout(io.StringIO()) as buf:
                 code = main(["agent-gate", str(path), "--stage", "S2_SCH", "--run-dir", str(tmp / "run"),
                              "--requirements", str(req), "--json"])

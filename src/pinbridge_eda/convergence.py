@@ -40,7 +40,7 @@ def _clean(value: Any) -> str:
     text = re.sub(r"[\x00-\x1f\ud800-\udfff\ufffe\uffff]", " ", str(value))
     text = re.sub(r"(?i)pinbridge_epro2_[\w.-]*|pb-[0-9a-f]{32}", "[临时目录]", text)
     text = _sanitize_text(text)
-    return re.sub(r"(?i)file://\S*|[a-z]:[/\\]\S*|\\\\\S*|(?<![\w/<])/(?!\s)[^\s]+",
+    return re.sub(r"(?i)file://\S*|(?<![a-z0-9])[a-z]:[/\\]\S*|\\\\\S*|(?<![\w/:<])/(?=[\w.-]+/)[^\s]*",
                   "[路径]", text)
 
 
@@ -416,12 +416,11 @@ def analyze_convergence(snapshots, *, min_power_mil=DEFAULT_MIN_POWER_MIL, min_s
         project_name = project_name or (_clean(_safe_basename(str(name))) if name else "")
         rows.append(_snapshot_row(brief, compact, topology=topology, index=index, label=label or path.stem,
                                   kind=kind, check_meta=meta, elapsed_ms=(time.perf_counter() - start) * 1000))
-    report = _build_ledger(project_name, rows, parameters)
+    req_check = None
     if requirements is not None:
         from .requirements import evaluate_requirements
-        report["requirements_check"] = evaluate_requirements(requirements, paths[-1])
-        report["markdown"] = render_convergence_markdown(report)
-    return report
+        req_check = evaluate_requirements(requirements, paths[-1])
+    return _build_ledger(project_name, rows, parameters, requirements_check=req_check)
 
 
 def _snapshot_row(brief, compact, *, index, label, kind, elapsed_ms, topology=None, check_meta=None):
@@ -465,7 +464,7 @@ def _pending_rechecks(rows, steps):
     return bool(pending or relaxed)
 
 
-def _build_ledger(project_name, rows, parameters, *, standalone=True):
+def _build_ledger(project_name, rows, parameters, *, standalone=True, requirements_check=None):
     steps = [_transition(a, b) for a, b in zip(rows, rows[1:])]
     summary = dict(initial_p0=rows[0]["p0_count"], initial_p1=rows[0]["p1_count"],
                    final_p0=rows[-1]["p0_count"], final_p1=rows[-1]["p1_count"],
@@ -480,8 +479,11 @@ def _build_ledger(project_name, rows, parameters, *, standalone=True):
                    total_elapsed_ms=round(sum(r["elapsed_ms"] for r in rows), 3))
     report = dict(schema_version="1.0", project_name=project_name or "未命名工程",
                   snapshot_count=len(rows), parameters=parameters, snapshots=rows, transitions=steps,
-                  summary=summary, converged=not rows[-1]["total_issues"] and not _pending_rechecks(rows, steps),
+                  summary=summary, converged=(not rows[-1]["total_issues"] and not _pending_rechecks(rows, steps)
+                                              and not (requirements_check and requirements_check.get("has_regression"))),
                   disclaimer_zh=_DISCLAIMER)
+    if requirements_check:
+        report["requirements_check"] = requirements_check
     report["markdown"] = render_convergence_markdown(report)
     report["svg"] = render_convergence_svg(report, standalone=standalone)
     return report
@@ -573,6 +575,9 @@ def render_convergence_svg(report, *, standalone=True) -> str:
         if step.get("unverified") or any(c["kind"] == "pcb_deep_check_skipped"
                                          for c in step.get("check_changes", [])):
             annotations[index].append("未复核")
+    req_regressed = bool((report.get("requirements_check") or {}).get("has_regression"))
+    if req_regressed:
+        annotations[len(rows)].append("需求未满足")
     offset = 19 * (max([1, *map(len, annotations.values())]) - 1)
     peak = max(1, max(r["total_issues"] for r in rows))
     ns = ' xmlns="http://www.w3.org/2000/svg"' if standalone else ""
@@ -588,12 +593,15 @@ def render_convergence_svg(report, *, standalone=True) -> str:
         svg.append(f'<circle cx="{x-30}" cy="32" r="5" fill="{color}"/>')
         text(x, 37, title, color)
     last = rows[-1]
-    closed = report.get("converged", not last["total_issues"])
+    closed = not req_regressed and report.get("converged", not last["total_issues"])
     color = "#34d399" if closed else red
-    svg.append(f'<rect x="{width-338}" y="14" width="310" height="36" rx="18" '
+    badge_width = 356 if req_regressed else 310
+    svg.append(f'<rect x="{width-28-badge_width}" y="14" width="{badge_width}" height="36" rx="18" '
                f'fill="#111827" stroke="{color}"/>')
     state = "CONVERGED" if closed else "OPEN" if last["total_issues"] else "UNVERIFIED"
-    text(width-183, 37, f'{state} · P0={last["p0_count"]} P1={last["p1_count"]}', color)
+    if req_regressed:
+        state = "REQ_FAIL(需求未满足)"
+    text(width-28-badge_width//2, 37, f'{state} · P0={last["p0_count"]} P1={last["p1_count"]}', color)
     for tick in range(5):
         y = 260 - tick * 37
         svg.append(f'<path d="M48 {y}H{width-32}" stroke="#24314a"/>')
@@ -641,10 +649,16 @@ def render_convergence_markdown(report) -> str:
     def cell(value):
         return escape(_clean(value)).replace("|", "&#124;").replace("[", "&#91;")
 
+    check = report.get("requirements_check") or {}
+    req_regressed = bool(check.get("has_regression"))
     status = "已收敛" if report["converged"] else "未收敛"
+    if req_regressed:
+        status = "未收敛 · 需求未满足（存在功能退化）"
     lines = [f'# {cell(report["project_name"])} · 返工收敛账本', "", f"**{status}**", "",
              f"> {_DISCLAIMER}", "", "| 轮次 | 标签 | P0 | P1 | 合计 | 紧凑字节 | 耗时 ms |",
              "|---|---|---:|---:|---:|---:|---:|"]
+    if req_regressed:
+        lines[4:4] = [f"> ⚠ **需求核对未通过（{cell(check['status'])}）**：{cell(check['summary_zh'])}，不可判定为收敛。", ""]
     for r in report["snapshots"]:
         lines.append(f'| R{r["index"]} | {cell(r["label"])} | {r["p0_count"]} | {r["p1_count"]} '
                      f'| {r["total_issues"]} | {r["compact_bytes"]} | {r["elapsed_ms"]} |')

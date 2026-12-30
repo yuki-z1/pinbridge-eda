@@ -313,6 +313,23 @@ class GateTests(unittest.TestCase):
         self.assertEqual(row["decision"], ESCALATE)
         self.assertIn("震荡", row["decision_reasons"][0])
 
+    def test_stale_evidence_budget(self):
+        from pinbridge_eda.evidence import compute_project_fingerprint
+
+        old = compute_project_fingerprint(next(EXAMPLES.glob("02_*")))
+        self.write({"evidence_fingerprint": old})
+        policy = self.root / "policy.json"
+        policy.write_text(json.dumps({"max_rounds_budget": 2}), "utf8")
+        for decision in (FIX, ESCALATE):
+            code, row = self.cli(next(EXAMPLES.glob("01_*")), "--stage", "S2_SCH",
+                                 "--run-dir", self.run_dir, "--profile", policy,
+                                 "--evidence-report", self.path)
+            self.assertEqual(code, 1)
+            self.assertEqual(row["decision"], decision)
+            reasons = " ".join(row["decision_reasons"])
+            self.assertIn("STALE_EVIDENCE", reasons)
+        self.assertIn("轮次预算已耗尽", reasons)
+
     def test_budget(self):
         for end in ("", "A"):
             for codes in ("AB", end):

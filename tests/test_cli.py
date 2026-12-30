@@ -112,6 +112,19 @@ class ReportCliTests(unittest.TestCase):
 
 
 class TestUnifiedCli(unittest.TestCase):
+    def test_public_payload_paths(self):
+        from pinbridge_eda.cli import _public_payload
+        from pinbridge_eda.convergence import _clean
+
+        public = ["https://www.st.com/resource/en/datasheet/stm32f103c8.pdf",
+                  "http://example.com/doc/pinout.html", "/RESET"]
+        paths = [r"C:\Users\demo\secret\board.eprj3", "file:///C:/Users/demo/board.eprj3"]
+        result = _public_payload(public + paths)
+        self.assertEqual(result[:3], public)
+        self.assertEqual(result[3:], ["board.eprj3"] * 2)
+        for value in public:
+            self.assertEqual(_clean(value), value)
+
     def test_invalid_widths(self):
         for command in ("analyze", "pcb-view"):
             extra = ["--out-dir", "outputs"] if command == "pcb-view" else []

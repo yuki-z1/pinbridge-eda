@@ -3,6 +3,7 @@ import unittest
 import zipfile
 from copy import deepcopy
 from pathlib import Path
+from unittest.mock import patch
 
 from pinbridge_eda.cli import _compact_analyze_payload
 from pinbridge_eda.eprj3_parser import _parse_log_pages, parse_eprj3_project
@@ -122,6 +123,45 @@ class EvidenceTests(unittest.TestCase):
                             '{"type":"DELETE_DOC"}|||\n'
                             '{"type":"DOCHEAD"}||{"docType":"SCH_PAGE"}|\n', "utf8")
         self.assertEqual(_parse_log_pages(self.sch)[0].parse_stats["unrecognized_embedded_docs"], 0)
+
+    def test_metadata_in_multi_page_container(self):
+        names = """ACTIVE_LAYER BLOB DIMENSION ELE_PLACEHOLDER GROUP IMAGE LAYER_FILL LAYER_PHYS
+                   META_PLACEHOLDER NET OBJ PANELIZE PREFERENCE PRIMITIVE RULE RULE_SELECTOR
+                   RULE_TEMPLATE SILK_OPTS TABLE TEARDROP""".split()
+        page = '{"type":"DOCHEAD"}||{"docType":"SCH_PAGE"}|\n'
+        records = "".join(json.dumps({"type": name}) + "||{}|\n" for name in names)
+        self.sch.write_text(page + records + page, "utf8")
+        cov = parse_eprj3_project(self.root)["parse_coverage"]
+        self.assertEqual(cov["ignored_metadata_count"], 20)
+        self.assertEqual(cov["unhandled_record_count"], 0)
+        self.assertEqual(cov["unhandled_record_types"], [])
+        self.assertFalse(cov["has_unhandled_records"])
+        self.assertEqual(cov["coverage_ratio"], 1.0)
+        self.assertIn("含非电气元数据 20 条", cov["summary_zh"])
+        self.assertIn("未知类型 0 条", cov["summary_zh"])
+        self.sch.write_text(page + records + page + '{"type":"FUTURE_UNKNOWN_REC"}||{}|\n', "utf8")
+        cov = parse_eprj3_project(self.root)["parse_coverage"]
+        self.assertEqual(cov["unhandled_record_types"], ["FUTURE_UNKNOWN_REC"])
+        self.assertEqual(cov["unhandled_record_count"], 1)
+        self.assertTrue(cov["has_unhandled_records"])
+
+    def test_html_without_optional_evidence(self):
+        def legacy_brief(*args, **kwargs):
+            brief = build_repair_brief(*args, **kwargs)
+            del brief["evidence_fingerprint"], brief["parse_coverage"]
+            return brief
+
+        with patch("pinbridge_eda.html_report.build_repair_brief", side_effect=legacy_brief):
+            report = build_html_report(next(EXAMPLES.glob("01_*")))
+        self.assertIsNone(report["evidence_fingerprint"])
+        self.assertIsNone(report["parse_coverage"])
+        page = report["html"]
+        self.assertTrue(page.startswith("<!doctype html>"))
+        self.assertTrue(page.strip().endswith("</html>"))
+        header = page.split("<header>")[1].split("</header>")[0]
+        self.assertNotIn("证据指纹", header)
+        self.assertNotIn("解析覆盖率", header)
+        self.assertNotIn("<p></p>", header)
 
     def test_examples_and_contracts(self):
         projects = sorted(EXAMPLES.rglob("*.eprj3"))

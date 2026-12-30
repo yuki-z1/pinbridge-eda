@@ -429,9 +429,8 @@ def _decide(row, history, profile):
         if not failed and row["p0_count"]:
             reasons.append(f"另存在 {row['p0_count']} 项 P0 阻断")
         return "BLOCKED_INCOMPLETE", reasons
-    if binding.get("status") == "STALE_EVIDENCE":
-        return "MUST_FIX_P0", [binding["message_zh"]]
-    if row["has_functional_regression"] and not row["allow_functional_regression"]:
+    stale = binding.get("status") == "STALE_EVIDENCE"
+    if not stale and row["has_functional_regression"] and not row["allow_functional_regression"]:
         return "FUNCTIONAL_REGRESSION_HOLD", [c["message"] for c in row["functional_changes"]]
     reasons = []
     if row["effective_total"]:
@@ -449,7 +448,11 @@ def _decide(row, history, profile):
             row["effective_total"] and row["index"] == profile.max_rounds_budget):
         reasons.append("轮次预算已耗尽")
     if reasons:
+        if stale:
+            reasons.append(binding["message_zh"])
         return "ESCALATE_TO_HUMAN", reasons
+    if stale:
+        return "MUST_FIX_P0", [binding["message_zh"]]
     if row["effective_p0_count"]:
         return "MUST_FIX_P0", [f"仍有 {row['effective_p0_count']} 项阻断"]
     if row["unaccepted_p1_count"]:

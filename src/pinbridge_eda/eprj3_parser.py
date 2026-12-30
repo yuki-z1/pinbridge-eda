@@ -688,9 +688,17 @@ PAD_NET VIA FILL POUR POURED REGION
 """.split())
 
 
+_KNOWN_IGNORED_METADATA_TYPES = frozenset("""
+ACTIVE_LAYER BLOB DIMENSION ELE_PLACEHOLDER GROUP IMAGE LAYER_FILL LAYER_PHYS META_PLACEHOLDER
+NET OBJ PANELIZE PREFERENCE PRIMITIVE RULE RULE_SELECTOR RULE_TEMPLATE SILK_OPTS TABLE TEARDROP
+""".split())
+_ALL_KNOWN_RECORD_TYPES = _KNOWN_LOG_RECORD_TYPES | _KNOWN_IGNORED_METADATA_TYPES
+
+
 def compact_parse_coverage(cov: dict | None) -> dict | None:
     keys = ("file_count", "parsed_records", "warning_skipped_lines", "unhandled_record_count",
-            "unhandled_record_types", "unrecognized_embedded_docs", "coverage_ratio", "has_unhandled_records")
+            "ignored_metadata_count", "unhandled_record_types", "unrecognized_embedded_docs",
+            "coverage_ratio", "has_unhandled_records")
     return {key: cov[key] for key in keys if key in cov} if cov else None
 
 
@@ -698,18 +706,23 @@ def _coverage(documents):
     stats = {doc["path"]: doc["parse_stats"] for doc in documents}.values()
     totals = {key: sum(s[key] for s in stats) for key in (
         "parsed_records", "non_empty_lines", "warning_skipped_lines",
-        "empty_placeholder_records", "unrecognized_embedded_docs")}
+        "empty_placeholder_records", "unrecognized_embedded_docs", "ignored_metadata_count")}
     unknown = sorted({t for s in stats for t in s["unhandled_record_types"]})
     count = sum(s["record_types"][t] for s in stats for t in s["unhandled_record_types"])
     unknown = sorted({t if re.fullmatch(r"[\w.-]+", t) else "未知类型" for t in unknown})
     parsed = totals["parsed_records"]
-    denominator = parsed + totals["warning_skipped_lines"]
-    ratio = round(max(0, parsed - count) / denominator, 6) if denominator else 1.0
+    ignored = totals["ignored_metadata_count"]
+    warnings = totals["warning_skipped_lines"]
+    recognized = max(0, parsed - count)
+    denominator = parsed + warnings
+    ratio = round(recognized / denominator, 6) if denominator else 1.0
     embedded = totals["unrecognized_embedded_docs"]
     return dict(totals, file_count=len(stats), unhandled_record_types=unknown,
                 unhandled_record_count=count, coverage_ratio=ratio,
                 has_unhandled_records=bool(count or embedded),
-                summary_zh=f"解析覆盖率 {ratio:.1%}，未处理 {count} 条，未识别内嵌文档 {embedded} 个")
+                summary_zh=f"解析覆盖率 {ratio:.1%}：已识别 {recognized} 条（含非电气元数据 {ignored} 条）"
+                           f"/ 未知类型 {count} 条 / 告警跳过 {warnings} 行"
+                           + (f" / 未识别内嵌文档 {embedded} 个" if embedded else ""))
 
 
 def _parse_log_pages(file_path: Path) -> list[ParsedLogDocument]:
@@ -801,10 +814,13 @@ def _parse_log_pages(file_path: Path) -> list[ParsedLogDocument]:
                 current_rows.append((outer, inner))
 
     types = Counter(str(head["type"]) for rows in sub_docs for head, _ in rows)
+    ignored_metadata_types = sorted(types.keys() & _KNOWN_IGNORED_METADATA_TYPES)
     doc.parse_stats = dict(non_empty_lines=non_empty, parsed_records=sum(types.values()),
                            empty_placeholder_records=placeholders, warning_skipped_lines=len(doc.warnings),
                            record_types=dict(sorted(types.items())),
-                           unhandled_record_types=sorted(types.keys() - _KNOWN_LOG_RECORD_TYPES),
+                           ignored_metadata_types=ignored_metadata_types,
+                           ignored_metadata_count=sum(types[t] for t in ignored_metadata_types),
+                           unhandled_record_types=sorted(types.keys() - _ALL_KNOWN_RECORD_TYPES),
                            unrecognized_embedded_docs=0)
     if not sub_docs:
         return [doc]
