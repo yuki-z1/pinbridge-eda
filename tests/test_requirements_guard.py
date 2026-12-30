@@ -1,5 +1,6 @@
 import io
 import json
+import re
 import shutil
 import unittest
 import xml.etree.ElementTree as ET
@@ -144,6 +145,41 @@ class RequirementTests(unittest.TestCase):
         for item in self.req["manual_verify_items"]:
             item["status"] = "verified"
         self.assertEqual(evaluate_requirements(self.req, self.data)["status"], "PASS")
+
+    def test_skill_doc_requirements_example_is_valid(self):
+        path = Path(__file__).resolve().parents[1] / "skills/pinbridge-eda/SKILL.md"
+        title = "#### 从选择摘要到 `requirements.json` 与 `agent-gate` 最小完整示例"
+        section = path.read_text(encoding="utf-8").split(title, 1)[1]
+        section = re.split(r"^#{1,4} ", section, maxsplit=1, flags=re.M)[0]
+        baseline, approval = [json.loads(block) for block in
+                              re.findall(r"^```json\n(.*?)^```$", section, re.M | re.S)]
+        req = load_requirements(baseline)
+        result = evaluate_requirements(req, self.data)
+        self.assertEqual(result["status"], "PASS")
+        decision, = result["user_decision_results"]
+        self.assertTrue(decision["user_confirmed"])
+        self.assertEqual(decision["engineering_status"], "verified")
+        self.assertEqual(decision["linked_component_ids"], ["component-K1", "component-K3"])
+        self.assertEqual(decision["linked_interface_ids"], ["interface-1", "interface-3"])
+        manual, = req["manual_verify_items"]
+        self.assertEqual(decision["linked_manual_ids"], [manual["id"]])
+        self.assertEqual(decision["evidence_refs"], [manual["evidence_ref"]])
+        missing = deepcopy(req)
+        del missing["manual_verify_items"][0]["evidence_ref"]
+        self.assertEqual(evaluate_requirements(missing, self.data)["status"], "BLOCKED_MISSING_EVIDENCE")
+
+        self.assertEqual(set(approval), {"change_log"})
+        updated = load_requirements({**deepcopy(req), **approval})
+        change, = updated["change_log"]
+        first, third = updated["required_interfaces"]
+        self.assertEqual(change["target_id"], first["id"])
+        self.assertEqual(change["affected_ids"], [third["id"]])
+        for field, pin_field in (("net", "net"), ("peer_designators", "peers")):
+            first[field], third[field] = third[field], first[field]
+            a, b = self.pins[:2]
+            a[pin_field], b[pin_field] = b[pin_field], a[pin_field]
+        self.assertTrue(evaluate_requirements(req, self.data)["has_regression"])
+        self.assertEqual(evaluate_requirements(updated, self.data)["status"], "PASS")
 
     def test_user_confirmation_and_evidence(self):
         manual = dict(id="trial", stage="hardware_bench", description="抢答防误触发",

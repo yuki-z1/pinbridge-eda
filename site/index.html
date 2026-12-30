@@ -434,6 +434,7 @@ aria-selected="false" tabindex="-1">
 </div>
 <div id="design-step-4" hidden>
 <h3>选择摘要 · 复制回原宿主继续核实</h3>
+<p class="warning" id="design-conflicts" role="alert" hidden></p>
 <pre id="design-summary-text" tabindex="0"></pre>
 <p class="warning">用户已确认选择 ≠ 工程已核实符合；若含自定义项仍为待验证。静态展台无匹配离线证据，需回原宿主核实手册与实测。</p>
 <div class="actions"><button id="design-confirm-btn" class="primary">确认当前选择</button>
@@ -2151,7 +2152,7 @@ const enterDesign = (() => {
     return checks.join('、');
   }
 
-  function render() {
+  function render(requestConfirm = false) {
     const [direction] = selected('direction');
     const [deadline] = selected('deadline');
     const [hardware] = selected('hardware');
@@ -2162,6 +2163,21 @@ const enterDesign = (() => {
     const board = hardware.value === 'board';
     const matrix = keys.value === 'matrix';
     const features = quiz ? selected('feature') : [];
+    const hasTimer = features.some(i => i.value === 'timer');
+    const conflicts = [];
+    const displayConflict = (display.value === 'led' && hasTimer) || (!board && display.value === 'digit');
+    if (quiz && displayConflict) {
+      conflicts.push(display.value === 'led'
+        ? '显示冲突：改用现成 LED 指示灯无法直接显示倒计时秒数（需改选数码管/屏幕或取消倒计时）'
+        : '硬件冲突：独立 PCB 无法直接复用 51 板载数码管（需重选显示方案或改为已有 51 开发板）');
+    }
+    if (quiz && matrix) conflicts.push('按键基线冲突：改用矩阵/复用按键与已锁定的两路独立按键（KEY1/KEY3）冲突，且尚未获批更新基线');
+    const blocked = conflicts.length > 0;
+    const warning = '存在待解决冲突，当前仅可导出未确认草案，请先解决冲突后再确认';
+    if (blocked && state === 'confirmed') state = 'invalid';
+    if (requestConfirm && !blocked) state = 'confirmed';
+    byId('design-conflicts').hidden = !blocked;
+    put('conflicts', blocked ? (requestConfirm ? '确认已拦截。' : '') + warning + '。' + conflicts.join('；') : '');
     const custom = ['direction','feature','impl'].map((key, i) => {
       const value = byId('design-custom-' + key).value.trim().replace(/[\r\n\u2028\u2029]+/g, ' ');
       return value && ['方向/约束','功能','实现'][i] + '：' + value;
@@ -2170,41 +2186,44 @@ const enterDesign = (() => {
     const base = [direction, deadline, hardware].map(label).join(' · ');
     const core = '两路独立按键 KEY1 / KEY3、先后锁存、主持人复位';
     const wanted = quiz ? [core, ...features.map(label)].join('、') : '概览，功能待细化';
-    const impl = quiz ? label(display) + '、' + label(keys) : '实现待选';
+    const impl = quiz ? [!displayConflict && label(display), !matrix && label(keys)].filter(Boolean).join('、') : '实现待选';
     const overview = direction.value === 'temp' ? '先确定报警阈值，再核对传感器量程与校准方法。'
       : '先选灯光序列长度，再试听节拍并确定判分容差。';
     byId('design-overview').hidden = quiz;
     put('overview-note', '概览分支 · ' + overview + '可补充自定义项，完整 5 步以双人抢答器为例。');
     for (const node of root.querySelectorAll('.quiz-only')) node.hidden = !quiz;
-    put('context', base + (step >= 3 ? ' · ' + wanted : '') + (step >= 4 ? ' · ' + impl : '') + extra);
-    byId('design-risk').hidden = !(short && features.some(i => i.value === 'timer'));
+    put('context', base + (step >= 3 ? ' · ' + wanted : '') + (step >= 4 && impl ? ' · ' + impl : '') + extra);
+    byId('design-risk').hidden = !(short && hasTimer);
     const recommend = quiz && short && board;
     for (const key of ['digit', 'led']) {
-      byId('design-' + key).closest('label').classList.toggle('recommended', recommend);
+      byId('design-' + key).closest('label').classList.toggle('recommended', recommend && !(key === 'led' && hasTimer));
     }
     put('recommend', !board ? '独立 PCB 请补充核对封装、接口与供应链，板载方案需重新选料。'
       : recommend ? '推荐复用板载资源，跳过外购等待与接线排错。需要显示秒数时优先数码管。'
       : '先核对现有板卡的显示接口与定时资源，再决定是否外接屏幕。');
     const checks = quiz ? impact(board, display.value, matrix, features) : overview;
-    const pending = [checks];
-    if (!board && quiz && display.value === 'digit') pending.push('独立 PCB 需重选板载显示方案');
-    if (matrix && quiz) pending.push('矩阵方案仅为变更提议，尚未获批');
-    if (custom.length) pending.push('自定义项待验证');
+    const pending = blocked ? ['【待解决冲突】' + conflicts.join('；'), '待核项：' + checks] : [checks];
+    if (custom.length) pending.push('自定义项待验证' + (blocked ? '：' + custom.join('、') : ''));
     const confirmed = state === 'confirmed';
     const invalid = state === 'invalid';
-    const status = confirmed ? '用户已确认选择' : invalid
-      ? '选项已变化，之前的确认已失效，请重新确认并复核受影响的下游项' : '未确认';
-    byId('design-status').dataset.tone = invalid || custom.length ? 'warn' : confirmed ? 'confirmed' : 'pending';
+    let status = confirmed ? '用户已确认选择' : '未确认';
+    if (invalid) status = '选项已变化，之前的确认已失效，请重新确认并复核受影响的下游项';
+    if (blocked) status = warning + (invalid ? '（之前的确认已失效）' : '');
+    byId('design-status').dataset.tone = blocked || invalid || custom.length ? 'warn' : confirmed ? 'confirmed' : 'pending';
     put('status', status + (custom.length ? ' · 待验证' : ''));
+    const prefix = blocked ? '（含待解决冲突，仅导出草案）' : confirmed ? '' : '（未确认草案）';
     put('summary-text', [
-      '已确认要求：' + (confirmed ? '' : '（未确认草案）') + base + ' · ' + wanted + ' · ' + impl + extra,
-      '仍待决定项：' + pending.join('、'),
+      '已确认要求：' + prefix + [base, wanted, impl].filter(Boolean).join(' · ') + (blocked ? '' : extra),
+      '仍待决定项：' + pending.join('；'),
       '允许替代的范围：' + (quiz ? '显示方案可在满足所选功能并复核后调整，独立按键变更须先获批并更新基线。'
         : '待原宿主确认，暂不授权替换。'),
       '如何验证：回原宿主核对手册、接口与供应，' + (quiz
         ? '用 agent-gate 核对基线，实板验证' + byId('design-debug').textContent + '。' : overview)
     ].join('\n'));
-    const link = [invalid ? '选择已变动，需重新确认后再对照基线验收' : status + '，请对照示例复核。'];
+    const link = [];
+    if (blocked) link.push('存在未解决冲突，无法直接对照独立按键基线确认通过。');
+    if (invalid) link.push('选择已变动，需重新确认后再对照基线验收');
+    else if (!blocked) link.push(status + '，请对照示例复核。');
     if (custom.length) link.push('当前含自定义项，下方仅覆盖双独立按键示例验收，自定义项状态：待验证');
     if (!quiz || matrix) link.push('当前方向或按键方案与示例基线不同，需单独验收。');
     put('link', link.join(' · '));
@@ -2231,10 +2250,7 @@ const enterDesign = (() => {
   for (const button of steps) button.addEventListener('click', () => go(Number(button.dataset.designStep)));
   byId('design-back').addEventListener('click', () => go(step - 1));
   byId('design-next').addEventListener('click', () => go(step + 1));
-  byId('design-confirm-btn').addEventListener('click', () => {
-    state = 'confirmed';
-    render();
-  });
+  byId('design-confirm-btn').addEventListener('click', () => render(true));
   function preset(keys) {
     for (const key of keys) {
       const input = byId('design-' + key);

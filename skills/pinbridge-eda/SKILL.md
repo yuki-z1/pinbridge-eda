@@ -98,6 +98,87 @@ description: >-
 > - **允许替代的范围**：尚未授权替换器件。
 > - **如何验证**：两人互换先后顺序各试一次，后按不能覆盖结果，复位后能重新抢答。
 
+#### 从选择摘要到 `requirements.json` 与 `agent-gate` 最小完整示例
+
+用户补充“必须保留两个独立按键，不能合并或删掉任何一个”。本例只跟踪这条决定。
+
+> - **已确认要求**：保留 K1/KEY1 和 K3/KEY3，两键独立触发。
+> - **仍待决定项**：显示方式，暂不写入基线。
+> - **允许替代的范围**：不得合并或删键，调换接口映射须另获批准。
+> - **如何验证**：核对两路网表端点，分别按键并记录是否误触发另一路。
+
+先用工程路径替换 `board`，在工程外生成一次草案。
+
+```sh
+python -m pinbridge_eda req-init board --out outputs/requirements.json --json
+```
+
+保留草案中核实过的主控、器件、供电轨和接口。把原话及确认要求写入 `user_decisions`，用三组 ID 关联器件、接口与 `manual_verify_items`。用 `blocks_gate` 和 `required_evidence` 指定必需证据。下例是基于合成快照的脱敏需求基线，脚号仅用于演示映射。实测前保持 `pending`，核实后才填真实的 `evidence_ref` 并改为 `verified`，勿照搬示例证据或删去其他核验项。
+
+```json
+{
+  "schema_version": "1.0",
+  "project_name": "Demo",
+  "mcu": {"designator": "U1", "name": "Chip"},
+  "required_components": [
+    {"id": "component-K1", "designator": "K1", "name": "Switch", "footprint": "S", "category": "OTHER"},
+    {"id": "component-K3", "designator": "K3", "name": "Switch", "footprint": "S", "category": "OTHER"}
+  ],
+  "required_power_rails": ["GND", "VCC"],
+  "required_interfaces": [
+    {"id": "interface-1", "net": "KEY1", "mcu_pin": "1", "role": "GPIO", "peer_designators": ["K1"]},
+    {"id": "interface-3", "net": "KEY3", "mcu_pin": "3", "role": "GPIO", "peer_designators": ["K3"]}
+  ],
+  "manual_verify_items": [
+    {
+      "id": "trial", "stage": "hardware_bench", "description": "两键分别触发且不串键",
+      "blocks_gate": true, "required_evidence": "两键逐一触发记录",
+      "status": "verified", "evidence_ref": "示例台架记录第 2 页"
+    }
+  ],
+  "user_decisions": [
+    {
+      "id": "keys", "user_quote": "必须保留两个独立按键，不能合并或删掉任何一个",
+      "confirmed_requirement": "K1 和 K3 各自独立触发，禁止合并或删除",
+      "linked_component_ids": ["component-K1", "component-K3"],
+      "linked_interface_ids": ["interface-1", "interface-3"],
+      "linked_manual_ids": ["trial"]
+    }
+  ]
+}
+```
+
+首次核对时锁定基线。以下以 S2 为例，使用本轮真实 ERC 报告，后续沿用同一 `--run-dir` 重跑此命令。
+
+```sh
+python -m pinbridge_eda agent-gate board --stage S2_SCH --run-dir outputs/run --requirements outputs/requirements.json --native-report outputs/erc.json --json
+```
+
+若用户批准对调映射，在工程和需求中同步调整。保持接口 ID 和 `mcu_pin` 不变，仅交换两行的 `net` 和 `peer_designators`，重新实测并更新证据引用。将下列字段合并到需求顶层，已有历史时只追加新记录。用 `target_id` 与 `affected_ids` 精确覆盖两项实际变更。夹带未获批的器件或核验策略变更会触发 `REQ_BASELINE_UNAUTHORIZED_CHANGE`，门禁保留原锁定基线。
+
+```json
+{
+  "change_log": [
+    {
+      "id": "change-1", "target_id": "interface-1", "affected_ids": ["interface-3"],
+      "previous_decision": "接口 1 接 K1/KEY1，接口 3 接 K3/KEY3",
+      "reason": "面板布局调整",
+      "new_confirmation": "同意接口 1 接 K3/KEY3，接口 3 接 K1/KEY1，保留两个独立按键"
+    }
+  ]
+}
+```
+
+下表假设其余阶段检查均已满足。基线状态和阶段决策分别读取，阶段通过不授予通电许可。
+
+| 本轮输入 | 预期结果 |
+| :--- | :--- |
+| 完整工程与基线一致，必需证据齐全 | `READY_FOR_NEXT_STAGE` |
+| 必需项仍为 `pending` 或缺少必需的 `evidence_ref` | `BLOCKED_INCOMPLETE` |
+| 已锁定，省略 `--requirements`，仅提交缺完整器件列表的 `--compact` / `--review` 快照 | `BLOCKED_INCOMPLETE`。显式传入需求文件时此类快照会报输入错误，退出码 2。改用原工程或完整 `analyze --json` |
+| 未获批就删键、换键或越界改基线 | `FUNCTIONAL_REGRESSION_HOLD` |
+| 按批准范围更新工程与需求，带精确 `change_log` 重验通过 | `requirements_baseline_status` 为 `UPDATED_WITH_APPROVAL`，`decision` 为 `READY_FOR_NEXT_STAGE` |
+
 确认后的「选择摘要」是后续需求锁定与 PinBridge 验收的依据。已有工程后，运行 `pinbridge req-init board --out outputs/requirements.json --json`（将 `board` 换成工程路径），对照摘要人工确认必留器件、供电轨和接口，锁定基线。待决定项不得当作已确认要求。给 `agent-gate` 或 `convergence` 加 `--requirements outputs/requirements.json` 核对。需实物演示的项目保留为 `pending`，实际核实后才可标为 `verified`。
 
 选型确认不改变读写白名单与黑名单、黑盒 CLI、缺件先询后装和铁律 0–4。设计与改板仍按下文 S0–S5 `agent-gate` 协议执行。草稿交付 ≠ 上电安全签核。

@@ -188,14 +188,14 @@ code{font-family:var(--mono);font-size:12.5px;background:var(--surface-2);border
   background:var(--bg);
   padding:18px 32px 10px;display:flex;align-items:center;gap:12px;
 }
-.proj-wrap{position:relative;}
+.proj-wrap{position:relative;min-width:0;max-width:100%;}
 .proj{
   display:flex;align-items:center;gap:10px;height:42px;padding:0 14px;
-  background:var(--card);border:1px solid var(--line);border-radius:12px;max-width:440px;
+  background:var(--card);border:1px solid var(--line);border-radius:12px;min-width:0;max-width:min(440px,100%);
 }
 .proj:hover{border-color:var(--line-strong);}
 .proj .nm{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:210px;}
-.proj .meta{color:var(--text-3);font-size:12.5px;white-space:nowrap;}
+.proj .meta{color:var(--text-3);font-size:12.5px;white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis;}
 .proj svg{width:14px;height:14px;stroke:var(--text-3);fill:none;stroke-width:1.7;flex:0 0 14px;}
 .conn-chip{
   display:inline-flex;align-items:center;gap:7px;font-size:12.5px;color:var(--text-3);
@@ -1008,6 +1008,12 @@ pre.code .warn{color:var(--warn);font-weight:600;}
 }
 @media (max-width:640px){
   .kpis,.trace-kpis{grid-template-columns:repeat(2,minmax(0,1fr));}
+  .proj-wrap{width:100%;min-width:0;max-width:100%;}
+  .proj{width:100%;min-width:0;max-width:100%;padding:0 12px;gap:8px;}
+  .proj .nm{flex:1 1 auto;min-width:0;max-width:none;}
+  .proj .meta{flex:0 1 auto;max-width:42%;min-width:0;overflow:hidden;text-overflow:ellipsis;}
+  .menu{width:100%;max-width:calc(100vw - 32px);}
+  .top-right{max-width:100%;flex-wrap:wrap;}
   .top-right .top-note{display:none;}
   .model-chip .mc-name{display:none;}
   .model-chip{padding:0 8px;}

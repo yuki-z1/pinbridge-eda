@@ -73,8 +73,7 @@ class DesignWizardTests(unittest.TestCase):
         self.assertIn("SKIPPED", self.panel)
         self.assertIn("native_drc", self.panel)
 
-    @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the wizard")
-    def test_design_interactions(self):
+    def _exercise_design(self, exercise):
         # Feed the rendered controls to the real listeners, including radio group semantics.
         controls = []
 
@@ -131,7 +130,63 @@ function change(key, value) {
   input.change();
 }
 """
-        exercise = r"""
+        source = "const controls=" + json.dumps(controls) + ";\n" + harness + self.combined + exercise
+        result = subprocess.run(["node", "-"], input=source, encoding="utf-8", capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the wizard")
+    def test_design_conflicts_block_confirmation(self):
+        self._exercise_design(r"""
+function expectDraft() {
+  get('confirm-btn').click();
+  assert.notEqual(get('status').dataset.tone,'confirmed');
+  assert.doesNotMatch(text('status'),/用户已确认选择/);
+  assert.match(text('status'),/存在待解决冲突，当前仅可导出未确认草案，请先解决冲突后再确认/);
+  assert.equal(get('conflicts').hidden,false);
+  assert.match(text('conflicts'),/确认已拦截.*仅可导出未确认草案/);
+  assert.match(text('link'),/未解决冲突.*无法直接对照独立按键基线确认通过/);
+  copyButton.click();
+  const lines = clipboard.split('\n');
+  assert.equal(lines.length,4);
+  assert.match(lines[0],/^已确认要求：（含待解决冲突，仅导出草案）.*双人抢答器.*先后锁存/);
+  assert.match(lines[1],/^仍待决定项：【待解决冲突】/);
+  return lines;
+}
+enter('constrained');
+change('timer');
+get('next').click();
+change('led');
+change('matrix');
+get('next').click();
+const [requirements, pending] = expectDraft();
+assert.doesNotMatch(requirements,/LED|矩阵|复用按键/);
+assert.match(pending,/显示冲突：改用现成 LED 指示灯无法直接显示倒计时秒数.*按键基线冲突：改用矩阵\/复用按键.*KEY1\/KEY3.*尚未获批更新基线/);
+get('back').click();
+change('digit');
+assert.match(expectDraft()[0],/复用 51 板载数码管/);
+change('direct');
+get('next').click();
+assert.equal(get('conflicts').hidden,true);
+assert.notEqual(get('status').dataset.tone,'confirmed');
+get('confirm-btn').click();
+assert.equal(text('status'),'用户已确认选择');
+assert.equal(get('status').dataset.tone,'confirmed');
+assert.doesNotMatch(text('summary-text'),/草案|待解决冲突/);
+change('pcb');
+const [pcb, hardware] = expectDraft();
+assert.doesNotMatch(pcb,/板载数码管/);
+assert.match(pcb,/两路独立 IO 按键/);
+assert.match(hardware,/硬件冲突：独立 PCB 无法直接复用 51 板载数码管/);
+change('led');
+assert.match(expectDraft()[1],/显示冲突/);
+change('timer');
+get('confirm-btn').click();
+assert.equal(text('status'),'用户已确认选择');
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the wizard")
+    def test_design_interactions(self):
+        self._exercise_design(r"""
 assert.equal(text('status'), '未确认');
 enter('open');
 assert.equal(byId('design').hidden,false);
@@ -176,6 +231,8 @@ assert.match(text('recommend'),/封装、接口与供应链/);
 get('return').click();
 assert.match(text('summary-text'),/矩阵.*复用/);
 assert.match(text('link'),/单独验收/);
+change('direct');
+change('screen');
 for (const key of ['custom-direction','custom-feature','custom-impl']) {
   get('confirm-btn').click();
   change(key,'<b>自定义</b>');
@@ -193,10 +250,7 @@ for (const key of ['custom-direction','custom-feature','custom-impl']) {
   change(key,'');
   assert.match(text('status'),/失效/);
 }
-"""
-        source = "const controls=" + json.dumps(controls) + ";\n" + harness + self.combined + exercise
-        result = subprocess.run(["node", "-"], input=source, encoding="utf-8", capture_output=True, timeout=20)
-        self.assertEqual(result.returncode, 0, result.stderr)
+""")
 
 
 class PagesDemoTests(unittest.TestCase):
