@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shutil
 import sys
 import time
 from html import escape
@@ -15,8 +16,8 @@ REPO = "https://github.com/yuki-z1/pinbridge-eda"
 sys.path.insert(0, str(ROOT / "src"))
 sys.dont_write_bytecode = True
 
-from pinbridge_eda import hal_adapters
-from pinbridge_eda.convergence import _workspace, render_convergence_svg
+from pinbridge_eda import hal_adapters, pcb_layout
+from pinbridge_eda.convergence import _workspace, analyze_convergence, render_convergence_svg
 from pinbridge_eda.diff_engine import diff_projects
 from pinbridge_eda.firmware_gen import generate_firmware_bundle
 from pinbridge_eda.l4_pin_constraints import list_supported_l4_profiles
@@ -25,7 +26,13 @@ from pinbridge_eda.pcb_layout import inspect_and_render_pcb_layout
 from pinbridge_eda.pinout_preview import PINOUT_DISCLAIMER_ZH, build_pinout_preview
 from pinbridge_eda.repair_brief import build_repair_brief
 from pinbridge_eda.sch_layout_rules import check_schematic_layout
-from pinbridge_eda.topology_engine import analyze_project
+from pinbridge_eda.agent_workflow import run_agent_gate
+from pinbridge_eda.check_status import CHECK_STATUSES, CHECK_LABELS
+from pinbridge_eda.eprj3_parser import parse_eprj3_project
+from pinbridge_eda.evidence import compute_project_fingerprint, verify_evidence_binding
+from pinbridge_eda.pcb_deep_rules import run_pcb_deep_checks
+from pinbridge_eda.requirements import extract_requirements_draft, evaluate_requirements
+from pinbridge_eda.topology_engine import analyze_project, run_schematic_diagnostics
 
 
 def read(path):
@@ -109,7 +116,7 @@ def matrix(result):
             detail = item["summary_zh"]
         rows.append(f'<tr><td>{label}</td><td class="{status}">'
                     f'{statuses[status]}</td><td>{escape(detail)}</td></tr>')
-    return '<table class="matrix"><tbody>\n' + "\n".join(rows) + '</tbody></table>'
+    return '<div class="scroll"><table class="matrix"><tbody>\n' + "\n".join(rows) + '</tbody></table></div>'
 
 
 def hal_panel(analysis):
@@ -132,7 +139,8 @@ def mcp_panel():
     request = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
     response = handle_rpc_request(request)
     tools = response["result"]["tools"]
-    return f'''<article id="mcp">{title("MCP 接入", copy_button("config", "复制 MCP 配置 JSON"))}
+    return f'''<article id="mcp" tabindex="-1">{title("开发者进阶 · MCP 与按量 API 接入", copy_button("config", "复制 MCP 配置 JSON"))}
+<p>MCP 接入使用本地 stdio。需要模型时再配置授权按量 API。自动跑分禁用个人订阅与订阅专属端点。</p>
 <p>将占位符替换为本机 Python 可执行文件和仓库根目录。Windows 路径可用正斜杠。</p>
 {code(config, "config")}
 <details><summary>tools/list · 查看 {len(tools)} 个工具的 JSON-RPC 请求与响应</summary>
@@ -495,9 +503,9 @@ def evidence(readme):
     for expected in (
         "GPT-6.3-Astra (Medium)",
         "Claude Opus 5.5 (Medium)",
+        "Grok 4.7",
         "MiniMax-M4",
         "腾讯混元 4（Tencent Hunyuan 4）",
-        "Grok 4.7",
     ):
         require(expected in b_models, f"Missing expected Path B model: {expected}")
     hardware = ROOT / "docs/hardware_validation"
@@ -552,7 +560,32 @@ header>div{min-height:80px}
 #quickstart{scroll-margin-top:16px}
 i{display:inline-block;width:8px;height:8px;border-radius:50%;background:currentColor;box-shadow:0 0 12px #63ebc277}
 .mode i{margin-right:9px}
-nav{display:grid;grid-template-columns:repeat(5,1fr);margin:18px 0 22px;border-bottom:1px solid var(--line)}
+.intro{padding-top:12px}
+.intro h2{font-size:clamp(20px,2vw,28px);margin-bottom:4px}
+.four,.three{display:grid;gap:12px;margin:16px 0;grid-template-columns:repeat(4,minmax(0,1fr));font-size:14px}
+.three{grid-template-columns:repeat(3,minmax(0,1fr))}
+.intro .four>div,.intro .three>div{color:var(--muted);padding:12px 14px}
+.intro .four>div{background:var(--panel);border:1px solid var(--line);border-radius:10px}
+.intro .three>div{border-left:2px solid var(--line);padding-block:2px}
+.intro b{display:block;margin-bottom:4px;color:var(--text);font-size:15px}
+.intro .four b,.PASS,.bar b{color:var(--green)}
+.intro button{padding:7px 12px;font-size:14px}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0}
+span.chip{font:13px/1.5 var(--mono);padding:5px 9px;border-radius:6px;background:var(--bg)}
+.FAIL{color:#ff8a97}.chip.FAIL{background:#371c2b}
+.chip.SKIPPED{color:#79c0ff;background:#13263a}
+.UNAVAILABLE,.warning{color:var(--amber)}
+.chip.UNKNOWN{color:#b8a5ff;background:#241f3a}
+.registry{min-width:750px}
+.registry td:first-child,.registry td:last-child{white-space:nowrap}
+#gate .options{margin:16px 0}
+#gate .inset.FAIL{background:#371c2b}
+#gate .four small{display:inline-block;margin-bottom:6px}
+.registry td:nth-child(3){font:14px var(--mono)}
+.bar{margin-top:14px;border-bottom:1px solid var(--line)}
+.bar b{float:right}
+.bar i{display:block;height:5px;border-radius:4px;background:var(--green);margin-top:6px}
+nav{display:grid;grid-template-columns:repeat(6, 1fr);margin:18px 0 22px;border-bottom:1px solid var(--line)}
 button,a{cursor:pointer;font:inherit;text-decoration:none}
 button,.primary{display:inline-flex;align-items:center;justify-content:center;gap:9px;padding:9px 17px;
  border:1px solid #34485e;color:#d9e8f8;background:#172536;border-radius:7px;font-size:14px;font-weight:600}
@@ -585,7 +618,7 @@ article>p:last-child{margin-bottom:0}
 .warning,.manual_check,.caution,.badge{color:var(--amber)}
 .actions,.options{flex-wrap:wrap}
 .diagram{text-align:center;background:radial-gradient(#3c566a57 1px,transparent 1px) 0 0/17px 17px}
-.chip{display:block;width:100%;font:600 15px var(--mono)}
+svg.chip{display:block;width:100%;font:600 15px var(--mono)}
 .copy:before{content:"";width:10px;height:12px;border:1.5px solid;border-radius:2px;box-shadow:-3px -3px 0 -1px #172536,-3px -3px 0 0 currentColor}
 .scroll,pre{min-width:0;max-width:100%;overflow:auto;scrollbar-color:#43576c #0b131e}
 .pinout-stats{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}
@@ -649,9 +682,10 @@ li p{margin:4px 0}
 .deep figure svg{display:block;width:100%;max-height:340px}
 .deep figcaption{text-align:center;color:var(--muted);font-size:13px;margin-top:8px}
 .deep strong{color:#ffa4af}
-.deep-rules{min-width:580px}
+.deep-rules{min-width:640px}
 .deep-rules td{padding-block:13px}
 .deep-rules td:nth-child(2),.hardware td:nth-child(2){font:13px/1.55 var(--mono);color:#b3d7ff}
+.deep-rules td:nth-child(2){white-space:nowrap}
 .deep-rules td:nth-child(n+3){font:bold 14px var(--mono);white-space:nowrap}
 .deep-rules td:last-child{text-align:center}
 .deep-rules tbody tr:first-child{color:#ffa4af;background:#2a1e2c}
@@ -714,8 +748,11 @@ footer .row{margin-top:20px}
  .mode,.credit,.eyebrow,.eyebrow span,small,samp{font-size:12px}
  .mode i{display:none}
  .eyebrow{flex-wrap:wrap;gap:6px}
- nav{margin:10px 0 14px}
- nav button{font-size:12px}
+ nav{margin:10px 0 14px;grid-template-columns:repeat(3, 1fr)}
+ nav button{font-size:13px}
+ .four{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+ .three{grid-template-columns:minmax(0,1fr)}
+ .intro .four>div{padding:10px;font-size:13px}
  article,.hero{padding:15px;border-radius:10px}
  .stats{justify-content:space-between;margin:12px 0}
  .stats b{font-size:24px}
@@ -757,6 +794,15 @@ function select(tab) {
     byId(item.getAttribute('aria-controls')).hidden = item !== tab;
   }
 }
+document.addEventListener('click', event => {
+  const jump = event.target.closest('[data-jump-tab]');
+  if (!jump) return;
+  const tab = byId(jump.dataset.jumpTab);
+  select(tab);
+  const target = jump.dataset.anchor ? byId(jump.dataset.anchor) : tab;
+  target.focus({preventScroll:true});
+  (target === tab ? tab.parentElement : target).scrollIntoView({behavior:'smooth',block:'start'});
+});
 tabs.forEach((tab, i) => {
   tab.onclick = () => select(tab);
   tab.onkeydown = event => {
@@ -849,6 +895,314 @@ for (const button of document.querySelectorAll('[data-copy]')) {
 """
 
 
+def save_json(tmp, name, data):
+    path = tmp / (name + ".json")
+    path.write_bytes(json.dumps(data, sort_keys=True).encode())
+    return path
+
+
+def diagnostic_cases():
+    pins = [dict(pin_num=str(i), pin_name=name, net=net, designator="U1")
+            for i, (name, net) in enumerate(zip(("VCC", "GND", "VDD", "IO1", "IO2", "IO3"),
+                                                (None, "GND", "VDD", "A", "B", "C")), 1)]
+    chip = dict(designator="U1", name="Controller", pins=pins)
+    nets = {p["net"]: dict(name=p["net"], pins=[p]) for p in pins[1:]}
+    issues = run_schematic_diagnostics({}, dict(components=dict(U1=chip), nets=nets), mcu=chip)["issues"]
+    power = next(i for i in issues if i["code"] == "IC_POWER_PIN_UNCONNECTED")
+    require(power["severity"] == "error", "CASE-001")
+    records = {f"ATTR:{i}": dict(type="ATTR", id=str(i), ticket=1, data=dict(
+        key="NET", value=f"BUS_D{i}", x=100+i*10, y=200, rotation=0, align="LEFT_BOTTOM",
+        valueVisible=True)) for i in range(6)}
+    labels, = check_schematic_layout(dict(schematics=[dict(records=records, components=[])]))
+    require((labels["code"], labels["label_count"], labels["severity"]) ==
+            ("SCH_LABEL_OVERLAP", 6, "warning"), "CASE-002")
+
+    def deep(target, records, pads=None):
+        layout = dict(has_pcb=True, pads=pads or [], traces=[], vias=[], components=[])
+        pcb_layout._geometry(layout, records)
+        hit, = [i for i in run_pcb_deep_checks(layout)["issues"] if i["code"] == target]
+        require(hit["severity"] == "error", target)
+        return hit
+
+    pads = [dict(cx=x, cy=0, width=10, height=10, net="GND", layer=1, designator=f"U{i}",
+                 num="1", angle=0, padType="RECT", bbox=dict(x1=x-5, x2=x+5, y1=-5, y2=5))
+            for i, x in enumerate((0, 100), 1)]
+    rings = [[x-20, -20, "L", x+20, -20, x+20, 20, x-20, 20, x-20, -20] for x in (0, 100)]
+    island = deep("PCB_UNROUTED_NET", dict(POUR=[("p", dict(layerId=1, netName="GND", path=rings))]), pads)
+    line = [("trace", dict(layerId=1, netName="B", startX=-20, startY=0, endX=20, endY=0, width=8))]
+    via = deep("PCB_CLEARANCE_RISK", dict(LINE=line, VIA=[
+        ("via", dict(x=0, y=0, netName="A", viaDiameter=10, holeDiameter=4))]))
+    require(via["metric_mil"] < 0, "CASE-004")
+    colors = {n: dict(name=n, pins=[dict(designator=r, pin_num="1", net=n) for r in ("U1", "U2")])
+              for n in ("LED_R", "LED_G")}
+    count = sum(i["code"] == "NET_TYPO_SUSPECT" for i in run_schematic_diagnostics({}, dict(nets=colors))["issues"])
+    require(count == 0, "CASE-005")
+    drill = deep("PCB_NPTH_COPPER_INTRUSION", dict(LINE=line, FILL=[
+        ("hole", dict(layerId=12, path=["CIRCLE", 0, 0, 5]))]))
+
+    def result(hit):
+        return f'{hit["code"]} · {hit["severity"]}'
+
+    return [
+        ("浮空 VCC", result(power), "网表"),
+        ("连环网络标签压字", f'{result(labels)} × {labels["label_count"]}', "原理图"),
+        ("地铜孤岛", result(island), "连通性"),
+        ("过孔侵入走线", f'{result(via)} · {via["metric_mil"]} mil', "间距"),
+        ("LED_R / LED_G 色标变体", f"NET_TYPO_SUSPECT · {count} 误报", "网名"),
+        ("第 12 层无网 FILL 穿孔", result(drill), "孔边铜距"),
+    ]
+
+
+def convergence_case(tmp, width):
+    def snapshot(value, items):
+        deep = dict(enabled=True, issues=[], min_power_mil=value)
+        data = dict(has_pcb=True, layout_check=dict(issues=[], deep_check=deep) if value else None,
+                    repair_brief=dict(p0_blockers=[], p1_warnings=items))
+        return save_json(tmp, f"width_{value}", data)
+
+    report = analyze_convergence([snapshot(12, [dict(code="PCB_POWER_TRACE_THIN")]), snapshot(width, [])])
+    step, = report["transitions"]
+    require(report["converged"] is False and not step["resolved"] and len(step["unverified"]) == 1,
+            "Unverified issue counted as fixed")
+    if width:
+        require(step["has_threshold_relaxation"] is True, "CASE-009")
+        detail = "has_threshold_relaxation=" + json.dumps(step["has_threshold_relaxation"])
+    else:
+        detail = step["check_changes"][0]["kind"]
+        require(detail == "pcb_deep_check_skipped", "CASE-008")
+    return f'converged={json.dumps(report["converged"])} · {detail}'
+
+
+def key_cases(tmp):
+    pins = [dict(pin_num=str(i), pin_name=f"IO{i}", net=net, role="KEY" if peer else "POWER",
+                 peers=[dict(designator=peer, pin_num="1")] if peer else [])
+            for i, (net, peer) in enumerate((("KEY1", "K1"), ("KEY3", "K3"), ("GND", ""), ("VCC", "")), 1)]
+    data = dict(mcu=dict(designator="U1", name="Controller", pins=pins),
+                components=[dict(designator=r, name=n) for r, n in
+                            (("K1", "Key"), ("K3", "Key"), ("U1", "Controller"))],
+                diagnostics=dict(issues=[]))
+    req = extract_requirements_draft(data)
+    before = save_json(tmp, "keys", data)
+    rows = []
+    for name in ("swap", "delete", "rename"):
+        directory = tmp / name
+        run_agent_gate(before, directory, "S2_SCH", requirements=req)
+        after = json.loads(read(before))
+        a, b = after["mcu"]["pins"][:2]
+        if name == "swap":
+            for field in ("net", "peers"):
+                a[field], b[field] = b[field], a[field]
+        elif name == "delete":
+            after["components"].pop(0)
+        else:
+            a["net"] = "KEY_LEFT"
+        row = run_agent_gate(save_json(tmp, name, after), directory, "S2_SCH", requirements=req)
+        check = evaluate_requirements(req, after)
+        require(check == row["requirements_check"], name)
+        require(row["has_functional_regression"] is (name != "rename"), name)
+        rows.append(row)
+    swap, delete, rename = rows
+    require(swap["effective_p0_count"] == swap["effective_total"] == 0 and
+            swap["decision"] == "FUNCTIONAL_REGRESSION_HOLD" and
+            swap["requirements_check"]["regressed"][0]["code"] == "REQ_INTERFACE_SWAPPED", "CASE-010")
+    require(delete["requirements_check"]["status"] == "FAIL" and any(
+        i["code"] == "REQ_COMPONENT_MISSING" for i in delete["requirements_check"]["regressed"]), "CASE-011")
+    require(rename["decision"] == "READY_FOR_NEXT_STAGE" and check["has_regression"] is False and
+            any("改名为 KEY_LEFT，端点保持" in i["message"] for i in check["verified"]), "CASE-012")
+    return rows
+
+
+def stale_case(tmp):
+    project = tmp / "case013_board"
+    shutil.copytree(EXAMPLES / "01_normal_stm32_board/sch", project / "sch")
+    index = project / "demo.eprj3"
+    index.write_bytes(b"{}")
+    old = compute_project_fingerprint(project)
+    report = dict(evidence_fingerprint=old)
+    path = save_json(tmp, "old", report)
+    index.write_bytes(b'{"name":"changed"}')
+    new = compute_project_fingerprint(project)
+    binding = verify_evidence_binding(project, report)
+    gate = run_agent_gate(project, tmp / "case013_run", "S2_SCH", evidence_report=path)
+    require(binding["status"] == "STALE_EVIDENCE" and binding["changed_files"] == ["demo.eprj3"]
+            and gate["decision"] == "MUST_FIX_P0" and gate["check_statuses"]["evidence_binding"] == "FAIL"
+            and gate["p0_count"] == 0 and gate["effective_p0_count"] == 1, "CASE-013")
+    outcome = f'{binding["status"]} → {gate["decision"]}'
+    return outcome, f'''<article>{title("CASE-013 · 旧报告还能用吗？", "<samp>check-evidence</samp>")}
+<p>{escape(binding["changed_files"][0])} · SHA-256 前 12 位　旧 <code>{old["project_digest"][:12]}</code>
+ → 新 <code>{new["project_digest"][:12]}</code></p>
+<strong class="FAIL">{outcome}</strong> · evidence_binding={gate["check_statuses"]["evidence_binding"]}
+ · 静态 P0 {gate["p0_count"]} → 有效 P0 {gate["effective_p0_count"]}<p>{escape(binding["message_zh"])}</p></article>'''
+
+
+def switcher(heading, views, lead=""):
+    buttons, panels = [], []
+    for i, (key, label, body) in enumerate(views):
+        buttons.append(f'<button data-view="{key}" aria-pressed="{str(i == 0).lower()}">{label}</button>')
+        panels.append(f'<div id="{key}"{" hidden" if i else ""}>{body}</div>')
+    return (f'<article class="switcher">{title(heading)}{lead}<div class="options">{"".join(buttons)}</div>'
+            f'{"".join(panels)}</article>')
+
+
+def status_chip(status, label):
+    return f'<span class="chip {status}">{escape(label)} · {status}</span>'
+
+
+def stage_view(row, note):
+    chips = "".join(status_chip(v, CHECK_LABELS.get(k, k)) for k, v in row["check_statuses"].items())
+    passed = row["all_requested_checks_passed"]
+    return f'''<h3 class="{"PASS" if passed else "FAIL"}">{row["decision"]}</h3>
+<div class="chips">{chips}</div>
+<p>all_requested_checks_passed={json.dumps(passed)}</p>
+<p><b>SKIPPED · 未执行</b>　{escape("、".join(row["skipped_checks"]) or "无")}</p>
+<div class="inset">{escape("；".join(row["decision_reasons"]))}</div><p>{note}</p>'''
+
+
+def key_card(label, row):
+    check = row["requirements_check"]
+    failed = row["has_functional_regression"]
+    detail = (" · ".join(i["code"] + " " + i["message"] for i in check["regressed"]) if failed else
+              next(i["message"] for i in check["verified"] if "KEY_LEFT" in i["message"]))
+    return f'''<article><h2>{label}</h2><strong class="{"FAIL" if failed else "PASS"}">{row["decision"]}</strong>
+<p>静态问题 {row["effective_total"]} · P0 {row["effective_p0_count"]} · {"功能退化" if failed else "功能保持，0 误报"}</p>
+<div class="inset">{escape(detail)}</div></article>'''
+
+
+def requirement_view(check):
+    cards = []
+    for key, label in (("verified", "已验"), ("regressed", "退化"), ("pending_manual", "待人工"),
+                       ("pending_hardware", "待实物")):
+        items = check[key]
+        detail = " · ".join(i.get("code", "") + " " + (i.get("message") or i.get("description"))
+                            for i in (items if key == "regressed" else items[:1]))
+        color = "FAIL" if items and key == "regressed" else ""
+        cards.append(f'<div class="inset {color}"><b>{label} {len(items)}</b><br><small>{key}</small>'
+                     f'<div>{escape(detail) or "无"}</div></div>')
+    return (f'<p><b>{check["status"]}</b> · {escape(check["summary_zh"])}</p>'
+            f'<div class="four">{"".join(cards)}</div><p>{escape(check["disclaimer_zh"])}</p>')
+
+
+def coverage_panel(tmp, normal):
+    root = tmp / "cov_demo"
+    folder = root / "sch/demo"
+    folder.mkdir(parents=True)
+    (root / "demo.eprj3").write_bytes(b"{}")
+    lines = []
+    for i, kind in enumerate("DOCHEAD META COMPONENT PREFERENCE TABLE DIMENSION FUTURE_UNKNOWN_REC".split()):
+        header = dict(type=kind, id=str(i), ticket=i+1)
+        data = dict(docType="SCH_PAGE", uuid="demo") if i == 0 else dict(x=0, y=0, name=kind)
+        lines.append(json.dumps(header) + "||" + json.dumps(data) + "|")
+    (folder / "1.esch2").write_bytes("\n".join(lines).encode())
+    demo = parse_eprj3_project(root)["parse_coverage"]
+    require(demo["ignored_metadata_count"] == 3 and demo["unhandled_record_count"] == 1 and
+            demo["unhandled_record_types"] == ["FUTURE_UNKNOWN_REC"], "Check coverage fixture")
+    body = ""
+    for name, c in (("样例 01", normal), ("混合日志", demo)):
+        metadata = c["ignored_metadata_count"]
+        unknown = c["unhandled_record_count"]
+        core = c["parsed_records"] - metadata - unknown
+        body += f'''<p><b>{name}</b> · {escape(c["summary_zh"])}</p><div class="three">
+<div class="inset">已消费（核心图元记录）<br><b>{core}</b></div>
+<div class="inset">已知非电气元数据<br>ignored_metadata_count = {metadata}</div>
+<div class="inset">未知类型与告警跳过<br>unhandled_record_count = {unknown}
+<br>unhandled_record_types = {escape("、".join(c["unhandled_record_types"]) or "无")}
+<br>warning_skipped_lines = {c["warning_skipped_lines"]}</div></div>'''
+    return f'<article>{title("parse_coverage · 两层透明度")}{body}<p>覆盖率 100% 不授予通电许可。</p></article>'
+
+
+def gate_panel(tmp):
+    board = EXAMPLES / "01_normal_stm32_board"
+    ready = run_agent_gate(board, tmp / "gate_s2_ready", "S2_SCH")
+    require(ready["decision"] == "READY_FOR_NEXT_STAGE" and ready["all_requested_checks_passed"] is True
+            and ready["skipped_checks"], "Check S2 boundary")
+    snapshot = save_json(tmp, "missing", dict(diagnostics=dict(issues=[]), target_compile=dict(status="toolchain_missing")))
+    missing = run_agent_gate(snapshot, tmp / "gate_missing", "S2_SCH", target_compile=True)
+    target = missing["check_statuses"]["target_compile"]
+    require(missing["decision"] == "BLOCKED_INCOMPLETE" and target == "UNAVAILABLE" and
+            missing["all_requested_checks_passed"] is False, "CASE-007")
+    native = run_agent_gate(EXAMPLES / "04_pcb_layout_demo", tmp / "gate_native_unknown", "S4_PCB",
+                            native_report=save_json(tmp, "native", dict(detailedDrc=None)), native_kind="drc")
+    require(native["check_statuses"]["native_drc"] == "UNKNOWN" and
+            native["decision"] == "BLOCKED_INCOMPLETE" and
+            native["decision_reasons"][0] == "native_drc UNKNOWN", "Check malformed DRC")
+    legend = "".join(status_chip(s, label) for s, label in zip(CHECK_STATUSES, ("通过", "失败", "跳过", "不可用", "未知")))
+    stages = switcher("Agent Gate · 反刷绿与证据监督", [
+        ("gate-ready", "S2_SCH · 阶段放行", stage_view(ready, "放行仅覆盖已请求项，SKIPPED 项未执行，不等于整板签核。")),
+        ("gate-missing", "CASE-007 · 工具链缺失", stage_view(missing, "S2_SCH 请求了目标编译，缺少交叉工具链时必须补证。")),
+        ("gate-native", "S4_PCB · 畸形原生回包", stage_view(native, "样例 04 传入 detailedDrc 为 null 的畸形回包时直接标记 native_drc UNKNOWN 并阻断。防止上游脚本误读原生数组导致假通过，不归咎于原生 DRC 引擎。")),
+    ], f'<p>切换场景，查看构建时 agent-gate 的实际决策和未执行项。</p><div class="chips">{legend}</div>')
+    swap, delete, rename = key_cases(tmp)
+    contrast = (key_card("CASE-010 · KEY1↔KEY3 映射互换", swap) +
+                key_card("CASE-012 · KEY1→KEY_LEFT 纯改名", rename))
+    outcome, stale = stale_case(tmp)
+    analysis = analyze_project(board)
+    baseline = evaluate_requirements(extract_requirements_draft(analysis), analysis)
+    require(baseline["status"] == "PASS_WITH_MANUAL_PENDING" and not baseline["regressed"] and
+            swap["requirements_check"]["status"] == "FAIL", "Check 2A baseline")
+    requirements = switcher("2A · 原始需求清单核对", [
+        ("req-normal", "样例 01 · 正常基线", requirement_view(baseline)),
+        ("req-swap", "CASE-010 · 接口退化", requirement_view(swap["requirements_check"])),
+        ("req-delete", "CASE-011 · 删除器件", requirement_view(delete["requirements_check"])),
+    ])
+    cases = diagnostic_cases() + [
+        ("缺失交叉工具链", f'target_compile={target} · all_requested_checks_passed={json.dumps(missing["all_requested_checks_passed"])}', "编译"),
+        ("跳过 PCB 深检", convergence_case(tmp, None), "收敛"),
+        ("放宽电源线宽阈值", convergence_case(tmp, 8), "收敛"),
+        ("KEY1↔KEY3 映射互换", swap["decision"] + " / " + swap["requirements_check"]["regressed"][0]["code"], "需求"),
+        ("删除器件 K1", "has_functional_regression=" + json.dumps(delete["has_functional_regression"]) +
+         " / " + delete["requirements_check"]["regressed"][0]["code"], "需求"),
+        ("KEY1→KEY_LEFT 纯改名", rename["decision"] + " · 0 误报", "端点"),
+        ("过期证据报告", outcome, "证据绑定"),
+    ]
+    rows = [(f"CASE-{i:03}", *case) for i, case in enumerate(cases, 1)]
+    registry = table(["编号", "场景", "构建期实测", "防线"], rows, "registry")
+    return (stages + f'<div class="split">{contrast}</div>' + stale + requirements +
+            coverage_panel(tmp, analysis["parse_coverage"]) +
+            f'<article>{title("永久故障考题一览", "<samp>CASE-001–013</samp>")}{registry}</article>')
+
+
+INTRO = """<div class="intro">
+<h2>上游 AI 设计与返工，确定性工具查问题、核证据，用户最终拍板。</h2>
+<div class="warning">草稿可生成与检查清零均不代表通电放行。</div>
+<div class="four">
+<div><b>PinBridge Core</b>确定性裁判，查真实网表、L4 引脚约束、8+4 项图面与固件一致性。</div>
+<div><b>Agent Gate</b>监督验收证据，用阶段门禁、指纹防伪和需求保持检查拦截功能退化。</div>
+<div><b>上游 AI / 编辑器</b>画原理图、布 PCB，按脱敏返工单逐项修改。</div>
+<div><b>用户</b>决定 P1 取舍，复核原厂手册，掌握实板通电最终决定权。</div>
+</div>
+<div class="three">
+<div><b>① 不配 API 直接查板</b>新手首选本地网页工作台、Windows 免装便携包或嘉立创专业版扩展。导入 .eprj3 / .epro2 体检、看图、导出返工单。</div>
+<div><b>② 编程助手接入 Skill 与 Agent Gate</b>在 Codex / Gemini / Claude Code / Grok Build 挂载 AGENTS.md + SKILL.md 或 stdio MCP，闭环验收，防止刷绿。</div>
+<div><b>③ 多厂商按量 API</b>开发者进阶选项。按需配置授权按量端点或运行 benchmarks。</div>
+</div>
+<div class="actions"><button class="primary" data-jump-tab="tab-gate">体验 Agent Gate ↓</button>
+<button data-jump-tab="tab-evidence">实证与边界 ↓</button>
+<button data-jump-tab="tab-normal" data-anchor="mcp">开发者进阶 · MCP ↓</button></div></div>"""
+
+
+def boundaries():
+    bars = "".join(f'<div class="bar">{label} <b>{percent}%</b><i style="width:{percent}%"></i></div>'
+                   for label, percent in (("Core 准确性、解析覆盖与真实故障回归", 40),
+                                          ("扩展、工作台及首次使用体验", 30),
+                                          ("编程助手接入与 A-B-C 对照实验", 20),
+                                          ("Agent 验收决策逻辑", 10)))
+    return f"""<article id="boundaries">{title("项目边界、明确不做与公开路线图")}
+<div class="split"><div class="inset"><b>长期投入配比</b>{bars}
+<p>对照实验计划按组增加能力。A 组使用官方 CLI，B 组增加 Core，C 组在 B 组基础上增加 Agent Gate。</p></div>
+<div class="inset"><b>明确不做与暂缓冻结清单</b>
+<p>不自研画板工具替代上游编辑器，不替代原厂原生 ERC/DRC 或 3D/SPICE 仿真。</p>
+<p>暂缓自建多模型调度平台、复杂 API 专属平台与非核心仿真能力。</p>
+<strong class="warning">工具 0 报错、编译通过、指纹一致或覆盖率 100% 均不授予通电许可。</strong></div>
+<div class="inset"><b>三层验证分账</b>
+<p>设计层 · 离线网表与拓扑、25 家族 L4、8+4 图面检查。16 块开源大板 17 入口零崩溃。</p>
+<p>编译层 · generic / stc51 宿主 SDCC，STM32F103 / CH32V203 L5 交叉编译链接，ESP32-C3 L5-compile 对象编译，均未实板烧录。</p>
+<p>实测层 · 仅 STC89C52RC 历史现成旧样板完成 L6 烧录、串口按键 3/3、I²C 探测 0x3C ACK 及原固件恢复。近期新设计均未打样通电。</p></div>
+<div class="inset"><b>多模型三笔账</b>
+<p>路径 A（标准按量 API）· 6 家研发厂商，9/9 首轮通过。</p>
+<p>路径 B（编程宿主交互式验证）· 9 款独立宿主验证（含 Grok Build / Grok 4.7），均不并入路径 A。</p>
+<p>内置适配模板 · 覆盖 11 家厂商，CLI bench --list-providers 列出 12 个提供方 ID。</p></div></div></article>"""
+
+
 def page(tmp):
     readme = read(ROOT / "README.md")
     snapshot = re.search(r"(\d+) 个模块、(\d+) 项单测", readme)
@@ -860,10 +1214,11 @@ def page(tmp):
     tabs = [
         ("normal", "正常板体检", "M5 5h14v14H5z M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 9h6v6H9z",
          normal_board(tmp)),
+        ("gate", "Agent Gate", "M12 2L3 6v6q1 7 9 10q8-3 9-10V6z M7 12l3 3 7-7", gate_panel(tmp)),
         ("fault", "故障阻断", "M12 2l9 4v6q-1 7-9 10Q4 19 3 12V6z M12 8v5m0 3v.5", faulty_board(tmp, pcb_brief)),
         ("revision", "改版 Diff", "M6 4v16m0-8q12 1 12-6M3 6l3-3 3 3M15 8l3-3 3 3", revision()),
         ("pcb", "PCB 定位", "M3 3h18v18H3zM3 9h6v6h6v6M15 3v6h6M8 8h2v2H8z", layout(pcb)),
-        ("evidence", "实证评测", "M3 3v18h18M8 16v-5m5 5V5m5 11V8", evidence(readme)),
+        ("evidence", "实证与边界", "M3 3v18h18M8 16v-5m5 5V5m5 11V8", boundaries() + evidence(readme)),
     ]
     buttons, panels = [], []
     for index, (name, label, icon, content) in enumerate(tabs):
@@ -890,7 +1245,7 @@ aria-selected="{str(index == 0).lower()}" tabindex="{-1 if index else 0}">
 <div class="credit">个人独立开源参赛作品（MIT）· 非嘉立创/EasyEDA 官方出品</div>
 <div class="mode"><i></i>在线只读交互展台 · 零安装体验</div>
 <a class="quick" href="#quickstart">快速上手 ↓</a></div></header>
-<main><nav role="tablist" aria-label="交互样例">{"".join(buttons)}</nav>
+<main>{INTRO}<nav role="tablist" aria-label="交互样例">{"".join(buttons)}</nav>
 {"".join(panels)}</main>
 <footer><div class="actions"><a class="primary" href="{REPO}/releases/latest">Windows 免装便携包 · 11.3 MB ↗</a>
 <a href="{REPO}/blob/main/docs/KNOWN_LIMITATIONS.md">已知限制 ↗</a>
@@ -906,6 +1261,7 @@ aria-selected="{str(index == 0).lower()}" tabindex="{-1 if index else 0}">
 <p>v0.3.2 开发快照 · 接口审计、收敛追踪、证据绑定与离线 HTML 签核报告 · topology/、web/services/、firmware/、web/static/app*.js（9 模块）</p>
 <p>6 套公开样例 · {snapshot[1]} 个模块 · {snapshot[2]} 项单测 · 离线原理图 SVG 渲染 · pinbridge doctor · Diff 6 桶统计 · L4 规则库覆盖 {len(list_supported_l4_profiles())} 个 MCU 家族/子系</p>
 <p>运行 <code>analyze --compact --json</code> 可查看与 MCP 一致的 <code>l4_summary</code>。引脚复用与耐压请按具体料号复核。</p>
+<p>v0.3.2 升级版 6 Tab 展台 · 集成 Agent Gate / 证据指纹防伪 / 2A 需求核对 / parse_coverage / CASE-001–013 实时展示</p>
 <p>本页展示公开样例的构建快照，交互全部在浏览器内完成。外部链接需联网。</p></footer>
 <div id="notice" role="status" hidden></div>
 <script>{JS}</script></body></html>

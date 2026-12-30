@@ -67,7 +67,7 @@ Core（确定性裁判）执行离线规则。Agent 中间层由 `src/pinbridge_
 
 ### 6.1 Python 运行环境与标准测试命令
 - **Python 运行环境**：零第三方依赖（见 [pyproject.toml](pyproject.toml)，`dependencies = []`、`requires-python >= 3.10`）；测试统一使用标准库 `unittest`（未依赖 `pytest`），直接通过 `python`（Linux/macOS 可用 `python3`）配合 `PYTHONPATH` 运行。
-- 在主仓库或 Worktree 根目录执行**全量单测**。当前 46 个模块共 1031 项单测，验收要求 **`1031/1031`**。Pages 展台构建时从 README 速览表读取全量回归计数。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
+- 在主仓库或 Worktree 根目录执行**全量单测**。当前 46 个模块共 1036 项单测，验收要求 **`1036/1036`**。Pages 展台构建时从 README 速览表读取全量回归计数。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
   ```powershell
   $env:PYTHONPATH = "$PWD\src"
   python -m unittest discover -s tests -p "test_*.py" -v
@@ -88,7 +88,7 @@ Core（确定性裁判）执行离线规则。Agent 中间层由 `src/pinbridge_
   - PCB 布局检查与 SVG 渲染回归：`python -m unittest discover -s tests -p "test_pcb_layout.py" -v`
   - 工作台前端结构回归用 `python -m unittest discover -s tests -p "test_web_frontend_structure.py" -v`（8 项），覆盖脚本加载、DOM 钩子、命名空间、语法和打包。
   - 网页工作台接口回归：`python -m unittest discover -s tests -p "test_web_server.py" -v`
-  - 主控引脚连接预演用 `python -m unittest discover -s tests -p "test_pinout_preview.py" -v`，展台用 `python -m unittest discover -s tests -p "test_pages_demo.py" -v`（23 项），真实开源大板离线合成回归用 `python -m unittest discover -s tests -p "test_real_board_regressions.py" -v`（对应脱敏实测账本见 `docs/open_hardware_validation.md`）。
+  - 主控引脚连接预演用 `python -m unittest discover -s tests -p "test_pinout_preview.py" -v`，展台用 `python -m unittest discover -s tests -p "test_pages_demo.py" -v`（28 项），真实开源大板离线合成回归用 `python -m unittest discover -s tests -p "test_real_board_regressions.py" -v`（对应脱敏实测账本见 `docs/open_hardware_validation.md`）。
 
 ### 6.2 核心模块职责地图
 - **工程解析器**：
@@ -122,7 +122,7 @@ Core（确定性裁判）执行离线规则。Agent 中间层由 `src/pinbridge_
   - `src/pinbridge_eda/web/`：`server.py`、`service.py`（兼容门面）、`services/`（Wave 1 模块化工作台服务子包：`environment.py` / `models_store.py` / `analysis_pcb.py` / `firmware_pipeline.py` / `export_diff_bridge.py` / `_facade_deps.py`）、`storage.py` 及 `static/` 零依赖本地网页工作台
   - 工作台前端零构建，共 9 个脚本模块，`web/static/` 下的经典脚本平铺存放，每个文件少于 1,000 行。`index.html` 依次加载 `app_core.js`、`app_svg.js`、`app_check.js`、`app_code.js`、`app_diff_layout.js`、`app_models.js`、`app_actions.js`、`app_report.js` 和启动入口 `app.js`。各脚本用独立 IIFE 封装，通过 `window.PinBridgeUI`（`PB`）共享状态和函数。
 - **轻量化交付外壳**：
-  - `python scripts/build_pages_demo.py` 从公开样例与脱敏账本重建零 CDN 展台 `site/index.html`（UTF-8、LF）。5 个标签页内可切换复制 02/04 返工单，查看 8 项 PCB 深度体检、4 项原理图图面检查和 16 块宽松许可开源大板的 17 行实测表。
+  - `python scripts/build_pages_demo.py` 从公开样例与脱敏账本重建零 CDN 展台 `site/index.html`（UTF-8、LF）。6 个标签页（含 Agent Gate）内可切换复制 02/04 返工单，查看 8 项 PCB 深度体检、4 项原理图图面检查和 16 块宽松许可开源大板的 17 行实测表。
   - `packaging/`：Windows 免安装便携包构建脚本（基于官方 Python Embeddable Package，含 `PinBridge_Workbench.bat`、`pinbridge-mcp.bat`、`smoke_test_portable.ps1` 与 `SHA256SUMS.txt`）
   - [嘉立创扩展广场 · PinBridge-EDA](https://jlc-ext.com/item/eda_wlpvltbk/pinbridge-eda-bridge)。`extensions/easyeda-pro/` 保留独立 ES Module 桥接与 MCP 模板。扩展包由 `extension.json`、`dist/index.js`、`iframe/index.html`、`images/`（512×512 PNG 与 SVG）、演示图片、许可与说明文档组成（共 12 项白名单）。`createEasyEdaHostAdapter` 默认按官方公开 `eda.*` API 严格探测降级，显式 `options.hostAdapter` 优先，禁止猜测私有 API。用 `python extensions/easyeda-pro/pack_eext.py --check-only --json` 离线预检，发行包用 `--out` 写到仓外，严禁提交 `.eext`。
 - **报告 Schema 与契约定义位置**：
@@ -159,7 +159,7 @@ Core（确定性裁判）执行离线规则。Agent 中间层由 `src/pinbridge_
 - **收敛复核**。`convergence` 将跳过 PCB 检查后消失的问题列入 `unverified`，不计为已解决。已执行的深检被跳过，或放宽间距、电源线宽、信号线宽阈值后原告警未按原标准复核时，即使末轮为零也不判收敛。恢复检查并按原标准或更严标准清零后可重新收敛。
 - **色标与拼写**。`NET_TYPO_SUSPECT` 仅在 `_`、`-` 等分隔边界上恰有一段不同、该段两侧均为 `{R, G, B, W, Y}` 中的单字母且两网各连至少 2 脚时豁免色标变体。保留 `LED_CTRL`/`LED_CRTL`、`LED_RED`/`LED_RDE`、`LED_ON`/`LED_NO` 和单脚悬空的 `LED_R`/`LED_G` 告警。
 
-**验证范围**。宿主机回归包含 46 个模块共 1031 项单测（验收目标 `1031/1031`）。路径 A 按量 API 实测 6 家，首轮 9/9。路径 B 的 Agent 宿主实测 9 款独立留证，不并入路径 A。内置适配模板覆盖 11 家，CLI `bench --list-providers` 列出 12 个提供方 ID。
+**验证范围**。宿主机回归包含 46 个模块共 1036 项单测（验收目标 `1036/1036`）。路径 A 按量 API 实测 6 家，首轮 9/9。路径 B 的 Agent 宿主实测 9 款独立留证，不并入路径 A。内置适配模板覆盖 11 家，CLI `bench --list-providers` 列出 12 个提供方 ID。
 
 四端零门槛交付（GitHub / PyPI / 零 CDN 在线展台 / 嘉立创扩展广场）+ Windows 免装便携包 + 演示视频。
 

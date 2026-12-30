@@ -42,6 +42,7 @@ class PagesDemoTests(unittest.TestCase):
     def test_repeat_build_matches_committed_site(self):
         self.assertEqual(self.outputs[0], self.outputs[1])
         self.assertNotIn(b"\r", self.outputs[0])
+        self.assertEqual(self.outputs[0], (SITE / "index.html").read_bytes())
         self.assertEqual([p.name for p in SITE.iterdir()], ["index.html"])
         self.assertEqual(self.page, (SITE / "index.html").read_text(encoding="utf-8"))
 
@@ -77,11 +78,17 @@ class PagesDemoTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_tabs_and_targets(self):
-        self.assertEqual(self.page.count('role="tab"'), 5)
-        self.assertEqual(self.page.count('role="tabpanel"'), 5)
+        self.assertEqual(self.page.count("<table"), self.page.count('<div class="scroll"><table'))
+        self.assertEqual(self.page.count('role="tab"'), 6)
+        self.assertEqual(self.page.count('role="tabpanel"'), 6)
+        tabs = re.findall(r'id="tab-([\w-]+)" role="tab" aria-controls="\1"', self.page)
+        self.assertEqual(tabs, ["normal", "gate", "fault", "revision", "pcb", "evidence"])
+        self.assertEqual(re.findall(r'data-jump-tab="([^"]+)"', self.page),
+                         ["tab-gate", "tab-evidence", "tab-normal"])
+        self.assertNotRegex(self.page, r"(?i)<[^>]+\son\w+\s*=")
         ids = re.findall(r' id="([^"]+)"', self.page)
         self.assertEqual(len(ids), len(set(ids)))
-        for target in re.findall(r'(?:aria-controls|data-copy|data-view)="([^"]+)"', self.page):
+        for target in re.findall(r'(?:aria-controls|data-copy|data-view|data-jump-tab|data-anchor)="([^"]+)"', self.page):
             self.assertIn(target, ids)
         for label in ("个人独立开源参赛作品（MIT）· 非嘉立创/EasyEDA 官方出品",
                       "在线只读交互展台 · 零安装体验", "11.3 MB", "/releases/latest"):
@@ -92,6 +99,79 @@ class PagesDemoTests(unittest.TestCase):
         self.assertEqual(self.page.count(commands[0]), 1)
         self.assertIn('href="#quickstart"', self.page)
         self.assertIn('id="quickstart"', self.page)
+
+    def test_intro_roles_and_onboarding_order(self):
+        intro = self.page.split("<main>")[1].split("<nav")[0]
+        for role in ("PinBridge Core", "Agent Gate", "上游 AI / 编辑器", "用户"):
+            self.assertIn(f"<b>{role}</b>", intro)
+        first, second, third = [intro.index(label) for label in (
+            "① 不配 API 直接查板", "② 编程助手接入 Skill 与 Agent Gate", "③ 多厂商按量 API")]
+        self.assertLess(first, second)
+        self.assertLess(second, third)
+        self.assertIn("本地网页工作台", intro[first:second])
+        self.assertIn("stdio MCP", intro[second:third])
+        self.assertIn('data-anchor="mcp"', intro)
+        self.assertIn("开发者进阶 · MCP 与按量 API 接入", self.page)
+        self.assertIn("草稿可生成与检查清零均不代表通电放行", intro)
+
+    def test_agent_gate_badges_and_decisions(self):
+        gate = self.page.split('id="gate"')[1].split("</article>")[0]
+        for state in ("PASS", "FAIL", "SKIPPED", "UNAVAILABLE", "UNKNOWN"):
+            self.assertIn(f'class="chip {state}"', gate)
+        self.assertIn("CASE-007", gate)
+        ready, rest = gate.split('id="gate-ready"')[1].split('id="gate-missing"')
+        missing, native = rest.split('id="gate-native"')
+        for token in ("READY_FOR_NEXT_STAGE", "SKIPPED · 未执行", "native_erc", "native_drc",
+                      "all_requested_checks_passed=true", "不等于整板签核"):
+            self.assertIn(token, ready)
+        for view, state in ((missing, "UNAVAILABLE"), (native, "UNKNOWN")):
+            self.assertIn("BLOCKED_INCOMPLETE", view)
+            self.assertIn(f'class="chip {state}"', view)
+            self.assertIn("all_requested_checks_passed=false", view)
+        self.assertIn("不归咎于原生 DRC 引擎", native)
+        self.assertIn("native_drc · UNKNOWN", native)
+        self.assertIn("native_drc UNKNOWN", native)
+
+    def test_agent_gate_swap_vs_rename_and_stale_evidence(self):
+        gate = self.page.split('id="gate"')[1].split("</section>")[0]
+        for label, tokens in (
+            ("KEY1↔KEY3", ("FUNCTIONAL_REGRESSION_HOLD", "REQ_INTERFACE_SWAPPED", "静态问题 0")),
+            ("KEY1→KEY_LEFT", ("READY_FOR_NEXT_STAGE", "0 误报", "改名为 KEY_LEFT，端点保持")),
+            ("CASE-013", ("STALE_EVIDENCE", "MUST_FIX_P0", "demo.eprj3", "evidence_binding=FAIL",
+                          "静态 P0 0 → 有效 P0 1")),
+        ):
+            card = gate.split(label, 1)[1].split("</article>")[0]
+            for token in tokens:
+                self.assertIn(token, card)
+        digests = re.findall(r"<code>([a-f0-9]{12})</code>", gate)
+        self.assertEqual(len(set(digests)), 2)
+
+    def test_requirements_four_states_coverage_and_fault_registry(self):
+        gate = self.page.split('id="gate"')[1].split("</section>")[0]
+        for token in ("2A", "PASS_WITH_MANUAL_PENDING", "退化 0", "verified", "regressed",
+                      "pending_manual", "pending_hardware", "REQ_COMPONENT_MISSING", "parse_coverage",
+                      "ignored_metadata_count = 3", "FUTURE_UNKNOWN_REC", "unhandled_record_count = 1",
+                      "warning_skipped_lines", "覆盖率 100% 不授予通电许可"):
+            self.assertIn(token, gate)
+        registry = gate.split('<table class="registry">')[1].split("</table>")[0]
+        self.assertEqual(re.findall(r"<td>(CASE-\d+)</td>", registry), [f"CASE-{i:03}" for i in range(1, 14)])
+        for token in ("IC_POWER_PIN_UNCONNECTED", "SCH_LABEL_OVERLAP", "PCB_UNROUTED_NET",
+                      "PCB_CLEARANCE_RISK", "NET_TYPO_SUSPECT", "PCB_NPTH_COPPER_INTRUSION",
+                      "target_compile=UNAVAILABLE", "pcb_deep_check_skipped", "has_threshold_relaxation=true",
+                      "REQ_INTERFACE_SWAPPED", "REQ_COMPONENT_MISSING", "READY_FOR_NEXT_STAGE", "STALE_EVIDENCE"):
+            self.assertIn(token, registry)
+
+    def test_boundaries_roadmap_and_no_unverified_rankings(self):
+        card = self.page.split('id="evidence"')[1].split("</article>")[0]
+        for token in ("40%", "30%", "20%", "10%", "冻结清单", "多模型调度平台", "3D/SPICE",
+                      "设计层", "编译层", "实测层", "0x3C ACK", "近期新设计均未打样通电",
+                      "6 家研发厂商", "9/9", "路径 B", "9 款独立宿主", "含 Grok Build / Grok 4.7",
+                      "内置适配模板", "11 家厂商", "12 个提供方 ID"):
+            self.assertIn(token, card)
+        for token in ("OhmWatch", "EPRJ3 Doctor", "Litz", "ReSpin", "JLC-DFM-Agent", "并列第 1", "排第 4", "88 分"):
+            self.assertNotIn(token, html.unescape(self.page))
+        self.assertNotIn("待下轮文档同步入档", self.page)
+        self.assertIn("v0.3.2 升级版 6 Tab 展台 · 集成 Agent Gate / 证据指纹防伪 / 2A 需求核对 / parse_coverage / CASE-001–013 实时展示", self.page)
 
     def test_normal_board_and_five_adapters(self):
         self.assertIn("14/14", self.page)
@@ -210,8 +290,9 @@ class PagesDemoTests(unittest.TestCase):
                       "topology/", "web/services/", "firmware/", "web/static/app*.js", "9 模块",
                       "46 个模块", "6 套公开样例", "离线原理图 SVG 渲染", "L4"):
             self.assertIn(token, footer)
-        self.assertIn("1031 项单测", footer)
+        self.assertIn("1036 项单测", footer)
         self.assertIn("v0.3.2", footer)
+        self.assertIn("证据绑定", footer)
         self.assertIn("25 个 MCU 家族/子系", footer)
         self.assertNotRegex(footer, r"\b(?:708|732|757)\b")
 
@@ -294,12 +375,14 @@ class PagesDemoTests(unittest.TestCase):
             self.assertIn(token, self.page)
         bodies = re.findall(r'<table class="bench">.*?<tbody>(.*?)</tbody>', self.page, re.S)
         self.assertEqual([b.count("<tr>") for b in bodies], [9, 9])
+        headers = re.findall(r'<table class="bench"><thead>(.*?)</thead>', self.page, re.S)
+        self.assertIn("02 / 门禁阻断", headers[1])
         for model in (
             "GPT-6.3-Astra (Medium)",
             "Claude Opus 5.5 (Medium)",
+            "Grok 4.7",
             "MiniMax-M4",
             "腾讯混元 4（Tencent Hunyuan 4）",
-            "Grok 4.7",
         ):
             self.assertIn(model, bodies[1])
         self.assertNotIn("<td>GPT-6</td>", bodies[1])

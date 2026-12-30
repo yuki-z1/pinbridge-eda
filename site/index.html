@@ -23,7 +23,32 @@ header>div{min-height:80px}
 #quickstart{scroll-margin-top:16px}
 i{display:inline-block;width:8px;height:8px;border-radius:50%;background:currentColor;box-shadow:0 0 12px #63ebc277}
 .mode i{margin-right:9px}
-nav{display:grid;grid-template-columns:repeat(5,1fr);margin:18px 0 22px;border-bottom:1px solid var(--line)}
+.intro{padding-top:12px}
+.intro h2{font-size:clamp(20px,2vw,28px);margin-bottom:4px}
+.four,.three{display:grid;gap:12px;margin:16px 0;grid-template-columns:repeat(4,minmax(0,1fr));font-size:14px}
+.three{grid-template-columns:repeat(3,minmax(0,1fr))}
+.intro .four>div,.intro .three>div{color:var(--muted);padding:12px 14px}
+.intro .four>div{background:var(--panel);border:1px solid var(--line);border-radius:10px}
+.intro .three>div{border-left:2px solid var(--line);padding-block:2px}
+.intro b{display:block;margin-bottom:4px;color:var(--text);font-size:15px}
+.intro .four b,.PASS,.bar b{color:var(--green)}
+.intro button{padding:7px 12px;font-size:14px}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0}
+span.chip{font:13px/1.5 var(--mono);padding:5px 9px;border-radius:6px;background:var(--bg)}
+.FAIL{color:#ff8a97}.chip.FAIL{background:#371c2b}
+.chip.SKIPPED{color:#79c0ff;background:#13263a}
+.UNAVAILABLE,.warning{color:var(--amber)}
+.chip.UNKNOWN{color:#b8a5ff;background:#241f3a}
+.registry{min-width:750px}
+.registry td:first-child,.registry td:last-child{white-space:nowrap}
+#gate .options{margin:16px 0}
+#gate .inset.FAIL{background:#371c2b}
+#gate .four small{display:inline-block;margin-bottom:6px}
+.registry td:nth-child(3){font:14px var(--mono)}
+.bar{margin-top:14px;border-bottom:1px solid var(--line)}
+.bar b{float:right}
+.bar i{display:block;height:5px;border-radius:4px;background:var(--green);margin-top:6px}
+nav{display:grid;grid-template-columns:repeat(6, 1fr);margin:18px 0 22px;border-bottom:1px solid var(--line)}
 button,a{cursor:pointer;font:inherit;text-decoration:none}
 button,.primary{display:inline-flex;align-items:center;justify-content:center;gap:9px;padding:9px 17px;
  border:1px solid #34485e;color:#d9e8f8;background:#172536;border-radius:7px;font-size:14px;font-weight:600}
@@ -56,7 +81,7 @@ article>p:last-child{margin-bottom:0}
 .warning,.manual_check,.caution,.badge{color:var(--amber)}
 .actions,.options{flex-wrap:wrap}
 .diagram{text-align:center;background:radial-gradient(#3c566a57 1px,transparent 1px) 0 0/17px 17px}
-.chip{display:block;width:100%;font:600 15px var(--mono)}
+svg.chip{display:block;width:100%;font:600 15px var(--mono)}
 .copy:before{content:"";width:10px;height:12px;border:1.5px solid;border-radius:2px;box-shadow:-3px -3px 0 -1px #172536,-3px -3px 0 0 currentColor}
 .scroll,pre{min-width:0;max-width:100%;overflow:auto;scrollbar-color:#43576c #0b131e}
 .pinout-stats{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}
@@ -120,9 +145,10 @@ li p{margin:4px 0}
 .deep figure svg{display:block;width:100%;max-height:340px}
 .deep figcaption{text-align:center;color:var(--muted);font-size:13px;margin-top:8px}
 .deep strong{color:#ffa4af}
-.deep-rules{min-width:580px}
+.deep-rules{min-width:640px}
 .deep-rules td{padding-block:13px}
 .deep-rules td:nth-child(2),.hardware td:nth-child(2){font:13px/1.55 var(--mono);color:#b3d7ff}
+.deep-rules td:nth-child(2){white-space:nowrap}
 .deep-rules td:nth-child(n+3){font:bold 14px var(--mono);white-space:nowrap}
 .deep-rules td:last-child{text-align:center}
 .deep-rules tbody tr:first-child{color:#ffa4af;background:#2a1e2c}
@@ -185,8 +211,11 @@ footer .row{margin-top:20px}
  .mode,.credit,.eyebrow,.eyebrow span,small,samp{font-size:12px}
  .mode i{display:none}
  .eyebrow{flex-wrap:wrap;gap:6px}
- nav{margin:10px 0 14px}
- nav button{font-size:12px}
+ nav{margin:10px 0 14px;grid-template-columns:repeat(3, 1fr)}
+ nav button{font-size:13px}
+ .four{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+ .three{grid-template-columns:minmax(0,1fr)}
+ .intro .four>div{padding:10px;font-size:13px}
  article,.hero{padding:15px;border-radius:10px}
  .stats{justify-content:space-between;margin:12px 0}
  .stats b{font-size:24px}
@@ -223,9 +252,27 @@ footer .row{margin-top:20px}
 <div class="credit">个人独立开源参赛作品（MIT）· 非嘉立创/EasyEDA 官方出品</div>
 <div class="mode"><i></i>在线只读交互展台 · 零安装体验</div>
 <a class="quick" href="#quickstart">快速上手 ↓</a></div></header>
-<main><nav role="tablist" aria-label="交互样例"><button id="tab-normal" role="tab" aria-controls="normal"
+<main><div class="intro">
+<h2>上游 AI 设计与返工，确定性工具查问题、核证据，用户最终拍板。</h2>
+<div class="warning">草稿可生成与检查清零均不代表通电放行。</div>
+<div class="four">
+<div><b>PinBridge Core</b>确定性裁判，查真实网表、L4 引脚约束、8+4 项图面与固件一致性。</div>
+<div><b>Agent Gate</b>监督验收证据，用阶段门禁、指纹防伪和需求保持检查拦截功能退化。</div>
+<div><b>上游 AI / 编辑器</b>画原理图、布 PCB，按脱敏返工单逐项修改。</div>
+<div><b>用户</b>决定 P1 取舍，复核原厂手册，掌握实板通电最终决定权。</div>
+</div>
+<div class="three">
+<div><b>① 不配 API 直接查板</b>新手首选本地网页工作台、Windows 免装便携包或嘉立创专业版扩展。导入 .eprj3 / .epro2 体检、看图、导出返工单。</div>
+<div><b>② 编程助手接入 Skill 与 Agent Gate</b>在 Codex / Gemini / Claude Code / Grok Build 挂载 AGENTS.md + SKILL.md 或 stdio MCP，闭环验收，防止刷绿。</div>
+<div><b>③ 多厂商按量 API</b>开发者进阶选项。按需配置授权按量端点或运行 benchmarks。</div>
+</div>
+<div class="actions"><button class="primary" data-jump-tab="tab-gate">体验 Agent Gate ↓</button>
+<button data-jump-tab="tab-evidence">实证与边界 ↓</button>
+<button data-jump-tab="tab-normal" data-anchor="mcp">开发者进阶 · MCP ↓</button></div></div><nav role="tablist" aria-label="交互样例"><button id="tab-normal" role="tab" aria-controls="normal"
 aria-selected="true" tabindex="0">
-<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5h14v14H5z M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 9h6v6H9z"/></svg>正常板体检</button><button id="tab-fault" role="tab" aria-controls="fault"
+<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5h14v14H5z M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 9h6v6H9z"/></svg>正常板体检</button><button id="tab-gate" role="tab" aria-controls="gate"
+aria-selected="false" tabindex="-1">
+<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2L3 6v6q1 7 9 10q8-3 9-10V6z M7 12l3 3 7-7"/></svg>Agent Gate</button><button id="tab-fault" role="tab" aria-controls="fault"
 aria-selected="false" tabindex="-1">
 <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2l9 4v6q-1 7-9 10Q4 19 3 12V6z M12 8v5m0 3v.5"/></svg>故障阻断</button><button id="tab-revision" role="tab" aria-controls="revision"
 aria-selected="false" tabindex="-1">
@@ -233,7 +280,7 @@ aria-selected="false" tabindex="-1">
 aria-selected="false" tabindex="-1">
 <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h18v18H3zM3 9h6v6h6v6M15 3v6h6M8 8h2v2H8z"/></svg>PCB 定位</button><button id="tab-evidence" role="tab" aria-controls="evidence"
 aria-selected="false" tabindex="-1">
-<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3v18h18M8 16v-5m5 5V5m5 11V8"/></svg>实证评测</button></nav>
+<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3v18h18M8 16v-5m5 5V5m5 11V8"/></svg>实证与边界</button></nav>
 <section role="tabpanel" id="normal" aria-labelledby="tab-normal"
 ><article class="hero split"><div>
 <div class="eyebrow"><i></i> 网表一致 <span> / 01_normal_stm32_board</span></div>
@@ -353,14 +400,14 @@ aria-selected="false" tabindex="-1">
 <tr><td>43</td><td>PB7</td><td>I2C1_SDA</td><td>I2C</td><td>GPIO</td></tr>
 <tr><td>44</td><td>BOOT0</td><td>BOOT0</td><td>RESET_BOOT</td><td>专用</td></tr></tbody></table></div>
 <p>专用脚仅保留网表锚点，不执行 GPIO 操作。电源脚与未连接脚不计入覆盖率。</p></article>
-<article><div class="title"><h2>分项可信度矩阵</h2><small>GENERIC · 07</small></div><table class="matrix"><tbody>
+<article><div class="title"><h2>分项可信度矩阵</h2><small>GENERIC · 07</small></div><div class="scroll"><table class="matrix"><tbody>
 <tr><td>网表覆盖</td><td class="pass">通过</td><td>100.0% (14/14)</td></tr>
 <tr><td>GPIO 映射</td><td class="pass">通过</td><td>已核验 10 项 ｜ 冲突 0 项 ｜ 未映射跳过 0 项</td></tr>
 <tr><td>硬件约束 L4</td><td class="pass">通过</td><td>L4 初筛完成：检查 14 脚，冲突 0 项，提醒 0 项（未联网核验原厂数据手册）。</td></tr>
 <tr><td>极性与复用</td><td class="manual_check">待确认</td><td>自动识别 2 ｜ 人工确认 0 ｜ 极性未知 0 ｜ 复用待核验 8</td></tr>
 <tr><td>C 语法检查</td><td class="static">静态通过</td><td>仅列静态检查，不计入目标编译</td></tr>
 <tr><td>目标 SDK 构建</td><td class="not_executed">未执行</td><td>未执行目标 MCU SDK 编译与链接</td></tr>
-<tr><td>实板验证</td><td class="not_executed">未执行</td><td>未执行实物开发板烧录、上电与实测</td></tr></tbody></table>
+<tr><td>实板验证</td><td class="not_executed">未执行</td><td>未执行实物开发板烧录、上电与实测</td></tr></tbody></table></div>
 <p>此板未含 PCB，未执行原生 ERC / DRC。未联网核验原厂数据手册，待人工确认。</p></article></div>
 <article><div class="title"><h2>跨芯片样例 · L4 硬件约束</h2></div>
 <p class="warning"><strong>纯手写 MIT 教学与门禁验证样例，禁止直接打样或通电</strong></p>
@@ -1132,7 +1179,8 @@ int pinbridge_spi_probe(int cs_pin) {
 void pinbridge_delay_ms(unsigned int ms) {
     vTaskDelay(pdMS_TO_TICKS(ms));
 }
-</pre></div></article><article id="mcp"><div class="title"><h2>MCP 接入</h2><button class="copy" data-copy="config">复制 MCP 配置 JSON</button></div>
+</pre></div></article><article id="mcp" tabindex="-1"><div class="title"><h2>开发者进阶 · MCP 与按量 API 接入</h2><button class="copy" data-copy="config">复制 MCP 配置 JSON</button></div>
+<p>MCP 接入使用本地 stdio。需要模型时再配置授权按量 API。自动跑分禁用个人订阅与订阅专属端点。</p>
 <p>将占位符替换为本机 Python 可执行文件和仓库根目录。Windows 路径可用正斜杠。</p>
 <pre id="config" tabindex="0">{
   "mcpServers": {
@@ -1384,7 +1432,51 @@ void pinbridge_delay_ms(unsigned int ms) {
     ]
   }
 }</pre>
-</details></article></section><section role="tabpanel" id="fault" aria-labelledby="tab-fault"
+</details></article></section><section role="tabpanel" id="gate" aria-labelledby="tab-gate"
+hidden><article class="switcher"><div class="title"><h2>Agent Gate · 反刷绿与证据监督</h2></div><p>切换场景，查看构建时 agent-gate 的实际决策和未执行项。</p><div class="chips"><span class="chip PASS">通过 · PASS</span><span class="chip FAIL">失败 · FAIL</span><span class="chip SKIPPED">跳过 · SKIPPED</span><span class="chip UNAVAILABLE">不可用 · UNAVAILABLE</span><span class="chip UNKNOWN">未知 · UNKNOWN</span></div><div class="options"><button data-view="gate-ready" aria-pressed="true">S2_SCH · 阶段放行</button><button data-view="gate-missing" aria-pressed="false">CASE-007 · 工具链缺失</button><button data-view="gate-native" aria-pressed="false">S4_PCB · 畸形原生回包</button></div><div id="gate-ready"><h3 class="PASS">READY_FOR_NEXT_STAGE</h3>
+<div class="chips"><span class="chip PASS">原理图诊断 · PASS</span><span class="chip PASS">L4 引脚约束 · PASS</span><span class="chip SKIPPED">PCB 一致性 · SKIPPED</span><span class="chip SKIPPED">PCB 深度体检 · SKIPPED</span><span class="chip SKIPPED">视觉复核 · SKIPPED</span><span class="chip SKIPPED">引脚网表 · SKIPPED</span><span class="chip SKIPPED">GPIO 映射 · SKIPPED</span><span class="chip SKIPPED">宿主语法 · SKIPPED</span><span class="chip SKIPPED">目标编译 · SKIPPED</span><span class="chip SKIPPED">native_erc · SKIPPED</span><span class="chip SKIPPED">native_drc · SKIPPED</span></div>
+<p>all_requested_checks_passed=true</p>
+<p><b>SKIPPED · 未执行</b>　pcb_consistency、pcb_deep_check、visual_review、pin_netlist、gpio_mapping、host_syntax、target_compile、native_erc、native_drc</p>
+<div class="inset">本阶段已请求项通过，仍有 9 项未执行（SKIPPED：pcb_consistency、pcb_deep_check、visual_review、pin_netlist、gpio_mapping、host_syntax、target_compile、native_erc、native_drc），不构成整板最终签核</div><p>放行仅覆盖已请求项，SKIPPED 项未执行，不等于整板签核。</p></div><div id="gate-missing" hidden><h3 class="FAIL">BLOCKED_INCOMPLETE</h3>
+<div class="chips"><span class="chip PASS">原理图诊断 · PASS</span><span class="chip SKIPPED">L4 引脚约束 · SKIPPED</span><span class="chip SKIPPED">PCB 一致性 · SKIPPED</span><span class="chip SKIPPED">PCB 深度体检 · SKIPPED</span><span class="chip SKIPPED">视觉复核 · SKIPPED</span><span class="chip SKIPPED">引脚网表 · SKIPPED</span><span class="chip SKIPPED">GPIO 映射 · SKIPPED</span><span class="chip SKIPPED">宿主语法 · SKIPPED</span><span class="chip UNAVAILABLE">目标编译 · UNAVAILABLE</span><span class="chip SKIPPED">native_erc · SKIPPED</span><span class="chip SKIPPED">native_drc · SKIPPED</span></div>
+<p>all_requested_checks_passed=false</p>
+<p><b>SKIPPED · 未执行</b>　l4_constraints、pcb_consistency、pcb_deep_check、visual_review、pin_netlist、gpio_mapping、host_syntax、native_erc、native_drc</p>
+<div class="inset">target_compile UNAVAILABLE</div><p>S2_SCH 请求了目标编译，缺少交叉工具链时必须补证。</p></div><div id="gate-native" hidden><h3 class="FAIL">BLOCKED_INCOMPLETE</h3>
+<div class="chips"><span class="chip PASS">原理图诊断 · PASS</span><span class="chip PASS">L4 引脚约束 · PASS</span><span class="chip PASS">PCB 一致性 · PASS</span><span class="chip FAIL">PCB 深度体检 · FAIL</span><span class="chip SKIPPED">视觉复核 · SKIPPED</span><span class="chip UNKNOWN">native_drc · UNKNOWN</span><span class="chip SKIPPED">引脚网表 · SKIPPED</span><span class="chip SKIPPED">GPIO 映射 · SKIPPED</span><span class="chip SKIPPED">宿主语法 · SKIPPED</span><span class="chip SKIPPED">目标编译 · SKIPPED</span><span class="chip SKIPPED">native_erc · SKIPPED</span></div>
+<p>all_requested_checks_passed=false</p>
+<p><b>SKIPPED · 未执行</b>　visual_review、pin_netlist、gpio_mapping、host_syntax、target_compile、native_erc</p>
+<div class="inset">native_drc UNKNOWN；另存在失败项：pcb_deep_check FAIL</div><p>样例 04 传入 detailedDrc 为 null 的畸形回包时直接标记 native_drc UNKNOWN 并阻断。防止上游脚本误读原生数组导致假通过，不归咎于原生 DRC 引擎。</p></div></article><div class="split"><article><h2>CASE-010 · KEY1↔KEY3 映射互换</h2><strong class="FAIL">FUNCTIONAL_REGRESSION_HOLD</strong>
+<p>静态问题 0 · P0 0 · 功能退化</p>
+<div class="inset">REQ_INTERFACE_SWAPPED 1 脚 KEY1 映射互换 · REQ_INTERFACE_SWAPPED 2 脚 KEY3 映射互换</div></article><article><h2>CASE-012 · KEY1→KEY_LEFT 纯改名</h2><strong class="PASS">READY_FOR_NEXT_STAGE</strong>
+<p>静态问题 0 · P0 0 · 功能保持，0 误报</p>
+<div class="inset">1 脚 KEY1 改名为 KEY_LEFT，端点保持</div></article></div><article><div class="title"><h2>CASE-013 · 旧报告还能用吗？</h2><samp>check-evidence</samp></div>
+<p>demo.eprj3 · SHA-256 前 12 位　旧 <code>d3fdb48121b1</code>
+ → 新 <code>e0bc81c33d03</code></p>
+<strong class="FAIL">STALE_EVIDENCE → MUST_FIX_P0</strong> · evidence_binding=FAIL
+ · 静态 P0 0 → 有效 P0 1<p>STALE_EVIDENCE 预期 d3fdb48121b1，实际 e0bc81c33d03，修改 1，新增 0，删除 0</p></article><article class="switcher"><div class="title"><h2>2A · 原始需求清单核对</h2></div><div class="options"><button data-view="req-normal" aria-pressed="true">样例 01 · 正常基线</button><button data-view="req-swap" aria-pressed="false">CASE-010 · 接口退化</button><button data-view="req-delete" aria-pressed="false">CASE-011 · 删除器件</button></div><div id="req-normal"><p><b>PASS_WITH_MANUAL_PENDING</b> · 已验 38，退化 0，待人工 2，待实物 1</p><div class="four"><div class="inset "><b>已验 38</b><br><small>verified</small><div> 主控 U1</div></div><div class="inset "><b>退化 0</b><br><small>regressed</small><div>无</div></div><div class="inset "><b>待人工 2</b><br><small>pending_manual</small><div> 核验原厂手册电平与器件规格</div></div><div class="inset "><b>待实物 1</b><br><small>pending_hardware</small><div> 打样后空载上电与核心功能实测</div></div></div><p>需求核对不能替代人工复核与实板验证。</p></div><div id="req-swap" hidden><p><b>FAIL</b> · 已验 6，退化 2，待人工 2，待实物 1</p><div class="four"><div class="inset "><b>已验 6</b><br><small>verified</small><div> 主控 U1</div></div><div class="inset FAIL"><b>退化 2</b><br><small>regressed</small><div>REQ_INTERFACE_SWAPPED 1 脚 KEY1 映射互换 · REQ_INTERFACE_SWAPPED 2 脚 KEY3 映射互换</div></div><div class="inset "><b>待人工 2</b><br><small>pending_manual</small><div> 核验原厂手册电平与器件规格</div></div><div class="inset "><b>待实物 1</b><br><small>pending_hardware</small><div> 打样后空载上电与核心功能实测</div></div></div><p>需求核对不能替代人工复核与实板验证。</p></div><div id="req-delete" hidden><p><b>FAIL</b> · 已验 7，退化 1，待人工 2，待实物 1</p><div class="four"><div class="inset "><b>已验 7</b><br><small>verified</small><div> 主控 U1</div></div><div class="inset FAIL"><b>退化 1</b><br><small>regressed</small><div>REQ_COMPONENT_MISSING 器件 K1</div></div><div class="inset "><b>待人工 2</b><br><small>pending_manual</small><div> 核验原厂手册电平与器件规格</div></div><div class="inset "><b>待实物 1</b><br><small>pending_hardware</small><div> 打样后空载上电与核心功能实测</div></div></div><p>需求核对不能替代人工复核与实板验证。</p></div></article><article><div class="title"><h2>parse_coverage · 两层透明度</h2></div><p><b>样例 01</b> · 解析覆盖率 100.0%：已识别 737 条（含非电气元数据 0 条）/ 未知类型 0 条 / 告警跳过 0 行</p><div class="three">
+<div class="inset">已消费（核心图元记录）<br><b>737</b></div>
+<div class="inset">已知非电气元数据<br>ignored_metadata_count = 0</div>
+<div class="inset">未知类型与告警跳过<br>unhandled_record_count = 0
+<br>unhandled_record_types = 无
+<br>warning_skipped_lines = 0</div></div><p><b>混合日志</b> · 解析覆盖率 85.7%：已识别 6 条（含非电气元数据 3 条）/ 未知类型 1 条 / 告警跳过 0 行</p><div class="three">
+<div class="inset">已消费（核心图元记录）<br><b>3</b></div>
+<div class="inset">已知非电气元数据<br>ignored_metadata_count = 3</div>
+<div class="inset">未知类型与告警跳过<br>unhandled_record_count = 1
+<br>unhandled_record_types = FUTURE_UNKNOWN_REC
+<br>warning_skipped_lines = 0</div></div><p>覆盖率 100% 不授予通电许可。</p></article><article><div class="title"><h2>永久故障考题一览</h2><samp>CASE-001–013</samp></div><div class="scroll"><table class="registry"><thead><tr><th>编号</th><th>场景</th><th>构建期实测</th><th>防线</th></tr></thead><tbody>
+<tr><td>CASE-001</td><td>浮空 VCC</td><td>IC_POWER_PIN_UNCONNECTED · error</td><td>网表</td></tr>
+<tr><td>CASE-002</td><td>连环网络标签压字</td><td>SCH_LABEL_OVERLAP · warning × 6</td><td>原理图</td></tr>
+<tr><td>CASE-003</td><td>地铜孤岛</td><td>PCB_UNROUTED_NET · error</td><td>连通性</td></tr>
+<tr><td>CASE-004</td><td>过孔侵入走线</td><td>PCB_CLEARANCE_RISK · error · -9.0 mil</td><td>间距</td></tr>
+<tr><td>CASE-005</td><td>LED_R / LED_G 色标变体</td><td>NET_TYPO_SUSPECT · 0 误报</td><td>网名</td></tr>
+<tr><td>CASE-006</td><td>第 12 层无网 FILL 穿孔</td><td>PCB_NPTH_COPPER_INTRUSION · error</td><td>孔边铜距</td></tr>
+<tr><td>CASE-007</td><td>缺失交叉工具链</td><td>target_compile=UNAVAILABLE · all_requested_checks_passed=false</td><td>编译</td></tr>
+<tr><td>CASE-008</td><td>跳过 PCB 深检</td><td>converged=false · pcb_deep_check_skipped</td><td>收敛</td></tr>
+<tr><td>CASE-009</td><td>放宽电源线宽阈值</td><td>converged=false · has_threshold_relaxation=true</td><td>收敛</td></tr>
+<tr><td>CASE-010</td><td>KEY1↔KEY3 映射互换</td><td>FUNCTIONAL_REGRESSION_HOLD / REQ_INTERFACE_SWAPPED</td><td>需求</td></tr>
+<tr><td>CASE-011</td><td>删除器件 K1</td><td>has_functional_regression=true / REQ_COMPONENT_MISSING</td><td>需求</td></tr>
+<tr><td>CASE-012</td><td>KEY1→KEY_LEFT 纯改名</td><td>READY_FOR_NEXT_STAGE · 0 误报</td><td>端点</td></tr>
+<tr><td>CASE-013</td><td>过期证据报告</td><td>STALE_EVIDENCE → MUST_FIX_P0</td><td>证据绑定</td></tr></tbody></table></div></article></section><section role="tabpanel" id="fault" aria-labelledby="tab-fault"
 hidden><article class="danger"><samp>02_faulty_diagnostics_board</samp><h1>安全门禁已阻断</h1>
 <strong>仅输出 report.md · 未生成固件 · 严禁通电</strong><ul><li>存在 1 条 .eprj3 文件解析告警（疑似损坏或截断记录）</li><li>NET_CASE_MISMATCH: 检测到网络名大小写不一致（高危假连接）：VCC_3V3, Vcc_3V3</li><li>DUPLICATE_DESIGNATOR: 检测到重复位号 R1（共出现 2 次）</li></ul></article>
 <article class="switcher repair" id="repair-brief">
@@ -1640,7 +1732,21 @@ hidden><article class="switcher pcb"><div class="badge">纯手写 MIT 合成演�
 <p><samp>SCH_IN_TITLE_BLOCK</samp></p>图页 接口页 的 1 个器件、0 个端口侵入标题栏 X [459.5, 1160.5]、Y [7.0, 190.5]，例如 C1 (800.0, 100.0)。
 <p>器件或端口中心落在右下角标题栏内时提醒。整页外框不作为标题栏。</p></div></div>
 <p>四项均为 P1，不阻断固件草稿生成。公开样例 01–06（含 03 两版）均为 0 误报。无显式图框时仅检查重叠与标签。</p></article></section><section role="tabpanel" id="evidence" aria-labelledby="tab-evidence"
-hidden><article><samp>HARDWARE VALIDATION</samp><h1>跨架构实证</h1>
+hidden><article id="boundaries"><div class="title"><h2>项目边界、明确不做与公开路线图</h2></div>
+<div class="split"><div class="inset"><b>长期投入配比</b><div class="bar">Core 准确性、解析覆盖与真实故障回归 <b>40%</b><i style="width:40%"></i></div><div class="bar">扩展、工作台及首次使用体验 <b>30%</b><i style="width:30%"></i></div><div class="bar">编程助手接入与 A-B-C 对照实验 <b>20%</b><i style="width:20%"></i></div><div class="bar">Agent 验收决策逻辑 <b>10%</b><i style="width:10%"></i></div>
+<p>对照实验计划按组增加能力。A 组使用官方 CLI，B 组增加 Core，C 组在 B 组基础上增加 Agent Gate。</p></div>
+<div class="inset"><b>明确不做与暂缓冻结清单</b>
+<p>不自研画板工具替代上游编辑器，不替代原厂原生 ERC/DRC 或 3D/SPICE 仿真。</p>
+<p>暂缓自建多模型调度平台、复杂 API 专属平台与非核心仿真能力。</p>
+<strong class="warning">工具 0 报错、编译通过、指纹一致或覆盖率 100% 均不授予通电许可。</strong></div>
+<div class="inset"><b>三层验证分账</b>
+<p>设计层 · 离线网表与拓扑、25 家族 L4、8+4 图面检查。16 块开源大板 17 入口零崩溃。</p>
+<p>编译层 · generic / stc51 宿主 SDCC，STM32F103 / CH32V203 L5 交叉编译链接，ESP32-C3 L5-compile 对象编译，均未实板烧录。</p>
+<p>实测层 · 仅 STC89C52RC 历史现成旧样板完成 L6 烧录、串口按键 3/3、I²C 探测 0x3C ACK 及原固件恢复。近期新设计均未打样通电。</p></div>
+<div class="inset"><b>多模型三笔账</b>
+<p>路径 A（标准按量 API）· 6 家研发厂商，9/9 首轮通过。</p>
+<p>路径 B（编程宿主交互式验证）· 9 款独立宿主验证（含 Grok Build / Grok 4.7），均不并入路径 A。</p>
+<p>内置适配模板 · 覆盖 11 家厂商，CLI bench --list-providers 列出 12 个提供方 ID。</p></div></div></article><article><samp>HARDWARE VALIDATION</samp><h1>跨架构实证</h1>
 <div class="proofs"><div class="inset"><small>STM32F103C8T6</small><h2 class="pass">L5</h2>交叉编译与链接 · 5 条链接警告，未烧录</div><div class="inset"><small>CH32V203C8T6</small><h2 class="pass">L5</h2>交叉编译与链接 · 未烧录</div><div class="inset"><small>ESP32-C3</small><h2 class="pass">L5-compile</h2>仅目标对象文件 · 未全量 ROM 链接，未烧录</div><div class="inset"><small>STC89C52RC</small><h2 class="pass">L6</h2>旧样板实板串口闭环 · 3 个按键与 I²C 探测</div></div>
 <p>各板卡独立记账，仅 STC89C52RC 有本次收录的实板串口记录。
 <a href="https://github.com/yuki-z1/pinbridge-eda/tree/main/docs/hardware_validation">查阅原始记录 ↗</a></p></article>
@@ -1709,8 +1815,9 @@ python scripts/build_pages_demo.py &amp;&amp; Start-Process site/index.html</pre
 <p>在仓库根目录设置 PYTHONPATH=src 后运行。零第三方依赖，仅静态检查可选工具链与 MCP stdio 能力，不拉起 lceda-pro 客户端。</p>
 <pre id="doctor-cmd" tabindex="0">python -m pinbridge_eda doctor --json</pre>
 <p>v0.3.2 开发快照 · 接口审计、收敛追踪、证据绑定与离线 HTML 签核报告 · topology/、web/services/、firmware/、web/static/app*.js（9 模块）</p>
-<p>6 套公开样例 · 46 个模块 · 1031 项单测 · 离线原理图 SVG 渲染 · pinbridge doctor · Diff 6 桶统计 · L4 规则库覆盖 25 个 MCU 家族/子系</p>
+<p>6 套公开样例 · 46 个模块 · 1036 项单测 · 离线原理图 SVG 渲染 · pinbridge doctor · Diff 6 桶统计 · L4 规则库覆盖 25 个 MCU 家族/子系</p>
 <p>运行 <code>analyze --compact --json</code> 可查看与 MCP 一致的 <code>l4_summary</code>。引脚复用与耐压请按具体料号复核。</p>
+<p>v0.3.2 升级版 6 Tab 展台 · 集成 Agent Gate / 证据指纹防伪 / 2A 需求核对 / parse_coverage / CASE-001–013 实时展示</p>
 <p>本页展示公开样例的构建快照，交互全部在浏览器内完成。外部链接需联网。</p></footer>
 <div id="notice" role="status" hidden></div>
 <script>
@@ -1724,6 +1831,15 @@ function select(tab) {
     byId(item.getAttribute('aria-controls')).hidden = item !== tab;
   }
 }
+document.addEventListener('click', event => {
+  const jump = event.target.closest('[data-jump-tab]');
+  if (!jump) return;
+  const tab = byId(jump.dataset.jumpTab);
+  select(tab);
+  const target = jump.dataset.anchor ? byId(jump.dataset.anchor) : tab;
+  target.focus({preventScroll:true});
+  (target === tab ? tab.parentElement : target).scrollIntoView({behavior:'smooth',block:'start'});
+});
 tabs.forEach((tab, i) => {
   tab.onclick = () => select(tab);
   tab.onkeydown = event => {
