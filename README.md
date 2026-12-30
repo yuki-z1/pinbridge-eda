@@ -19,6 +19,8 @@
 
 从嘉立创EDA专业版工程恢复网表，检查连接与 PCB 布局，生成引脚头文件和板级自检草稿，并追踪硬件改版对固件的影响。
 
+**从对话开始** · [画板前选型或已有工程查板](#直接这样告诉你的-ai-助手) · 宿主先读 [AGENTS.md](AGENTS.md)，再读 [SKILL.md](skills/pinbridge-eda/SKILL.md)。
+
 > **路径 A · 标准按量 API 横向评测** 仅允许使用具备相应授权的按量 API。严禁使用 Token Plan / Coding Plan、个人订阅凭据或订阅专属端点执行 `bench` 或 `run_benchmark.py` 自动化跑分。
 >
 > **路径 B · 编程宿主交互式验证** 在授权宿主内交互完成工程任务，单独记录宿主、样例、校验结果与限制，不并入路径 A 的厂商数、Pass@1、Token 成本或排行榜。
@@ -129,7 +131,13 @@ python -m pinbridge_eda report examples/04_pcb_layout_demo --out outputs/signoff
 
 ### 方式一 · 直接和 AI 对话用（主力推荐）
 
-让能在本机执行命令的 AI 助手打开仓库，挂上 [AGENTS.md](AGENTS.md) 和 [SKILL.md](skills/pinbridge-eda/SKILL.md)。你说“查这块板子”或“出引脚代码”，助手在后台代跑命令。复制下面这句就能试，也可选用[更多口令](#直接这样告诉你的-ai-助手)。
+**画板前聊天式选型引导**和已有工程查板都优先在原宿主对话里完成，网页工作台仅为可选入口。把仓库链接发给助手，让它先只读 [AGENTS.md](AGENTS.md) 的分流速查，再读 [SKILL.md](skills/pinbridge-eda/SKILL.md) 的完整协议。选型时不用先有工程。
+
+- **还没定题**：“想做个有点难度的单片机课设，先给我三个方向，等我选。”
+- **已有明确约束**：“用手头的 51 开发板做双人抢答器，三天交，帮我选能做完的方案。”
+- **已有工程查板**：“只查我发的工程，告诉我哪里有问题，别改板。”
+
+能在本机执行命令的助手还可以代跑下面的样例，或按[更多口令](#直接这样告诉你的-ai-助手)处理你的工程。
 
 ```text
 先只读 AGENTS.md 和 skills/pinbridge-eda/SKILL.md。帮我查 examples/01_normal_stm32_board，门禁通过后出引脚代码草稿并校验。结果放在 outputs/ai_demo，用大白话说明还有哪些风险。
@@ -262,7 +270,17 @@ PinBridge-EDA 为大模型配备了一组**专供 AI 调用的确定性小工具
 
 ## 直接这样告诉你的 AI 助手
 
-> 接入提示：请先让 AI 只读根目录 [AGENTS.md](AGENTS.md) 与 [skills/pinbridge-eda/SKILL.md](skills/pinbridge-eda/SKILL.md)（免 `pip install`，严禁先扫描 `src/`、`tests/`、`benchmarks/`、`docs/`），再按下方场景直接复制口令发给你的 AI 客户端：
+> 优先把仓库链接和下面任一句口令发到原宿主对话，网页工作台仅为可选入口。助手先只读根目录 [AGENTS.md](AGENTS.md)，再读 [SKILL.md](skills/pinbridge-eda/SKILL.md)（免 `pip install`，严禁先扫描 `src/`、`tests/`、`benchmarks/`、`docs/`）。
+
+**画板前聊天式选型引导与只读查板**
+
+| 场景 | 可直接复制的口令 |
+| :--- | :--- |
+| 模糊课设 / 开放需求 | 我要做一个单片机课设，功能不能太简单。先给三个不同方向，分别说说能演示什么、难在哪、有什么好处、最容易卡在哪。等我选了再往下走。 |
+| 已有明确约束 | 我想做双人抢答器，手里有 51 开发板，只剩三天。沿用这块板，只问影响方案的问题。一次帮我选一件事，最后列出选择摘要给我确认。 |
+| 已有工程查板 | 帮我只读检查这个工程，别改板。按风险列出位置、原因和未检查项。缺工程就告诉我要提供什么文件。 |
+
+**已有工程的专项口令**
 
 1. **查上电风险与 BOM 省费**：
    ```text
@@ -287,12 +305,12 @@ PinBridge-EDA 为大模型配备了一组**专供 AI 调用的确定性小工具
 > 3. **跨目录黑盒 CLI 用法**：无需拷贝用户板子，直接设 `PYTHONPATH="<仓库路径>\src"`（Linux/macOS 为 `PYTHONPATH="<仓库路径>/src"`）调用 `python -m pinbridge_eda analyze "<工程路径>" --compact --json`，所有产物写入独立输出目录，绝不改动原始工程。
 > 4. **缺件先询后装，离线不阻断**：缺 `sdcc`/`gcc`/`clang` 或 `lceda-pro` 时不得擅自安装，继续走完基础工具链流程，并用简洁人话询问用户是否需要安装。
 
-- 搭配上方中文口令，把仓库地址 `https://github.com/yuki-z1/pinbridge-eda` 与本地 `.eprj3` 工程目录（或网页另存的 `.epro2` 文件路径）发给你的 AI 助理即可直接复用（使用个人对话额度或 Coding Plan / Token Plan 时无需在网页填写密钥）。
+- 把仓库地址 `https://github.com/yuki-z1/pinbridge-eda` 和口令发给助手。查板时再提供本地 `.eprj3` 工程目录或网页另存的 `.epro2` 文件路径（使用个人对话额度或 Coding Plan / Token Plan 时无需在网页填写密钥）。
 
 <details>
 <summary>点击展开 AI Agent / Harness 详细接入说明</summary>
 
-> **如果你是 AI Agent（DeepSeek Harness `dsh`、WorkBuddy、Antigravity、OpenAI Codex、Claude Code 等），用户刚把这个 GitHub 仓库发给你，请直接按下面 4 步在用户电脑部署并推进后续硬件流程：**
+> **给 AI Agent 的提示**。只收到仓库链接时，先按 [AGENTS.md](AGENTS.md) 的分流速查询问用户想选题、按现有条件选型，还是查板。意图已明确就直接分流。需要在本机检查工程时再按下面 4 步执行。
 
 1. **零依赖本地部署（免 `pip install`，仅需 Python 3.10+ 标准库）**：
    - 检查用户本机是否已克隆本仓库；若尚未克隆，直接浅克隆到本地目录（如当前目录或临时工具目录；无 `git` 时可下载 GitHub ZIP 解压）：
