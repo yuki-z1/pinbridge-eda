@@ -16,6 +16,7 @@ from .pcb_deep_rules import (
 )
 from .pcb_layout import inspect_and_render_pcb_layout
 from .repair_brief import build_repair_brief
+from .requirements import _clean_record as _clean, _decision_results, _summarize, evaluate_requirements, load_requirements
 from .topology_engine import analyze_project, build_project_topology, parse_eprj3_project
 
 STAGES = ("S2_SCH", "S3_LAYOUT", "S4_PCB", "S5_FINAL")
@@ -77,14 +78,6 @@ def load_workflow_profile(profile=None):
         return WorkflowProfile(**profile)
     except TypeError as exc:
         raise ValueError("profile 含未知字段") from exc
-
-
-def _clean(value):
-    if isinstance(value, dict):
-        return {convergence._clean(k): _clean(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_clean(v) for v in value]
-    return convergence._clean(value) if isinstance(value, str) else value
 
 
 def _digest(value):
@@ -555,6 +548,7 @@ _BLOCKED_EVIDENCE_HINTS = {
     "gpio_mapping": "需传入固件头文件/HAL 源文件完成 GPIO 映射校验",
     "host_syntax": "需传入固件头文件/源文件完成宿主 C 语法检查",
     "evidence_binding": "需传入含有效 evidence_fingerprint 的同版验收报告 JSON",
+    "requirements_evidence": "请核实必需网表外证据，在对应人工项填写 evidence_ref 后重跑门禁",
     "schematic_diagnostics": "需补齐可解析的原理图诊断结果",
     "l4_constraints": "需补齐主控引脚定义以完成 L4 硬件约束检查",
     "visual_review": "需完成图面实图视觉复核并记录结果",
@@ -684,23 +678,44 @@ def _build_escalation_summary(row, history, esc_reasons, missing_reasons=()):
     )
 
 
-def _decide(row, history, profile):
+def _approved_transition(change, old, new):
+    """Limit approval to topology dimensions actually changed in the requirements."""
+    kind = change["kind"]
+    if kind == "mcu_changed":
+        return old["mcu"] != new["mcu"]
+    if kind == "removed_components":
+        before, after = ({c["designator"] for c in req["required_components"]} for req in (old, new))
+        return set(change["items"]) <= before - after
+    before, after = ({i["mcu_pin"]: i for i in req["required_interfaces"]} for req in (old, new))
+    if kind == "disconnected_mcu_pins":
+        return set(change["items"]) <= before.keys() - after.keys()
+    if kind == "signal_count_decreased":
+        return len(before) > len(after)
+    nets = set(old["required_power_rails"]) ^ set(new["required_power_rails"])
+    for pin in before.keys() | after.keys():
+        if before.get(pin) != after.get(pin):
+            nets.update(side[pin]["net"] for side in (before, after) if pin in side)
+    touched = set(change.get("nets", []))
+    touched.update(change[k] for k in ("net", "target_net") if k in change)
+    return bool(touched) and touched <= nets
+
+
+def _decide(row, history, profile, *, approved_pair=None):
     prev = history[-1] if history else None
     transition = convergence._transition(prev, row) if prev else None
     eval_history = [h for h in history if h.get("decision") != "BLOCKED_INCOMPLETE"]
     prev_eval = eval_history[-1] if eval_history else None
     binding = row.get("evidence_binding", {})
-    if check := row.get("requirements_check"):
-        if check["has_regression"] and not row["allow_functional_regression"]:
-            row["functional_changes"] = (transition["functional_changes"] if transition else []) + check["regressed"]
-            row["has_functional_regression"] = True
-        else:
-            row["has_functional_regression"] = bool(transition and transition["has_functional_regression"])
-            row["functional_changes"] = transition["functional_changes"] if transition else []
-    else:
-        row["has_functional_regression"] = bool(transition and transition["has_functional_regression"])
-        row["functional_changes"] = transition["functional_changes"] if transition else []
     row["transition"] = transition
+    check = row.get("requirements_check", {})
+    changes = []
+    for c in transition["functional_changes"] if transition else []:
+        if approved_pair and not check["has_regression"] and _approved_transition(c, *approved_pair):
+            continue
+        changes.append(dict(c, source_check="convergence_transition", code=c.get("code", c["kind"])))
+    changes.extend(dict(c, source_check="requirements_check") for c in check.get("regressed", []))
+    row["functional_changes"] = changes
+    row["has_functional_regression"] = bool(changes)
 
     missing = [f"{k} {row['check_statuses'][k]}" for k in row["requested_checks"]
                if row["check_statuses"][k] not in ("PASS", "FAIL")]
@@ -724,8 +739,12 @@ def _decide(row, history, profile):
     row["budget_summary"] = metrics
     row["escalation_summary"] = None
 
+    if any(c.get("code") == "REQ_BASELINE_SILENT_REPLACED" for c in changes):
+        return "FUNCTIONAL_REGRESSION_HOLD", [c["message"] for c in changes] + missing
+
     if is_missing:
         missing_reasons = list(missing)
+        missing_reasons.extend(_missing_detail(m) for m in check.get("missing_required_evidence", []))
         failed = [f"{k} FAIL" for k, v in row["check_statuses"].items() if v == "FAIL"]
         if failed:
             missing_reasons.append(f"另存在失败项：{'、'.join(failed)}")
@@ -805,6 +824,41 @@ def _decide(row, history, profile):
     return "READY_FOR_NEXT_STAGE", ["本阶段所请求检查均为 PASS，未决问题为零"]
 
 
+def _missing_detail(item):
+    return (f"缺失必需证据 {item['id']} {item['description']}，{item['reason']}，"
+            f"需提供 {item['required_evidence'] or '对应核验记录'}")
+
+
+def _table_row(*values):
+    return "| " + " | ".join(str(v).replace("|", "\\|") for v in values) + " |"
+
+
+def _requirements_report(row, check):
+    yield from ("", "### 需求核对（已验 / 退化 / 待人工 / 待实物）", check["summary_zh"],
+                "", "用户确认了选择 ≠ 工程已核实符合。")
+    if status := row.get("requirements_baseline_status"):
+        yield f"需求基线 {status}　{row['requirements_fingerprint']}"
+    if items := check.get("acceptance_items"):
+        yield from ("", "| 原要求 | 确认/核实状态 | 实际结果 | 证据位置 | 下一步 |", "|---|---|---|---|---|")
+        for item in items:
+            confirmation = "用户已确认" if item["user_confirmed"] else "无有效用户确认"
+            yield _table_row(item["original_requirement"], confirmation + " / " + item["engineering_status"],
+                             item["actual_result"], item["source_check"] + " / " + item["evidence_location"],
+                             item["next_step"])
+        yield ""
+    if changes := check.get("approved_changes") or row.get("baseline_approved_changes"):
+        yield from ("", "#### 已确认的需求基线变更记录", "", "| 编号 | 原决定 | 改动原因 | 新确认记录 |",
+                    "|---|---|---|---|")
+        for c in changes:
+            yield _table_row(c["id"], c["previous_decision"], c["reason"], c["new_confirmation"])
+        yield ""
+    if missing := check.get("missing_required_evidence"):
+        yield from ("", "#### 缺失的必需网表外证据（暂停放行）")
+        for item in missing:
+            yield "- " + _missing_detail(item)
+        yield ""
+
+
 def _report(history):
     lines = ["# 宿主工作流门禁 · " + history[-1]["project_name"], "", _DISCLAIMER, ""]
     for row in history:
@@ -829,8 +883,10 @@ def _report(history):
                 lines.append(f"- {key}　" + json.dumps(row[key], ensure_ascii=False))
         if binding := row.get("evidence_binding"):
             lines.append(binding["message_zh"])
+        if row.get("requirements_baseline_status") == "SKIPPED_INCOMPLETE_SNAPSHOT":
+            lines.append("精简快照缺少完整器件列表，本轮跳过锁定需求基线核对。")
         if check := row.get("requirements_check"):
-            lines.extend(["", "### 需求核对（已验 / 退化 / 待人工 / 待实物）", check["summary_zh"]])
+            lines.extend(_requirements_report(row, check))
             for group in ("verified", "regressed", "pending_manual", "pending_hardware"):
                 for item in check[group]:
                     lines.append(f"- {item.get('code', group)} {item.get('message') or item.get('description')}")
@@ -839,7 +895,7 @@ def _report(history):
             lines.append(f"收敛变化　P0 {change['p0_delta']:+}，P1 {change['p1_delta']:+}，"
                          f"总计 {change['total_delta']:+}。解决 {len(change['resolved'])}，"
                          f"新增 {len(change['introduced'])}，持续 {len(change['persisted'])}。")
-            lines.append("功能保持　" + ("、".join(c["message"] for c in row["functional_changes"])
+            lines.append("功能保持　" + ("、".join(c["message"] for c in change.get("functional_changes", []))
                                       or "可比维度未发现退化"))
             if row["allow_functional_regression"]:
                 lines.append("本轮已显式允许功能退化。")
@@ -876,9 +932,11 @@ def _report(history):
                 lines.append(f"- 阻断 {k} {v}：{hint}")
             if not blocked_keys:
                 lines.append("- 阻断 检查未完成，需补齐缺失证据后重跑门禁。")
-        elif row["decision"] == "FUNCTIONAL_REGRESSION_HOLD" and not row["effective_total"]:
+        elif row["decision"] == "FUNCTIONAL_REGRESSION_HOLD":
             for c in row["functional_changes"]:
-                lines.append(f"- 功能退化阻断 {c['message']}")
+                lines.append(f"- 功能退化阻断 {c.get('source_check', '历史记录')} "
+                             f"{c.get('code', c.get('kind', ''))} {c['message']}。"
+                             "下一步请恢复原要求或记录用户批准的变更，再重跑门禁。")
             if not row["functional_changes"]:
                 lines.append("- 功能退化阻断，请核对需求或基线变更。")
         elif row.get("deferred_to_s4") and not row["effective_total"]:
@@ -952,6 +1010,92 @@ def _refresh(history, state, report):
     _atomic_write_text(report, _report(history).encode("utf-8"))
 
 
+def _check_retained_baseline(locked, supplied, data):
+    # Evidence may arrive after locking. Never accept a relaxed evidence policy as proof.
+    manual = {m["id"]: m for m in supplied["manual_verify_items"]}
+    items = []
+    for item in locked["manual_verify_items"]:
+        update = manual.get(item["id"])
+        if update and all(item.get(k) == update.get(k) for k in ("stage", "description", "required_evidence")):
+            item = dict(item, status=update["status"], evidence_ref=update.get("evidence_ref", ""))
+        items.append(item)
+    original = dict(locked, manual_verify_items=items)
+    retained = evaluate_requirements(original, data)
+    candidate = evaluate_requirements(supplied, data)
+    # Preserve both sets of findings. A regenerated draft can drop a decision or reuse its ID.
+    for key in ("regressed", "missing_required_evidence", "pending_manual", "pending_hardware"):
+        for item in retained[key]:
+            if item not in candidate[key]:
+                candidate[key].append(item)
+    candidate["blocking_manual_count"] = len({m["id"] for req in (locked, supplied)
+                                              for m in req["manual_verify_items"] if m.get("blocks_gate")})
+    candidate["approved_changes"] = retained["approved_changes"]
+    if retained["has_regression"]:
+        message = "未经批准替换需求基线，原锁定要求仍有退化"
+        candidate["regressed"].append(dict(id="requirements_baseline", code="REQ_BASELINE_SILENT_REPLACED",
+                                           message=message))
+        impact = candidate["impact_summary"]
+        impact["affected_designators"] = sorted(set(impact["affected_designators"]).union(
+            retained["impact_summary"]["affected_designators"]))
+        failed = {r["id"] for r in candidate["regressed"]}
+        candidate["verified"] = [v for v in candidate["verified"] if v["id"] not in failed]
+    decisions = {}
+    for req in (original, supplied):
+        for d in _decision_results(req, candidate["regressed"], candidate["missing_required_evidence"]):
+            decisions.setdefault(d["id"], d)
+    candidate["user_decision_results"] = list(decisions.values())
+    return _summarize(candidate)
+
+
+def _check_baseline(row, data, requirements, path, history):
+    """Return a pending write and the old/new approval scope, without modifying the ledger."""
+    locked = load_requirements(path) if path.exists() else None
+    last_digest = next((h["requirements_fingerprint"] for h in reversed(history)
+                        if "requirements_fingerprint" in h), None)
+    if last_digest and (not locked or _digest(locked) != last_digest):
+        raise ValueError("锁定需求基线丢失或指纹与历史轮次不一致，请恢复原基线")
+    if requirements is None:
+        if not locked:
+            return None, None
+        if row["source_kind"] == "snapshot" and not data.get("components"):
+            row["requirements_baseline_status"] = "SKIPPED_INCOMPLETE_SNAPSHOT"
+            row["requirements_fingerprint"] = last_digest or _digest(locked)
+            return None, None
+        supplied = locked
+    else:
+        supplied = load_requirements(_clean(load_requirements(requirements)))
+
+    pending = pair = check = None
+    if not locked:
+        status = "LOCKED"
+        pending = supplied
+    elif requirements is None:
+        status = "REUSED_LOCKED_BASELINE"
+    elif _digest(locked) == _digest(supplied):
+        status = "UNCHANGED"
+    else:
+        old_ids = {c["id"] for c in locked.get("change_log", [])}
+        approvals = [c for c in supplied.get("change_log", []) if c["id"] not in old_ids]
+        if approvals:
+            status = "UPDATED_WITH_APPROVAL"
+            row["baseline_approved_changes"] = approvals
+            pair = locked, supplied
+            pending = supplied
+        else:
+            status = "LOCKED_RETAINED_NO_APPROVAL"
+            check = _check_retained_baseline(locked, supplied, data)
+
+    row["requirements_baseline_status"] = status
+    row["requirements_fingerprint"] = _digest(pending or locked)
+    row["requirements_check"] = check = check or evaluate_requirements(supplied, data)
+    if check["blocking_manual_count"]:
+        row["requested_checks"].append("requirements_evidence")
+        states = row["check_statuses"]
+        states["requirements_evidence"] = "UNAVAILABLE" if check["has_missing_evidence"] else "PASS"
+        row.update(check_status.summarize_checks(states, row["requested_checks"]))
+    return pending, pair
+
+
 def run_agent_gate(project_or_snapshot, run_dir, stage, *, native_report=None, native_kind=None,
                    profile=None, accept_p1=(), board=None, mcu=None, header=None, source=None,
                    hal=None, hal_source=None, target_compile=False, allow_functional_regression=False,
@@ -974,10 +1118,13 @@ def run_agent_gate(project_or_snapshot, run_dir, stage, *, native_report=None, n
         raise ValueError("不支持的工程或快照格式")
     try:
         history, records, index, dest, state, report = _ledger(directory)
-        if path.resolve() in (dest.resolve(), state.resolve(), report.resolve()):
+        baseline = directory / "requirements_baseline.json"
+        convergence._guard_destination(baseline)
+        if path.resolve() in (dest.resolve(), state.resolve(), report.resolve(), baseline.resolve()):
             raise PermissionError("门禁文件禁止覆盖输入")
+        need_components = requirements is not None or baseline.exists()
         data, fingerprint = (_snapshot(path) if snapshot else
-                             _inspect(path, directory, profile, board, mcu, need_components=requirements is not None))
+                             _inspect(path, directory, profile, board, mcu, need_components=need_components))
         layout, brief = _prepare(data)
         checks = _checks(data, layout, profile, stage, native_kind, native_report, header=header,
                          source=source, hal=hal, hal_source=hal_source, target_compile=target_compile)
@@ -1002,11 +1149,13 @@ def run_agent_gate(project_or_snapshot, run_dir, stage, *, native_report=None, n
             states["evidence_binding"] = {"MATCH": "PASS", "STALE_EVIDENCE": "FAIL",
                                           "MISSING_FINGERPRINT": "UNKNOWN"}[binding["status"]]
             row.update(check_status.summarize_checks(states, row["requested_checks"]))
-        if requirements is not None:
-            from .requirements import evaluate_requirements
-            row["requirements_check"] = evaluate_requirements(requirements, data, board=board, mcu=mcu)
+        pending, pair = _check_baseline(row, data, requirements, baseline, history)
         _effective(row)
-        row["decision"], row["decision_reasons"] = _decide(row, history, profile)
+        row["decision"], row["decision_reasons"] = _decide(row, history, profile, approved_pair=pair)
+        if pair:
+            row["decision_reasons"].append("已凭用户批准的变更记录更新基线，原始轮次差异保留在 transition")
+        if pending:
+            _save(baseline, pending)
         _save(dest, _clean(row))
         history.append(_read(dest))
         _refresh(history, state, report)

@@ -2,6 +2,7 @@
 import json
 import re
 from collections import defaultdict
+from copy import deepcopy
 from pathlib import Path
 
 from .convergence import _clean, _guard_destination, _nc
@@ -24,6 +25,15 @@ _FIELDS = {
     "required_components": ("id", "designator", "name", "footprint", "category"),
     "required_interfaces": ("id", "net", "mcu_pin", "role"),
     "manual_verify_items": ("id", "stage", "description", "status"),
+}
+_OPTIONAL = {
+    "user_decisions": ("id", "confirmed_requirement"),
+    "change_log": ("id", "previous_decision", "reason", "new_confirmation"),
+}
+_LINKS = {
+    "linked_component_ids": "required_components",
+    "linked_interface_ids": "required_interfaces",
+    "linked_manual_ids": "manual_verify_items",
 }
 
 
@@ -57,6 +67,12 @@ def _strings(values):
         raise ValueError("需要不重复的非空文字列表")
 
 
+def _optional_text(row, *keys):
+    for key in keys:
+        if key in row and not isinstance(row[key], str):
+            raise ValueError(f"需求字段 {key} 必须是字符串")
+
+
 def load_requirements(requirements_or_path) -> dict:
     data = _object(requirements_or_path)
     if data.get("schema_version") != _VERSION or "mcu" not in data:
@@ -66,7 +82,9 @@ def load_requirements(requirements_or_path) -> dict:
         _fields(data["mcu"], ("designator", "name"))
     _strings(data.get("required_power_rails"))
     ids = set()
-    for key, fields in _FIELDS.items():
+    for key, fields in {**_FIELDS, **_OPTIONAL}.items():
+        if key in _OPTIONAL and key not in data:
+            continue
         if not isinstance(data.get(key), list):
             raise ValueError(f"缺少需求列表：{key}")
         for row in data[key]:
@@ -86,7 +104,70 @@ def load_requirements(requirements_or_path) -> dict:
                 if (row["stage"] not in ("manual_review", "hardware_bench")
                         or row["status"] not in ("pending", "verified")):
                     raise ValueError("人工核验阶段或状态无效")
+                if "required_evidence" in row:
+                    _fields(row, ("required_evidence",))
+                _optional_text(row, "evidence_ref")
+                if type(row.get("blocks_gate", False)) is not bool:
+                    raise ValueError("人工核验 blocks_gate 必须是布尔值")
+            if key == "user_decisions":
+                _optional_text(row, "user_quote", "evidence_required", "notes")
+                if row.get("confirmation_status", "confirmed") not in ("confirmed", "superseded"):
+                    raise ValueError("用户决定 confirmation_status 无效")
+                for link, group in _LINKS.items():
+                    if link in row:
+                        _strings(row[link])
+                        if set(row[link]).difference(item["id"] for item in data[group]):
+                            raise ValueError(f"{link} 引用了 {group} 中不存在的编号")
+            if key == "change_log":
+                _fields(row, (k for k in ("target_id", "confirmed_by", "confirmed_at") if k in row))
+                if "affected_ids" in row:
+                    _strings(row["affected_ids"])
     return data
+
+
+def _clean_record(value):
+    if isinstance(value, dict):
+        return {_clean(k): _clean_record(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_clean_record(v) for v in value]
+    return _clean(value) if isinstance(value, str) else value
+
+
+def record_approved_requirement_change(requirements_or_path, previous_decision, reason, new_confirmation,
+                                       *, change_id=None, target_id=None, confirmed_by=None,
+                                       confirmed_at=None, affected_ids=None, updater=None, out_path=None):
+    """Apply the caller's approved edits to a copy and append to the original audit trail."""
+    original = load_requirements(requirements_or_path)
+    result = deepcopy(original)
+    if updater is not None:
+        if not callable(updater):
+            raise ValueError("updater 必须可调用")
+        updated = updater(result)
+        if updated is not None:
+            if not isinstance(updated, dict):
+                raise ValueError("updater 必须返回字典或 None")
+            result.update(deepcopy(updated))
+    history = result["change_log"] = deepcopy(original.get("change_log", []))
+    load_requirements(result)
+    if change_id is None:
+        used = {r["id"] for group in (*_FIELDS, *_OPTIONAL) for r in result.get(group, [])}
+        n = len(history) + 1
+        while f"change-{n}" in used:
+            n += 1
+        change_id = f"change-{n}"
+    entry = dict(id=change_id, previous_decision=previous_decision, reason=reason,
+                 new_confirmation=new_confirmation)
+    optional = dict(target_id=target_id, confirmed_by=confirmed_by, confirmed_at=confirmed_at,
+                    affected_ids=affected_ids)
+    entry.update({k: deepcopy(v) for k, v in optional.items() if v is not None})
+    history.append(entry)
+    load_requirements(result)
+    if out_path is not None:
+        path = Path(out_path)
+        _guard_destination(path)
+        safe = load_requirements(_clean_record(result))
+        _atomic_write_text(path, (json.dumps(safe, ensure_ascii=False, indent=2) + "\n").encode())
+    return result
 
 
 def _analysis(source, board, mcu):
@@ -178,6 +259,149 @@ def _interfaces(baseline, current, record):
             record(r["id"], f"{pin} 脚 {net}{note}")
 
 
+def _manual_evidence(items):
+    missing = []
+    for item in items:
+        if not item.get("blocks_gate"):
+            continue
+        needed = item.get("required_evidence", "")
+        if item["status"] == "pending":
+            reason = "必需网表外证据尚未核实"
+        elif needed and not item.get("evidence_ref", "").strip():
+            reason = "已标为核实但缺少证据位置 evidence_ref"
+        else:
+            continue
+        missing.append(dict(id=item["id"], stage=item["stage"], description=item["description"],
+                            required_evidence=needed, reason=reason))
+    return _clean_record(missing)
+
+
+def _decision_results(req, regressed, missing):
+    manual = {m["id"]: m for m in req["manual_verify_items"]}
+    for decision in req.get("user_decisions", []):
+        links = {k: decision.get(k, []) for k in _LINKS}
+        engineering = set(map(_clean, links["linked_component_ids"] + links["linked_interface_ids"]))
+        linked = [manual[k] for k in links["linked_manual_ids"]]
+        failures = [r for r in regressed if r["id"] in engineering]
+        manual_ids = set(map(_clean, links["linked_manual_ids"]))
+        gaps = [r for r in missing if r["id"] in manual_ids]
+        refs = [m["evidence_ref"].strip() for m in linked
+                if m["status"] == "verified" and m.get("evidence_ref", "").strip()]
+        if failures:
+            status = "regressed"
+        elif gaps:
+            status = "pending_evidence"
+        elif (any(m["status"] == "pending" for m in linked)
+              or decision.get("evidence_required", "").strip() and not refs):
+            status = "verified_with_manual_pending" if engineering else "pending_manual"
+        elif engineering or linked:
+            status = "verified"
+        else:
+            status = "unlinked"
+        confirmation = decision.get("confirmation_status", "confirmed")
+        fields = {k: decision.get(k, "") for k in
+                  ("id", "confirmed_requirement", "user_quote", "evidence_required", "notes")}
+        yield _clean_record(dict(**fields, **links, user_confirmed=confirmation == "confirmed",
+                                 confirmation_status=confirmation, engineering_status=status,
+                                 regressed_items=failures, missing_evidence_items=gaps, evidence_refs=refs))
+
+
+_NEXT = {
+    "regressed": "恢复原要求并复核，或取得用户批准、记录变更后重跑门禁",
+    "pending_evidence": "补齐必需证据，核实后填写 evidence_ref 并重跑门禁",
+    "verified_with_manual_pending": "完成关联人工核验并记录依据",
+    "pending_manual": "核实用户要求并附上人工核验依据",
+    "verified": "保留本轮证据，改版后复核",
+    "unlinked": "关联必留器件、接口或人工核验项",
+}
+
+
+def _impact_category(code):
+    if code == "REQ_MCU_CHANGED":
+        return "mcu"
+    if code == "REQ_COMPONENT_MISSING":
+        return "component_missing"
+    if code.startswith("REQ_COMPONENT_"):
+        return "component_param_changed"
+    if code == "REQ_POWER_RAIL_MISSING":
+        return "power_rail"
+    if code == "REQ_BASELINE_SILENT_REPLACED":
+        return "baseline"
+    return "interface"
+
+
+def _impact_line(item):
+    suffix = {"REQ_COMPONENT_MISSING": "缺失", "REQ_POWER_RAIL_MISSING": "缺失",
+              "REQ_MCU_CHANGED": "变更或缺失", "REQ_COMPONENT_SPEC_CHANGED": "名称或封装变化"}
+    return item["message"] + suffix.get(item["code"], "")
+
+
+def _acceptance_items(decisions, verified, regressed, missing):
+    covered = set()
+    for d in decisions:
+        status = d["engineering_status"]
+        ids = d["linked_component_ids"] + d["linked_interface_ids"]
+        covered.update(ids + d["linked_manual_ids"])
+        original = d["confirmed_requirement"]
+        if d["user_quote"]:
+            original += f"（用户原话“{d['user_quote']}”）"
+        results = [r["code"] + " " + _impact_line(r) for r in d["regressed_items"]]
+        results.extend(f"{m['description']} {m['reason']} {m['required_evidence']}"
+                       for m in d["missing_evidence_items"])
+        results.extend(f"{v['message']} 已核实" for v in verified if v["id"] in ids)
+        if status in ("pending_manual", "verified_with_manual_pending"):
+            results.append("待人工核实 " + d["evidence_required"])
+        elif status == "unlinked":
+            results.append("尚无关联核验项")
+        elif status == "verified" and d["linked_manual_ids"]:
+            results.append("关联人工项已核实")
+        source = "manual_verify_items" if d["linked_manual_ids"] and not ids else "requirements_check"
+        if status == "pending_evidence":
+            source = "requirements_evidence"
+        elif status in ("pending_manual", "verified_with_manual_pending"):
+            source = "manual_verify_items"
+        locations = ids + d["linked_manual_ids"] + d["evidence_refs"]
+        yield dict(requirement_id=d["id"], original_requirement=original, user_confirmed=d["user_confirmed"],
+                   engineering_status=status, actual_result="；".join(results),
+                   evidence_location="、".join(locations) or "未关联", source_check=source, next_step=_NEXT[status])
+    for r in regressed:
+        if r["id"] not in covered:
+            yield dict(requirement_id=r["id"], original_requirement="保留基线要求 " + r["id"],
+                       user_confirmed=False, engineering_status="regressed",
+                       actual_result=r["code"] + " " + _impact_line(r), evidence_location="regressed/" + r["id"],
+                       source_check="requirements_check", next_step=_NEXT["regressed"])
+    for m in missing:
+        if m["id"] not in covered:
+            yield dict(requirement_id=m["id"], original_requirement=m["description"],
+                       user_confirmed=False, engineering_status="pending_evidence",
+                       actual_result=m["reason"] + " " + m["required_evidence"],
+                       evidence_location="manual_verify_items/" + m["id"],
+                       source_check="requirements_evidence", next_step=_NEXT["pending_evidence"])
+
+
+def _summarize(result):
+    categories = dict(mcu=0, component_missing=0, component_param_changed=0, power_rail=0, interface=0)
+    for r in result["regressed"]:
+        category = _impact_category(r["code"])
+        categories[category] = categories.get(category, 0) + 1
+    result["impact_summary"].update(has_impact=bool(result["regressed"]), counts_by_category=categories,
+                                    lines_zh=[_impact_line(r) for r in result["regressed"]])
+    counts = {k: len(result[k]) for k in ("verified", "regressed", "pending_manual", "pending_hardware")}
+    missing = result["missing_required_evidence"]
+    pending = counts["pending_manual"] + counts["pending_hardware"]
+    status = ("FAIL" if counts["regressed"] else "BLOCKED_MISSING_EVIDENCE" if missing
+              else "PASS_WITH_MANUAL_PENDING" if pending else "PASS")
+    summary = (f"已验 {counts['verified']}，退化 {counts['regressed']}，待人工 {counts['pending_manual']}，"
+               f"待实物 {counts['pending_hardware']}")
+    if missing:
+        summary += f"，缺必需证据 {len(missing)}"
+    result.update(status=status, has_regression=bool(counts["regressed"]), counts=counts,
+                  has_missing_evidence=bool(missing), summary_zh=summary,
+                  acceptance_items=list(_acceptance_items(result["user_decision_results"], result["verified"],
+                                                          result["regressed"], missing)))
+    return result
+
+
 def evaluate_requirements(requirements_or_path, analysis_or_project, *, board=None, mcu=None) -> dict:
     req = load_requirements(requirements_or_path)
     raw_data = _analysis(analysis_or_project, board, mcu)
@@ -186,30 +410,15 @@ def evaluate_requirements(requirements_or_path, analysis_or_project, *, board=No
     current = _draft(raw_data)
     verified, regressed = [], []
 
-    categories = dict(mcu=0, component_missing=0, component_param_changed=0, power_rail=0, interface=0)
     affected = set()
-    lines = []
 
     def record(key, message, code=None, refs=()):
         item = dict(id=_clean(key), message=_clean(message))
         if code:
             regressed.append(dict(item, code=code))
-            if code == "REQ_MCU_CHANGED":
-                category, suffix = "mcu", "变更或缺失"
-            elif code == "REQ_COMPONENT_MISSING":
-                category, suffix = "component_missing", "缺失"
-            elif code.startswith("REQ_COMPONENT_"):
-                category = "component_param_changed"
-                suffix = "名称或封装变化" if code == "REQ_COMPONENT_SPEC_CHANGED" else ""
-            elif code == "REQ_POWER_RAIL_MISSING":
-                category, suffix = "power_rail", "缺失"
-            else:
-                category, suffix = "interface", ""
-                if req["mcu"]:
-                    affected.add(_clean(req["mcu"]["designator"]))
-            categories[category] += 1
+            if _impact_category(code) == "interface" and req["mcu"]:
+                affected.add(_clean(req["mcu"]["designator"]))
             affected.update(_clean(ref) for ref in refs)
-            lines.append(item["message"] + suffix)
         else:
             verified.append(item)
 
@@ -245,15 +454,14 @@ def evaluate_requirements(requirements_or_path, analysis_or_project, *, board=No
         if item["status"] == "pending":
             key = "pending_manual" if item["stage"] == "manual_review" else "pending_hardware"
             groups[key].append({k: _clean(item[k]) for k in _FIELDS["manual_verify_items"]})
-    counts = {k: len(v) for k, v in groups.items()}
-    pending = counts["pending_manual"] + counts["pending_hardware"]
-    status = "FAIL" if regressed else "PASS_WITH_MANUAL_PENDING" if pending else "PASS"
-    summary = (f"已验 {len(verified)}，退化 {len(regressed)}，待人工 {counts['pending_manual']}，"
-               f"待实物 {counts['pending_hardware']}")
-    return dict(schema_version=_VERSION, status=status, has_regression=bool(regressed), **groups,
-                impact_summary=dict(has_impact=bool(regressed), counts_by_category=categories,
-                                    affected_designators=sorted(affected - {""}), lines_zh=lines),
-                counts=counts, summary_zh=summary, disclaimer_zh="需求核对不能替代人工复核与实板验证。")
+    missing = _manual_evidence(req["manual_verify_items"])
+    return _summarize(dict(
+        schema_version=_VERSION, **groups, missing_required_evidence=missing,
+        blocking_manual_count=sum(m.get("blocks_gate", False) for m in req["manual_verify_items"]),
+        user_decision_results=list(_decision_results(req, regressed, missing)),
+        approved_changes=_clean_record(req.get("change_log", [])),
+        impact_summary=dict(affected_designators=sorted(affected - {""})),
+        disclaimer_zh="需求核对不能替代人工复核与实板验证。"))
 
 
 def write_requirements_draft(project_path, out_path, *, board=None, mcu=None) -> dict:

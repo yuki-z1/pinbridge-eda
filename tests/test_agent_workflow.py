@@ -12,6 +12,7 @@ from pinbridge_eda.agent_workflow import (
 )
 from pinbridge_eda.cli import main
 from pinbridge_eda.convergence import _workspace
+from pinbridge_eda.requirements import extract_requirements_draft, record_approved_requirement_change
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 READY = "READY_FOR_NEXT_STAGE"
@@ -27,6 +28,28 @@ def snapshot(errors=(), warnings=(), **extra):
 
     return dict(project_name="演示", diagnostics={"issues": []},
                 repair_brief=dict(p0_blockers=items(errors), p1_warnings=items(warnings)), **extra)
+
+
+def keys_board():
+    pins = [dict(pin_num=str(i), net=f"KEY{i}", role="GPIO", peers=[dict(designator=f"K{i}")])
+            for i in (1, 3)]
+    data = snapshot(mcu=dict(designator="U1", name="Chip", pins=pins),
+                    components=[dict(designator=k, name="Switch") for k in ("K1", "K3")],
+                    power_summary=dict(power_rails=["VCC", "GND"]))
+    req = extract_requirements_draft(data)
+    req["manual_verify_items"] = [dict(id="trial", description="抢答防误触发", stage="hardware_bench",
+                                       status="verified", blocks_gate=True, required_evidence="按键实测记录",
+                                       evidence_ref="记录第 3 页")]
+    req["user_decisions"] = [dict(id="keys", confirmed_requirement="K1 和 K3 独立触发",
+                                  user_quote="两个按键都要保留", linked_manual_ids=["trial"],
+                                  linked_component_ids=["component-K1", "component-K3"],
+                                  linked_interface_ids=["interface-1", "interface-3"])]
+    return data, req
+
+
+def swap_keys(data):
+    a, b = data["mcu"]["pins"]
+    a["net"], b["net"] = b["net"], a["net"]
 
 
 class GateTests(unittest.TestCase):
@@ -168,6 +191,149 @@ class GateTests(unittest.TestCase):
             row = run_agent_gate(project, self.root / state, "S2_SCH", evidence_report=report)
             self.assertEqual(row["check_statuses"]["evidence_binding"], state)
             self.assertEqual(row["decision"], decision)
+
+    def test_requirements_lock_and_reuse(self):
+        data, req = keys_board()
+        req["user_decisions"][0]["notes"] = str(self.root / "private.txt")
+        first = self.gate(data, requirements=req)
+        self.assertEqual(first["decision"], READY)
+        self.assertEqual(first["check_statuses"]["requirements_evidence"], "PASS")
+        self.assertIn("requirements_evidence", first["requested_checks"])
+        self.assertEqual(first["requirements_baseline_status"], "LOCKED")
+        self.assertEqual(len(first["requirements_fingerprint"]), 64)
+        self.assertEqual(self.gate(data, requirements=req)["requirements_baseline_status"], "UNCHANGED")
+        baseline = self.run_dir / "requirements_baseline.json"
+        saved = baseline.read_bytes()
+        req["user_decisions"][0]["notes"] = "附注"
+        row = self.gate(data, requirements=req)
+        self.assertEqual(row["requirements_baseline_status"], "LOCKED_RETAINED_NO_APPROVAL")
+        self.assertEqual(row["decision"], READY)
+        self.assertEqual(saved, baseline.read_bytes())
+        report = (self.run_dir / "workflow_report.md").read_text("utf8")
+        for s in ("用户确认了选择 ≠ 工程已核实符合", "| 原要求 | 确认/核实状态 | 实际结果 | 证据位置 | 下一步 |",
+                  "记录第 3 页", "两个按键都要保留"):
+            self.assertIn(s, report)
+        for path in self.run_dir.iterdir():
+            self.assertNotIn(self.root.name, path.read_text("utf8"))
+            self.assertNotIn(b"\r", path.read_bytes())
+        self.assertEqual(self.gate(snapshot())["requirements_baseline_status"], "SKIPPED_INCOMPLETE_SNAPSHOT")
+        data["components"].pop()
+        row = self.gate(data)
+        self.assertEqual(row["requirements_baseline_status"], "REUSED_LOCKED_BASELINE")
+        self.assertEqual(row["decision"], HOLD)
+        self.assertIn("两个按键都要保留", row["requirements_check"]["acceptance_items"][0]["original_requirement"])
+        row = self.gate(data, requirements=extract_requirements_draft(data))
+        self.assertEqual(row["decision"], HOLD)
+        self.assertEqual(saved, baseline.read_bytes())
+        check = row["requirements_check"]
+        self.assertEqual(check["status"], "FAIL")
+        self.assertEqual(check["counts"]["regressed"], 2)
+        self.assertEqual(len(check["impact_summary"]["lines_zh"]), 2)
+        self.assertIn("退化 2", check["summary_zh"])
+        self.assertEqual({c["code"] for c in check["regressed"]},
+                         {"REQ_BASELINE_SILENT_REPLACED", "REQ_COMPONENT_MISSING"})
+        self.assertIn("REQ_BASELINE_SILENT_REPLACED", str(check["acceptance_items"]))
+        self.assertIn("两个按键都要保留", str(check["acceptance_items"]))
+
+    def test_replacement_cannot_hide_either_set_of_findings(self):
+        data, req = keys_board()
+        self.gate(data, requirements=req)
+        data["components"].pop()
+        replacement = extract_requirements_draft(data)
+        replacement["required_power_rails"].append("VDD")
+        replacement["manual_verify_items"][0]["blocks_gate"] = True
+        row = self.gate(data, requirements=replacement)
+        self.assertEqual(row["decision"], HOLD)
+        check = row["requirements_check"]
+        self.assertEqual({r["code"] for r in check["regressed"]},
+                         {"REQ_BASELINE_SILENT_REPLACED", "REQ_COMPONENT_MISSING", "REQ_POWER_RAIL_MISSING"})
+        self.assertEqual(check["blocking_manual_count"], 2)
+        self.assertTrue(check["has_missing_evidence"])
+        self.assertEqual(row["check_statuses"]["requirements_evidence"], "UNAVAILABLE")
+        self.assertIn("器件 K3缺失", str(check["acceptance_items"]))
+        self.assertEqual(sum(check["impact_summary"]["counts_by_category"].values()), 3)
+
+    def test_requirements_swap_sources(self):
+        data, req = keys_board()
+        self.gate(data, requirements=req)
+        swap_keys(data)
+        row = self.gate(data, requirements=req)
+        self.assertEqual((row["p0_count"], row["p1_count"], row["decision"]), (0, 0, HOLD))
+        self.assertEqual({(c["source_check"], c["code"]) for c in row["functional_changes"]},
+                         {("convergence_transition", "net_mapping_swapped"),
+                          ("requirements_check", "REQ_INTERFACE_SWAPPED")})
+        self.assertIn("映射互换", str(row["decision_reasons"]))
+        todo = (self.run_dir / "workflow_report.md").read_text("utf8").rsplit("### 待办 P0 / P1", 1)[1]
+        for s in ("requirements_check", "REQ_INTERFACE_SWAPPED", "convergence_transition",
+                  "net_mapping_swapped", "下一步"):
+            self.assertIn(s, todo)
+
+    def test_evidence_gate_and_stale_report(self):
+        for status in ("pending", "verified"):
+            data, req = keys_board()
+            manual = req["manual_verify_items"][0]
+            manual.update(status=status, evidence_ref="  ")
+            row = self.gate(data, folder=status, requirements=req)
+            self.assertEqual(row["decision"], BLOCKED)
+            self.assertFalse(row["all_requested_checks_passed"])
+            self.assertEqual(row["check_statuses"]["requirements_evidence"], "UNAVAILABLE")
+            for s in ("抢答防误触发", "按键实测记录"):
+                self.assertIn(s, str(row["decision_reasons"]))
+            report = (self.root / status / "workflow_report.md").read_text("utf8")
+            self.assertIn("缺失的必需网表外证据（暂停放行）", report)
+            self.assertEqual(self.gate(data, folder=status, requirements=extract_requirements_draft(data))
+                             ["decision"], BLOCKED)
+            manual.update(status="verified", evidence_ref="实测报告第 3 页")
+            self.assertEqual(self.gate(data, folder=status, requirements=req)["decision"], READY)
+        project = next(EXAMPLES.glob("01*"))
+        req = extract_requirements_draft(project)
+        row = run_agent_gate(project, self.run_dir, "S2_SCH", requirements=req,
+                             evidence_report={"project_fingerprint": "0" * 64})
+        self.assertEqual(row["decision"], FIX)
+        self.assertEqual(row["evidence_binding"]["status"], "STALE_EVIDENCE")
+        self.assertNotIn("requirements_evidence", row["check_statuses"])
+        self.assertNotIn("requirements_evidence", row["requested_checks"])
+        self.assertEqual(run_agent_gate(project, self.run_dir, "S2_SCH")["requirements_baseline_status"],
+                         "REUSED_LOCKED_BASELINE")
+
+    def test_approved_key_swap_preserves_other_requirements(self):
+        for case, expected in (("keys", READY), ("power", HOLD), ("button", HOLD),
+                               ("p0", FIX), ("p1", "USER_DECISION_P1"), ("missing", BLOCKED),
+                               ("unrelated", HOLD)):
+            with self.subTest(case=case):
+                data, req = keys_board()
+                if case == "unrelated":
+                    data["components"].append(dict(designator="EXTRA"))
+                self.gate(data, folder=case, requirements=req)
+                swap_keys(data)
+                approved = record_approved_requirement_change(
+                    req, "原键位", "面板转向", "同意对调 KEY1 和 KEY3", target_id="keys",
+                    affected_ids=["interface-1", "interface-3"],
+                    updater=lambda r: r.update(required_interfaces=extract_requirements_draft(data)
+                                               ["required_interfaces"]))
+                if case == "power":
+                    data["power_summary"]["power_rails"].pop()
+                elif case == "button":
+                    data["components"].pop(0)
+                elif case == "unrelated":
+                    data["components"].pop()
+                elif case == "missing":
+                    approved["manual_verify_items"][0]["status"] = "pending"
+                elif case in ("p0", "p1"):
+                    data["repair_brief"] = snapshot(errors=["X"] if case == "p0" else [],
+                                                   warnings=["Y"] if case == "p1" else [])["repair_brief"]
+                row = self.gate(data, folder=case, requirements=approved)
+                self.assertEqual(row["decision"], expected)
+                self.assertEqual(row["requirements_baseline_status"], "UPDATED_WITH_APPROVAL")
+                self.assertEqual(row["baseline_approved_changes"], approved["change_log"])
+                self.assertTrue(row["transition"]["has_functional_regression"])
+                if case == "keys":
+                    self.assertFalse(row["has_functional_regression"])
+                    self.assertIn("用户批准", str(row["decision_reasons"]))
+                    report = (self.root / case / "workflow_report.md").read_text("utf8")
+                    for s in ("已确认的需求基线变更记录", "原键位", "面板转向", "同意对调 KEY1 和 KEY3"):
+                        self.assertIn(s, report)
+                    self.assertEqual(self.gate(data, folder=case)["decision"], READY)
 
     def test_swapped_keys_hold(self):
         # CASE-010: identical counts and retained pins do not justify advancing.

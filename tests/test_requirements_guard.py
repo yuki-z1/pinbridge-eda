@@ -12,6 +12,7 @@ from pinbridge_eda.topology_engine import analyze_project
 from pinbridge_eda.convergence import _workspace, analyze_convergence
 from pinbridge_eda.requirements import (
     evaluate_requirements, extract_requirements_draft, load_requirements, write_requirements_draft,
+    record_approved_requirement_change,
 )
 
 
@@ -29,6 +30,10 @@ class RealBoardRequirementsTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             self.assertEqual(main(["req-init", str(self.board), "--out", str(self.path), "--json"]), 0)
         req = load_requirements(self.path)
+        self.assertEqual(set(req), {"schema_version", "project_name", "mcu", "required_components",
+                                    "required_interfaces", "required_power_rails", "manual_verify_items"})
+        for item in req["manual_verify_items"]:
+            self.assertEqual(set(item), {"id", "stage", "description", "status"})
         self.assertEqual(req, extract_requirements_draft(self.board))
         parts = {row["designator"]: row for row in req["required_components"]}
         self.assertEqual(parts["R1"]["value"], "1k")
@@ -36,6 +41,9 @@ class RealBoardRequirementsTests(unittest.TestCase):
         self.assertEqual(parts["U1"]["lcsc_part"], "C8734")
         result = evaluate_requirements(self.path, self.board)
         self.assertEqual(result["counts"]["verified"], 38)
+        self.assertEqual(result["summary_zh"], "已验 38，退化 0，待人工 2，待实物 1")
+        self.assertEqual(result["blocking_manual_count"], 0)
+        self.assertEqual(result["acceptance_items"], [])
         self.assertEqual(result["regressed"], [])
 
     def check_change(self, key, old, new, expected):
@@ -122,6 +130,107 @@ class RequirementTests(unittest.TestCase):
         for item in self.req["manual_verify_items"]:
             item["status"] = "verified"
         self.assertEqual(evaluate_requirements(self.req, self.data)["status"], "PASS")
+
+    def test_user_confirmation_and_evidence(self):
+        manual = dict(id="trial", stage="hardware_bench", description="抢答防误触发",
+                      required_evidence="两键单独触发实测", blocks_gate=True, status="verified",
+                      evidence_ref="实测记录第 2 页")
+        decision = dict(id="keys", confirmed_requirement="K1 与 K3 保持独立功能",
+                        user_quote="两个按键都要保留", evidence_required="防误触发记录",
+                        linked_component_ids=["component-K1", "component-K3"],
+                        linked_interface_ids=["interface-1", "interface-3"], linked_manual_ids=["trial"])
+        self.req.update(user_decisions=[decision], manual_verify_items=[manual])
+        result = evaluate_requirements(self.req, self.data)
+        self.assertEqual(result["status"], "PASS")
+        self.assertFalse(result["has_missing_evidence"])
+        d, = result["user_decision_results"]
+        self.assertTrue(d["user_confirmed"])
+        self.assertEqual(d["confirmation_status"], "confirmed")
+        self.assertEqual(d["engineering_status"], "verified")
+        self.assertEqual(d["evidence_refs"], [manual["evidence_ref"]])
+        a, = result["acceptance_items"]
+        self.assertEqual(set(a), {"requirement_id", "original_requirement", "user_confirmed",
+                                  "engineering_status", "actual_result", "evidence_location",
+                                  "source_check", "next_step"})
+        self.assertIn(decision["user_quote"], a["original_requirement"])
+        self.assertIn(manual["evidence_ref"], a["evidence_location"])
+        self.assertIn("KEY3", a["actual_result"])
+        manual["evidence_ref"] = "  "
+        result = evaluate_requirements(self.req, self.data)
+        self.assertEqual(result["status"], "BLOCKED_MISSING_EVIDENCE")
+        self.assertIn("，缺必需证据 1", result["summary_zh"])
+        self.assertEqual(result["user_decision_results"][0]["engineering_status"], "pending_evidence")
+        self.data["components"].pop(1)
+        result = evaluate_requirements(self.req, self.data)
+        self.assertEqual(result["status"], "FAIL")
+        self.assertEqual(len(result["acceptance_items"]), 1)
+        d, = result["user_decision_results"]
+        self.assertEqual(d["engineering_status"], "regressed")
+        self.assertEqual(d["regressed_items"][0]["code"], "REQ_COMPONENT_MISSING")
+        self.assertEqual(d["missing_evidence_items"][0]["id"], "trial")
+
+    def test_decision_states_and_unlinked_items(self):
+        self.req["user_decisions"] = [
+            dict(id="old", confirmed_requirement="旧决定", confirmation_status="superseded"),
+            dict(id="a", confirmed_requirement="待测", linked_manual_ids=["manual-1"]),
+            dict(id="b", confirmed_requirement="预算", evidence_required="清单"),
+            dict(id="c", confirmed_requirement="按键", linked_component_ids=["component-K1"],
+                 linked_manual_ids=["manual-2"]),
+            dict(id="d", confirmed_requirement="参数", linked_interface_ids=["interface-1"],
+                 evidence_required="波形")]
+        self.req["manual_verify_items"][2]["blocks_gate"] = True
+        self.data["components"].pop(1)
+        result = evaluate_requirements(self.req, self.data)
+        self.assertFalse(result["user_decision_results"][0]["user_confirmed"])
+        self.assertEqual([d["engineering_status"] for d in result["user_decision_results"]],
+                         ["unlinked", "pending_manual", "pending_manual", "verified_with_manual_pending",
+                          "verified_with_manual_pending"])
+        self.assertEqual([a["requirement_id"] for a in result["acceptance_items"][-2:]],
+                         ["component-K3", "manual-3"])
+
+    def test_optional_schema_validation(self):
+        self.req.update(user_decisions=[dict(id="d", confirmed_requirement="独立按键")],
+                        change_log=[dict(id="c", previous_decision="旧", reason="布局", new_confirmation="新")])
+        for group, field, invalid in (
+                (None, "user_decisions", [None, {}, [False]]), (None, "change_log", [0, {}, [None]]),
+                ("user_decisions", "id", ["", "component-K1", 1]),
+                ("user_decisions", "confirmed_requirement", [" ", None]),
+                ("user_decisions", "confirmation_status", ["unknown", [], None]),
+                ("user_decisions", "linked_component_ids", [["manual-1"], ["component-K1"] * 2, "x"]),
+                ("user_decisions", "linked_interface_ids", [["component-K1"], [None]]),
+                ("user_decisions", "linked_manual_ids", [["interface-1"], [""]]),
+                ("change_log", "id", ["d", "manual-1"]), ("change_log", "affected_ids", [["a", "a"], [1]]),
+                ("manual_verify_items", "blocks_gate", [1, 0, "true", None]),
+                ("manual_verify_items", "required_evidence", [" ", False]),
+                ("manual_verify_items", "evidence_ref", [1, None]),
+                *(("user_decisions", k, [1, None]) for k in ("user_quote", "notes", "evidence_required")),
+                *(("change_log", k, [" ", 1]) for k in ("previous_decision", "reason", "new_confirmation",
+                                                        "target_id", "confirmed_by", "confirmed_at"))):
+            for v in invalid:
+                req = deepcopy(self.req)
+                (req[group][0] if group else req)[field] = v
+                with self.subTest(field=field, value=v), self.assertRaises(ValueError):
+                    load_requirements(req)
+
+    def test_approved_change_copy_history_and_guard(self):
+        req = deepcopy(self.req)
+        with _workspace() as tmp:
+            path = tmp / "requirements.json"
+            first = record_approved_requirement_change(
+                self.req, "原决定", "调整", "用户确认", target_id="interface-1",
+                confirmed_by="用户", confirmed_at="本轮", affected_ids=["interface-1"],
+                updater=lambda r: r["required_interfaces"][0].update(net="KEY_LEFT"), out_path=path)
+            self.assertEqual(self.req, req)
+            self.assertEqual(load_requirements(path), first)
+            second = record_approved_requirement_change(
+                path, "调整后", "布局修改", "同意", updater=lambda r: dict(change_log=[], project_name="新版"))
+            self.assertEqual(second["change_log"][:1], first["change_log"])
+            self.assertEqual(len({c["id"] for c in second["change_log"]}), 2)
+            self.assertEqual(second["required_interfaces"][0]["net"], "KEY_LEFT")
+            with self.assertRaises(ValueError):
+                record_approved_requirement_change(first, "旧", "原因", "新", change_id="component-K1")
+            with self.assertRaises(PermissionError):
+                record_approved_requirement_change(first, "旧", "原因", "新", out_path=tmp / "x.eprj3/req.json")
 
     def test_legacy_and_nullable_parameters(self):
         self.assertEqual(self.req["schema_version"], "1.0")
