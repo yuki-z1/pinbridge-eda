@@ -591,3 +591,186 @@ class S3DeferralTests(unittest.TestCase):
             report = (self.root / ("final-" + stage) / "workflow_report.md").read_text("utf-8")
             self.assertIn("Safe Spacing", report)
             self.assertIn("Track(trk1) ↔ Via(via1)", report)
+
+
+class BudgetAndEscalationTests(unittest.TestCase):
+    def setUp(self):
+        tmp = _workspace()
+        self.root = tmp.__enter__()
+        self.addCleanup(tmp.__exit__, None, None, None)
+
+    def write(self, name, data):
+        path = self.root / name
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        return path
+
+    def snap(self, errors=(), warnings=(), *, tag="", pcb=False):
+        def make(codes):
+            return [dict(code=c, targets=[tag or "U1"], message_zh="风险 " + c) for c in codes]
+
+        data = dict(
+            project_name="BudgetDemo",
+            diagnostics={"issues": []},
+            repair_brief=dict(p0_blockers=make(errors), p1_warnings=make(warnings)),
+        )
+        if pcb:
+            data.update(
+                has_pcb=True,
+                pcb_consistency=dict(checked=True, ok=True),
+                deep_check=dict(enabled=True, issues=[dict(code=c, severity="error", targets=["U1"]) for c in errors]),
+            )
+        return data
+
+    def test_profile_budget_validation(self):
+        p = load_workflow_profile({"max_rounds_budget": 8, "max_stage_rework_rounds": 3, "max_evidence_retry_rounds": 2})
+        self.assertEqual((p.max_stage_rework_rounds, p.max_evidence_retry_rounds), (3, 2))
+        for bad in (
+            {"max_stage_rework_rounds": 0},
+            {"max_stage_rework_rounds": True},
+            {"max_stage_rework_rounds": 9, "max_rounds_budget": 8},
+            {"max_evidence_retry_rounds": -1},
+            {"max_evidence_retry_rounds": 5, "max_rounds_budget": 4},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                load_workflow_profile(bad)
+
+    def test_no_progress_and_same_fingerprint_and_clean_stage_advance(self):
+        clean = self.write("clean.json", self.snap())
+        err = self.write("err.json", self.snap(("PCB_CLEARANCE_RISK",), pcb=True))
+        run_dir = self.root / "advance"
+        r1 = run_agent_gate(clean, run_dir, "S2_SCH")
+        self.assertEqual(r1["decision"], READY)
+        r2 = run_agent_gate(err, run_dir, "S4_PCB")
+        self.assertEqual(r2["decision"], FIX)
+        self.assertEqual(r2["no_progress_rounds"], 0)
+        r3 = run_agent_gate(err, run_dir, "S4_PCB")
+        self.assertEqual(r3["decision"], FIX)
+        self.assertEqual(r3["budget_summary"]["same_fingerprint_streak"], 2)
+        r4 = run_agent_gate(err, run_dir, "S4_PCB")
+        self.assertEqual(r4["decision"], ESCALATE)
+        self.assertEqual(r4["budget_summary"]["same_fingerprint_streak"], 3)
+
+    def test_evidence_retry_does_not_pollute_oscillation_history(self):
+        a = self.write("a.json", self.snap(("ERR_A",)))
+        b = self.write("b.json", self.snap(("ERR_B",)))
+        bad_nat = self.write("bad.json", {"foo": "bar"})
+        good_nat = self.write("good.json", [])
+        pol = dict(require_native_check=True, max_rounds_budget=8, max_no_progress_rounds=5)
+
+        run1 = self.root / "no-false-osc"
+        self.assertEqual(run_agent_gate(a, run1, "S2_SCH", native_report=good_nat, profile=pol)["decision"], FIX)
+        self.assertEqual(run_agent_gate(a, run1, "S2_SCH", native_report=bad_nat, profile=pol)["decision"], BLOCKED)
+        r3 = run_agent_gate(a, run1, "S2_SCH", native_report=good_nat, profile=pol)
+        self.assertEqual(r3["decision"], FIX)
+        self.assertNotIn("震荡", " ".join(r3["decision_reasons"]))
+
+        run2 = self.root / "real-osc"
+        run_agent_gate(a, run2, "S2_SCH", native_report=good_nat, profile=pol)
+        run_agent_gate(a, run2, "S2_SCH", native_report=bad_nat, profile=pol)
+        run_agent_gate(b, run2, "S2_SCH", native_report=good_nat, profile=pol)
+        r4 = run_agent_gate(a, run2, "S2_SCH", native_report=good_nat, profile=pol)
+        self.assertEqual(r4["decision"], ESCALATE)
+        self.assertIn("问题集震荡，回到 R1", r4["decision_reasons"][0])
+
+    def test_cross_stage_switching_cannot_bypass_budgets(self):
+        s2_err = self.write("s2.json", self.snap(("ERR_S2",)))
+        s3_err = self.write("s3.json", self.snap(("PCB_CLEARANCE_RISK",), pcb=True))
+        pol = dict(max_rounds_budget=6, max_stage_rework_rounds=2, max_no_progress_rounds=6)
+        run_dir = self.root / "switch"
+        self.assertEqual(run_agent_gate(s2_err, run_dir, "S2_SCH", profile=pol)["decision"], FIX)
+        self.assertEqual(run_agent_gate(s3_err, run_dir, "S3_LAYOUT", profile=pol)["decision"], FIX)
+        r3 = run_agent_gate(s2_err, run_dir, "S2_SCH", profile=pol)
+        self.assertEqual(r3["decision"], ESCALATE)
+        self.assertEqual(r3["budget_summary"]["stage_rework_rounds"], 2)
+        self.assertEqual(r3["budget_summary"]["total_rounds_used"], 3)
+        self.assertTrue(any("阶段 S2_SCH 返工已达上限" in x for x in r3["decision_reasons"]))
+
+    def test_evidence_retry_cap_and_process_restart_persistence(self):
+        import subprocess
+        import sys
+
+        snap = self.write("s2.json", self.snap())
+        bad_nat = self.write("bad.json", "{invalid")
+        pol = self.write("pol.json", dict(require_native_check=True, max_rounds_budget=5, max_evidence_retry_rounds=2))
+        run_dir = self.root / "restart-ledger"
+
+        def invoke_subprocess():
+            proc = subprocess.run(
+                [sys.executable, "-m", "pinbridge_eda", "agent-gate", str(snap),
+                 "--stage", "S2_SCH", "--run-dir", str(run_dir),
+                 "--profile", str(pol), "--native-report", str(bad_nat), "--json"],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(proc.returncode, 1)
+            return json.loads(proc.stdout)
+
+        r1 = invoke_subprocess()
+        r2 = invoke_subprocess()
+        r3 = invoke_subprocess()
+        self.assertEqual((r1["decision"], r1["budget_summary"]["evidence_retry_rounds"]), (BLOCKED, 1))
+        self.assertEqual((r2["decision"], r2["budget_summary"]["evidence_retry_rounds"]), (BLOCKED, 2))
+        self.assertEqual((r3["decision"], r3["budget_summary"]["evidence_retry_rounds"]), (ESCALATE, 3))
+        self.assertTrue(any("补证重试次数已超限" in x for x in r3["decision_reasons"]))
+        self.assertEqual(r3["round_index"], 3)
+
+        pol_total = dict(require_native_check=True, max_rounds_budget=2)
+        run2 = self.root / "retry-total-cap"
+        self.assertEqual(run_agent_gate(snap, run2, "S2_SCH", native_report=bad_nat, profile=pol_total)["decision"], BLOCKED)
+        r_cap = run_agent_gate(snap, run2, "S2_SCH", native_report=bad_nat, profile=pol_total)
+        self.assertEqual(r_cap["decision"], ESCALATE)
+        self.assertTrue(any("轮次预算已耗尽" in x for x in r_cap["decision_reasons"]))
+
+    def test_legacy_ledger_compatibility(self):
+        run_dir = self.root / "legacy"
+        run_dir.mkdir()
+        old_round = {
+            "ok": True, "schema_version": 1, "index": 1, "round_index": 1,
+            "stage": "S2_SCH", "label": "R1", "decision": "MUST_FIX_P0",
+            "effective_p0_count": 1, "unaccepted_p1_count": 0, "effective_total": 1,
+            "project_fingerprint": "a" * 64, "all_requested_checks_passed": False,
+            "accepted_p1_records": [], "unresolved_signature": ["P0-legacy"],
+            "p0_items": [], "p1_items": [], "p0_count": 1, "p1_count": 0,
+            "total_issues": 1, "net_endpoints": {}, "component_designators": [],
+            "mcu_name": "", "effective_signal_count": 0, "mcu_connected_pins": [],
+            "no_progress_rounds": 0, "decision_reasons": ["仍有 1 项阻断"],
+            "check_statuses": {"schematic_diagnostics": "FAIL"},
+            "skipped_checks": [], "native_report": None, "transition": None,
+            "requested_checks": ["schematic_diagnostics"],
+        }
+        old_state = {
+            "schema_version": 1, "project_name": "Legacy", "project_fingerprint": "a" * 64,
+            "profile": {"max_rounds_budget": 8}, "accepted_p1_records": [],
+            "skipped_checks": [], "all_requested_checks_passed": False,
+            "disclaimer_zh": "old", "latest_round": 1, "latest_stage": "S2_SCH",
+            "latest_decision": "MUST_FIX_P0", "rounds": [{"round_index": 1, "file": "round_01_gate.json"}],
+        }
+        (run_dir / "round_01_gate.json").write_text(json.dumps(old_round), "utf-8")
+        (run_dir / "workflow_state.json").write_text(json.dumps(old_state), "utf-8")
+        snap = self.write("next.json", self.snap())
+        row = run_agent_gate(snap, run_dir, "S2_SCH")
+        self.assertEqual((row["round_index"], row["decision"]), (2, READY))
+        self.assertEqual(row["budget_summary"]["total_rounds_used"], 2)
+
+    def test_escalate_report_contains_four_sections(self):
+        snap = self.write("clr.json", self.snap(("PCB_CLEARANCE_RISK",), pcb=True))
+        nat = self.write("drc.json", {
+            "state": "failed", "totalCount": 1,
+            "violations": [{"ruleName": "1oz", "errorType": "Safe Spacing",
+                            "obj1": "trk1", "obj1Type": "Track", "obj2": "via1", "obj2Type": "Via",
+                            "minDistance": 0.16, "clearance": 0.59}],
+        })
+        pol = dict(require_native_check=True, max_rounds_budget=2)
+        run_dir = self.root / "esc-four"
+        run_agent_gate(snap, run_dir, "S4_PCB", native_report=nat, native_kind="drc", profile=pol)
+        r2 = run_agent_gate(snap, run_dir, "S4_PCB", native_report=nat, native_kind="drc", profile=pol)
+        self.assertEqual(r2["decision"], ESCALATE)
+        esc = r2["escalation_summary"]
+        self.assertTrue(esc["escalation_reasons"])
+        self.assertIn("Safe Spacing", esc["current_real_issues"]["native_errors"][0]["code"])
+        self.assertIn("pcb_deep_check", esc["current_real_issues"]["failed_checks"])
+        self.assertEqual(len(esc["improvement_trend"]["rounds"]), 2)
+        self.assertTrue(any("不授予打样或通电放行许可" in s for s in esc["human_handover_steps"]))
+        report = (run_dir / "workflow_report.md").read_text("utf-8")
+        for token in ("### 人工升级复盘（ESCALATE_TO_HUMAN）", "**升级原因**", "**当前真实故障**",
+                      "**改善趋势**", "**人工接手步骤**", "Safe Spacing", "不授予打样或通电放行许可"):
+            self.assertIn(token, report)

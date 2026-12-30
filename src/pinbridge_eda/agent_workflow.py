@@ -36,6 +36,8 @@ class WorkflowProfile:
     require_firmware_verify: bool = False
     max_no_progress_rounds: int = 2
     max_rounds_budget: int = 8
+    max_stage_rework_rounds: int | None = None
+    max_evidence_retry_rounds: int | None = None
 
     def __post_init__(self):
         if self.min_power_mil is None or self.clearance_mil is None:
@@ -46,10 +48,16 @@ class WorkflowProfile:
         for key, value in asdict(self).items():
             if key == "require_pcb" and value is None:
                 continue
+            if key in ("max_stage_rework_rounds", "max_evidence_retry_rounds") and value is None:
+                continue
             if key.startswith("require_") and type(value) is not bool:
                 raise ValueError(f"{key} 必须为布尔值")
             if key.startswith("max_") and (type(value) is not int or value < 1):
                 raise ValueError(f"{key} 必须为正整数")
+        for key in ("max_stage_rework_rounds", "max_evidence_retry_rounds"):
+            value = getattr(self, key)
+            if value is not None and value > self.max_rounds_budget:
+                raise ValueError(f"{key} 不得大于 max_rounds_budget")
 
 
 def _read(path):
@@ -553,54 +561,225 @@ _BLOCKED_EVIDENCE_HINTS = {
 }
 
 
+def _budget_metrics(row, history, profile, *, is_missing):
+    stage = row["stage"]
+    stage_rework = sum(
+        1 for h in history
+        if h.get("stage") == stage and h.get("decision") not in ("READY_FOR_NEXT_STAGE", "BLOCKED_INCOMPLETE")
+    )
+    if not is_missing and row["effective_total"] > 0:
+        stage_rework += 1
+    evidence_retries = sum(1 for h in history if h.get("decision") == "BLOCKED_INCOMPLETE")
+    if is_missing:
+        evidence_retries += 1
+    fp = row.get("project_fingerprint")
+    same_fp = 0
+    if fp and not is_missing and row["effective_total"] > 0:
+        same_fp = 1
+        prev_was_missing = bool(history and history[-1].get("decision") == "BLOCKED_INCOMPLETE")
+        if not prev_was_missing:
+            for h in reversed(history):
+                if h.get("project_fingerprint") == fp and h.get("decision") != "READY_FOR_NEXT_STAGE":
+                    same_fp += 1
+                else:
+                    break
+    return dict(
+        total_rounds_used=row["index"],
+        max_rounds_budget=profile.max_rounds_budget,
+        stage=stage,
+        stage_rework_rounds=stage_rework,
+        max_stage_rework_rounds=profile.max_stage_rework_rounds,
+        evidence_retry_rounds=evidence_retries,
+        max_evidence_retry_rounds=profile.max_evidence_retry_rounds,
+        same_fingerprint_streak=same_fp,
+    )
+
+
+def _build_escalation_summary(row, history, esc_reasons, missing_reasons=()):
+    states = row.get("check_statuses") or {}
+    requested = row.get("requested_checks") or []
+    failed_checks = sorted(k for k, v in states.items() if v == "FAIL")
+    missing_checks = sorted(k for k in requested if states.get(k) not in ("PASS", "FAIL"))
+    native = row.get("native_report")
+    native_errors = [
+        dict(code=i.get("code", ""), error_type=i.get("error_type", ""), message_zh=i.get("message_zh", ""))
+        for i in ((native or {}).get("issues") or []) if i.get("severity") == "error"
+    ]
+    core_p0_items = [
+        dict(code=i.get("code", ""), targets=i.get("targets", []), message_zh=i.get("message_zh", ""))
+        for i in (row.get("p0_items") or [])
+    ]
+    core_p1_items = [
+        dict(code=i.get("code", ""), targets=i.get("targets", []), message_zh=i.get("message_zh", ""))
+        for i in (row.get("p1_items") or []) if not i.get("accepted")
+    ]
+    binding = row.get("evidence_binding") or {}
+    parts = []
+    if failed_checks:
+        parts.append(f"失败检查 {'、'.join(failed_checks)}")
+    if missing_checks:
+        parts.append(f"缺失/未知检查 {'、'.join(missing_checks)}")
+    if row["effective_p0_count"]:
+        parts.append(f"有效 P0 {row['effective_p0_count']} 项")
+    if row["unaccepted_p1_count"]:
+        parts.append(f"待确认 P1 {row['unaccepted_p1_count']} 项")
+    if native_errors:
+        parts.append(f"原生错误 {len(native_errors)} 条")
+    real_summary = "；".join(parts) if parts else "当前无未决 P0/P1（因预算或升级条件拦截，须人工确认后复核）"
+
+    all_rows = [*history, row]
+    trend_rounds = [
+        dict(
+            round_index=int(h.get("round_index") or h.get("index") or 0),
+            stage=h.get("stage", ""),
+            decision=h.get("decision", "ESCALATE_TO_HUMAN" if h is row else ""),
+            effective_p0_count=int(h.get("effective_p0_count") or 0),
+            unaccepted_p1_count=int(h.get("unaccepted_p1_count") or 0),
+            effective_total=int(h.get("effective_total") or (
+                int(h.get("effective_p0_count") or 0) + int(h.get("unaccepted_p1_count") or 0)
+            )),
+        )
+        for h in all_rows
+    ]
+    trend_summary = " → ".join(
+        f"R{t['round_index']}({t['stage']}:P0={t['effective_p0_count']},P1={t['unaccepted_p1_count']})"
+        for t in trend_rounds
+    )
+
+    steps = []
+    if missing_checks:
+        steps.append(f"补齐缺失/未知检查的有效证据：{'、'.join(missing_checks)}。")
+    if core_p0_items:
+        codes = "、".join(sorted({i["code"] for i in core_p0_items if i["code"]}))
+        steps.append(f"人工复核并修复 Core P0 阻断项：{codes or len(core_p0_items)}。")
+    if native_errors:
+        etypes = "、".join(sorted({(i["error_type"] or i["code"] or "未分类") for i in native_errors}))
+        steps.append(f"结合原生编辑器定位并修复原生报错（{len(native_errors)} 条，类型：{etypes}）。")
+    if binding.get("status") == "STALE_EVIDENCE":
+        steps.append("旧报告指纹已过期，请基于当前工程重新导出分析与原生报告。")
+    if core_p1_items:
+        steps.append(f"由设计者审阅 {len(core_p1_items)} 项未确认 P1 风险并决定修复或记录接受理由。")
+    if any("预算" in r or "上限" in r for r in esc_reasons):
+        steps.append("暂停自动返工，人工核对上述趋势与当前故障后再决定是否新开受控复核账本。")
+    steps.append("安全边界：ESCALATE_TO_HUMAN 仅为暂停升级，不授予打样或通电放行许可。")
+
+    return dict(
+        escalation_reasons=list(esc_reasons),
+        current_real_issues=dict(
+            failed_checks=failed_checks,
+            missing_checks=missing_checks,
+            missing_reasons=list(missing_reasons),
+            p0_count=row["p0_count"],
+            effective_p0_count=row["effective_p0_count"],
+            unaccepted_p1_count=row["unaccepted_p1_count"],
+            core_p0_items=core_p0_items,
+            core_p1_items=core_p1_items,
+            native_errors=native_errors[:20],
+            native_error_count=len(native_errors),
+            evidence_binding_status=binding.get("status"),
+            summary_zh=real_summary,
+        ),
+        improvement_trend=dict(rounds=trend_rounds, summary_zh=trend_summary),
+        human_handover_steps=steps,
+    )
+
+
 def _decide(row, history, profile):
     prev = history[-1] if history else None
     transition = convergence._transition(prev, row) if prev else None
-    progress = prev and (row["effective_p0_count"], row["effective_total"]) < (
-        prev["effective_p0_count"], prev["effective_total"])
-    streak = prev["no_progress_rounds"] + 1 if prev and not progress else 0
-    row.update(transition=transition, no_progress_rounds=streak,
-               has_functional_regression=bool(transition and transition["has_functional_regression"]),
-               functional_changes=transition["functional_changes"] if transition else [])
+    eval_history = [h for h in history if h.get("decision") != "BLOCKED_INCOMPLETE"]
+    prev_eval = eval_history[-1] if eval_history else None
     binding = row.get("evidence_binding", {})
     if check := row.get("requirements_check"):
         if check["has_regression"] and not row["allow_functional_regression"]:
-            row["functional_changes"] = row["functional_changes"] + check["regressed"]
+            row["functional_changes"] = (transition["functional_changes"] if transition else []) + check["regressed"]
             row["has_functional_regression"] = True
+        else:
+            row["has_functional_regression"] = bool(transition and transition["has_functional_regression"])
+            row["functional_changes"] = transition["functional_changes"] if transition else []
+    else:
+        row["has_functional_regression"] = bool(transition and transition["has_functional_regression"])
+        row["functional_changes"] = transition["functional_changes"] if transition else []
+    row["transition"] = transition
+
     missing = [f"{k} {row['check_statuses'][k]}" for k in row["requested_checks"]
                if row["check_statuses"][k] not in ("PASS", "FAIL")]
-    if missing:
-        reasons = list(missing)
+    is_missing = bool(missing)
+    if is_missing:
+        streak = int(prev_eval.get("no_progress_rounds") or 0) if prev_eval else 0
+    elif prev_eval:
+        clean_advance = (prev_eval.get("decision") == "READY_FOR_NEXT_STAGE"
+                         and prev_eval.get("stage") != row["stage"])
+        if clean_advance:
+            streak = 0
+        else:
+            progress = (row["effective_p0_count"], row["effective_total"]) < (
+                prev_eval.get("effective_p0_count", 0), prev_eval.get("effective_total", 0))
+            streak = 0 if progress else int(prev_eval.get("no_progress_rounds") or 0) + 1
+    else:
+        streak = 0
+    row["no_progress_rounds"] = streak
+
+    metrics = _budget_metrics(row, history, profile, is_missing=is_missing)
+    row["budget_summary"] = metrics
+    row["escalation_summary"] = None
+
+    if is_missing:
+        missing_reasons = list(missing)
         failed = [f"{k} FAIL" for k, v in row["check_statuses"].items() if v == "FAIL"]
         if failed:
-            reasons.append(f"另存在失败项：{'、'.join(failed)}")
+            missing_reasons.append(f"另存在失败项：{'、'.join(failed)}")
         if binding.get("status") == "STALE_EVIDENCE":
-            reasons.append(binding["message_zh"])
+            missing_reasons.append(binding["message_zh"])
         if not failed and row["p0_count"]:
-            reasons.append(f"另存在 {row['p0_count']} 项 P0 阻断")
-        return "BLOCKED_INCOMPLETE", reasons
+            missing_reasons.append(f"另存在 {row['p0_count']} 项 P0 阻断")
+        esc_reasons = []
+        if (profile.max_evidence_retry_rounds is not None
+                and metrics["evidence_retry_rounds"] > profile.max_evidence_retry_rounds):
+            esc_reasons.append(
+                f"补证重试次数已超限（{metrics['evidence_retry_rounds']}/{profile.max_evidence_retry_rounds}）"
+            )
+        if row["index"] >= profile.max_rounds_budget:
+            esc_reasons.append(f"轮次预算已耗尽（{row['index']}/{profile.max_rounds_budget}）")
+        if esc_reasons:
+            summary = _build_escalation_summary(row, history, esc_reasons, missing_reasons)
+            row["escalation_summary"] = summary
+            return "ESCALATE_TO_HUMAN", [*esc_reasons, *missing_reasons]
+        return "BLOCKED_INCOMPLETE", missing_reasons
+
     stale = binding.get("status") == "STALE_EVIDENCE"
     if not stale and row["has_functional_regression"] and not row["allow_functional_regression"]:
         return "FUNCTIONAL_REGRESSION_HOLD", [c["message"] for c in row["functional_changes"]]
+
     reasons = []
     if row["effective_total"]:
-        if streak >= profile.max_no_progress_rounds:
-            reasons.append(f"连续 {streak} 次转移无实质进展")
         sig = row["unresolved_signature"]
         changed = False
-        for old in reversed(history):
-            if old["unresolved_signature"] != sig:
+        for old in reversed(eval_history):
+            if old.get("unresolved_signature") != sig:
                 changed = True
             elif changed:
                 reasons.append(f"问题集震荡，回到 R{old['index']}")
                 break
+        if streak >= profile.max_no_progress_rounds:
+            reasons.append(f"连续 {streak} 次转移无实质进展")
+        elif metrics["same_fingerprint_streak"] > profile.max_no_progress_rounds:
+            reasons.append(f"反复提交同一工程版本且无进展（连续 {metrics['same_fingerprint_streak']} 轮）")
+        if (profile.max_stage_rework_rounds is not None
+                and metrics["stage_rework_rounds"] >= profile.max_stage_rework_rounds):
+            reasons.append(
+                f"阶段 {row['stage']} 返工已达上限（{metrics['stage_rework_rounds']}/{profile.max_stage_rework_rounds}）"
+            )
     if row["index"] > profile.max_rounds_budget or (
             row["effective_total"] and row["index"] == profile.max_rounds_budget):
         reasons.append("轮次预算已耗尽")
     if reasons:
         if stale:
             reasons.append(binding["message_zh"])
-        return "ESCALATE_TO_HUMAN", reasons
+        summary = _build_escalation_summary(row, history, reasons)
+        row["escalation_summary"] = summary
+        issue_note = f"当前真实故障：{summary['current_real_issues']['summary_zh']}"
+        return "ESCALATE_TO_HUMAN", [*reasons, issue_note]
     if stale:
         return "MUST_FIX_P0", [binding["message_zh"]]
     if row["effective_p0_count"]:
@@ -629,13 +808,13 @@ def _decide(row, history, profile):
 def _report(history):
     lines = ["# 宿主工作流门禁 · " + history[-1]["project_name"], "", _DISCLAIMER, ""]
     for row in history:
-        lines.extend([f"## R{row['index']} · {row['stage']} · {row['label']}", "",
-                      f"**{row['decision']}**　" + "、".join(row["decision_reasons"]),
-                      f"有效 P0 {row['effective_p0_count']}，待确认 P1 {row['unaccepted_p1_count']}",
+        lines.extend([f"## R{row['index']} · {row.get('stage', '')} · {row.get('label', '')}", "",
+                      f"**{row.get('decision', '')}**　" + "、".join(row.get("decision_reasons") or []),
+                      f"有效 P0 {row.get('effective_p0_count', 0)}，待确认 P1 {row.get('unaccepted_p1_count', 0)}",
                       "", "|检查|状态|", "|---|---|"])
-        lines.extend(f"|{k}|{v}|" for k, v in row["check_statuses"].items())
-        lines.extend(["", "未请求（SKIPPED）　" + "、".join(row["skipped_checks"]), ""])
-        if row["native_report"]:
+        lines.extend(f"|{k}|{v}|" for k, v in (row.get("check_statuses") or {}).items())
+        lines.extend(["", "未请求（SKIPPED）　" + "、".join(row.get("skipped_checks") or []), ""])
+        if row.get("native_report"):
             lines.append(row["native_report"]["summary_zh"])
             lines.extend(f"- {i['severity']} {i['code']} {i['message_zh']}"
                          for i in row["native_report"]["issues"])
@@ -655,7 +834,7 @@ def _report(history):
             for group in ("verified", "regressed", "pending_manual", "pending_hardware"):
                 for item in check[group]:
                     lines.append(f"- {item.get('code', group)} {item.get('message') or item.get('description')}")
-        change = row["transition"]
+        change = row.get("transition")
         if change:
             lines.append(f"收敛变化　P0 {change['p0_delta']:+}，P1 {change['p1_delta']:+}，"
                          f"总计 {change['total_delta']:+}。解决 {len(change['resolved'])}，"
@@ -669,7 +848,17 @@ def _report(history):
             if not item.get("accepted"):
                 lines.append(f"- {item.get('p1_id', 'P0')} {item['code']} "
                              f"{'、'.join(item['targets'])} {item['message_zh']} {item['fix_hint_zh']}")
-        lines.extend(f"- P0 {k} FAIL" for k, v in row["check_statuses"].items() if v == "FAIL")
+        lines.extend(f"- P0 {k} FAIL" for k, v in (row.get("check_statuses") or {}).items() if v == "FAIL")
+        if row["decision"] == "ESCALATE_TO_HUMAN" and (esc := row.get("escalation_summary")):
+            real = esc["current_real_issues"]
+            lines.extend(["", "### 人工升级复盘（ESCALATE_TO_HUMAN）"])
+            lines.append("- **升级原因**：" + "；".join(esc["escalation_reasons"]))
+            lines.append("- **当前真实故障**：" + real["summary_zh"])
+            for err in real.get("native_errors") or []:
+                lines.append(f"  - 原生 {err.get('code') or err.get('error_type')}: {err.get('message_zh')}")
+            lines.append("- **改善趋势**：" + esc["improvement_trend"]["summary_zh"])
+            lines.append("- **人工接手步骤**：")
+            lines.extend(f"  {idx}. {step}" for idx, step in enumerate(esc["human_handover_steps"], 1))
         if row["decision"] == "BLOCKED_INCOMPLETE":
             blocked_keys = []
             seen_blocked = set()
@@ -755,8 +944,11 @@ def _refresh(history, state, report):
               "project_fingerprint", "all_requested_checks_passed")
     rounds = [dict({k: row[k] for k in fields}, file=f"round_{row['index']:02d}_gate.json")
               for row in history]
-    _save(state, dict({k: latest[k] for k in keys}, latest_round=latest["index"],
-                      latest_stage=latest["stage"], latest_decision=latest["decision"], rounds=rounds))
+    payload = dict({k: latest[k] for k in keys}, latest_round=latest["index"],
+                   latest_stage=latest["stage"], latest_decision=latest["decision"], rounds=rounds)
+    if "budget_summary" in latest:
+        payload["budget_summary"] = latest["budget_summary"]
+    _save(state, payload)
     _atomic_write_text(report, _report(history).encode("utf-8"))
 
 
