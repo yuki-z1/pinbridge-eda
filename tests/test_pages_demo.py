@@ -1,5 +1,6 @@
 """Offline regression tests for the public, self-contained Pages artifact."""
 import html
+from html.parser import HTMLParser
 import importlib.util
 import json
 import os
@@ -15,6 +16,187 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "scripts/build_pages_demo.py"
 SITE = ROOT / "site"
+
+
+class DesignWizardTests(unittest.TestCase):
+    """Exercise the fragment independently of the other six demos."""
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("build_pages_design", BUILD)
+        build = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(build)
+        with build._workspace() as tmp:
+            cls.panel = build.design.panel(tmp, build.EXAMPLES, build.table)
+        cls.markup = build.INTRO + cls.panel
+        cls.combined = build.JS + build.design.JS
+        cls.fragment = cls.markup + build.design.CSS + cls.combined
+
+    def test_design_structure_and_boundaries(self):
+        self.assertEqual(re.findall(r'data-design-step="\d"[^>]*>([^<]+)', self.panel), [
+            "1 选方向", "2 选功能", "3 选实现方案", "4 看确认摘要", "5 查看对应验收案例"])
+        cards = re.findall(r'<label class="design-card">(.*?)</label>', self.panel, re.S)
+        self.assertEqual(len(cards), 15)
+        for card in cards:
+            for label in ("好处", "代价", "适用条件"):
+                self.assertIn(label, card)
+        for token in ("纯前端教学交互示例，不联网、不调用大模型", "构建期真实运行 PinBridge Core / T2",
+                      "温度报警器", "节奏记忆游戏", "先后锁存", "主持人复位", "不可悄悄删掉",
+                      "用户确认了选择 ≠ 工程已核实符合；工具通过不授予通电许可。",
+                      "待按具体开发板型号、原厂数据手册、实时供应渠道（渠道/数量口径/日期）与实板核实",
+                      '<pre id="design-summary-text" tabindex="0">', 'data-copy="design-summary-text"'):
+            self.assertIn(token, self.panel)
+        self.assertNotRegex(self.fragment, r"(?i)[¥￥]\s*\d|\d+\s*(?:元|mA\b|mW\b)|剩余\s*\d+\s*个?\s*(?:GPIO|IO)")
+        self.assertNotRegex(self.fragment, r"(?i)innerHTML|\.on\w+\s*=|<[^>]+\son\w+\s*=|<script|src\s*=|"
+                            r"fetch\s*\(|url\s*\((?!#)|XMLHttpRequest|WebSocket|@import|<link\b")
+        ids = re.findall(r' id="([^"]+)"', self.panel)
+        self.assertEqual(len(ids), len(set(ids)))
+        for target in re.findall(r'(?:aria-controls|data-copy)="([^"]+)"', self.panel):
+            self.assertIn(target, ids)
+
+    def test_design_real_gate_comparisons(self):
+        body = self.panel.split('<div class="scroll"><table class="design-cases">')[1].split("</table>")[0]
+        rows = re.findall(r"<tr>(<td>.*?)</tr>", body)
+        expected = [
+            ("1 ·", "evidence_ref=", "requirements_evidence=PASS", "READY_FOR_NEXT_STAGE"),
+            ("2 ·", "REQ_COMPONENT_MISSING", "REQ_BASELINE_SILENT_REPLACED", "FUNCTIONAL_REGRESSION_HOLD"),
+            ("3 ·", "KEY1↔KEY3", "p0=0, p1=0", "requirements_check / REQ_INTERFACE_SWAPPED",
+             "convergence_transition / net_mapping_swapped", "FUNCTIONAL_REGRESSION_HOLD"),
+            ("4a ·", "requirements_evidence=UNAVAILABLE", "BLOCKED_INCOMPLETE"),
+            ("4b ·", "STALE_EVIDENCE", "MUST_FIX_P0"),
+            ("5 ·", "UPDATED_WITH_APPROVAL", "READY_FOR_NEXT_STAGE", "原决定", "面板转向",
+             "同意对调", "其余要求继续有效"),
+        ]
+        self.assertEqual(len(rows), len(expected))
+        for row, tokens in zip(rows, expected):
+            for token in tokens:
+                self.assertIn(token, row)
+        self.assertIn("SKIPPED", self.panel)
+        self.assertIn("native_drc", self.panel)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the wizard")
+    def test_design_interactions(self):
+        # Feed the rendered controls to the real listeners, including radio group semantics.
+        controls = []
+
+        class Controls(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                item = dict(attrs)
+                if ("id" in item or "data-design-step" in item or "data-design-entry" in item
+                        or "data-copy" in item or item.get("class") == "quiz-only"):
+                    controls.append(item)
+
+        Controls().feed(self.markup)
+        syntax = subprocess.run(["node", "--check", "-"], input=self.combined, encoding="utf-8",
+                                capture_output=True, timeout=20)
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
+        harness = r"""
+const assert = require('node:assert/strict');
+controls.push({id:'tab-design','aria-controls':'design'}, {id:'design',hidden:''}, {id:'notice'});
+const nodes = controls.map(a => ({
+  ...a, value:a.value || '', checked:'checked' in a, hidden:'hidden' in a,
+  dataset:{label:a['data-label'], designStep:a['data-design-step'], copy:a['data-copy'],
+           jumpTab:a['data-jump-tab'], designEntry:a['data-design-entry']},
+  addEventListener(name, fn){this[name]=fn;},
+  setAttribute(name, val){this[name]=val;}, getAttribute(name){return this[name];},
+  closest(){return this;}, classList:{toggle(name,val){this[name]=val;}},
+  parentElement:{scrollIntoView(){}}, focus(){}
+}));
+const copyButton = nodes.find(n => n.dataset.copy === 'design-summary-text');
+const document = {
+  getElementById(id){return nodes.find(n => n.id === id);},
+  querySelectorAll(s){return s === '[role=tab]' ? [this.getElementById('tab-design')] :
+    s === '[data-copy]' ? [copyButton] : [];},
+  querySelector(){return null;},
+  addEventListener(name, fn){this[name]=fn;}
+};
+let clipboard;
+const navigator = {clipboard:{writeText:async value=>{clipboard=value;}}};
+const setTimeout = () => 0;
+function enter(entry) {
+  const button = nodes.find(n=>n.dataset.designEntry === entry);
+  document.click({target:{closest:()=>button}});
+}
+const get = key => byId('design-'+key);
+const text = key => get(key).textContent;
+const steps = nodes.filter(n => n.dataset.designStep);
+const inputs = nodes.filter(n => n.type);
+document.getElementById('design-wizard').querySelectorAll = selector => ({
+  'input':inputs, '[data-design-step]':steps, '.quiz-only':nodes.filter(n => n.class === 'quiz-only')
+})[selector];
+function change(key, value) {
+  const input = get(key);
+  if (input.type === 'text') { input.value=value; input.input(); return; }
+  if (input.type === 'radio') for (const n of inputs) if (n.name===input.name) n.checked=false;
+  input.checked=!input.checked;
+  input.change();
+}
+"""
+        exercise = r"""
+assert.equal(text('status'), '未确认');
+enter('open');
+assert.equal(byId('design').hidden,false);
+assert.equal(get('step-1').hidden,false);
+change('temp');
+assert.match(text('summary-text'),/温度报警器/);
+assert.doesNotMatch(text('summary-text'),/KEY1/);
+change('long');
+change('pcb');
+enter('constrained');
+assert.equal(get('step-2').hidden,false);
+assert.match(text('context'),/双人抢答器.*只剩三天.*已有 51 开发板/);
+assert.equal(get('risk').hidden,true);
+change('timer');
+assert.equal(get('risk').hidden,false);
+get('next').click();
+assert.match(text('context'),/抢答倒计时显示/);
+assert.equal(get('digit').classList.recommended,true);
+const impact = () => ['parts','checks','debug'].map(text);
+const before = impact();
+change('screen');
+impact().forEach((v,i)=>assert.notEqual(v,before[i]));
+get('next').click();
+assert.match(text('summary-text'),/OLED/);
+get('confirm-btn').click();
+assert.equal(get('status').dataset.tone,'confirmed');
+steps[4].click();
+assert.match(text('link'),/用户已确认选择/);
+get('back').click();
+steps[0].click();
+for (const key of ['pcb','long','beep','foul','led','matrix','game']) {
+  get('confirm-btn').click();
+  change(key);
+  assert.equal(get('status').dataset.tone,'warn');
+  assert.match(text('status'),/之前的确认已失效/);
+  assert.match(text('link'),/选择已变动，需重新确认/);
+  assert.doesNotMatch(text('link'),/用户已确认选择/);
+}
+assert.equal(get('risk').hidden,true);
+assert.equal(get('digit').classList.recommended,false);
+assert.match(text('recommend'),/封装、接口与供应链/);
+get('return').click();
+assert.match(text('summary-text'),/矩阵.*复用/);
+assert.match(text('link'),/单独验收/);
+for (const key of ['custom-direction','custom-feature','custom-impl']) {
+  get('confirm-btn').click();
+  change(key,'<b>自定义</b>');
+  assert.match(text('status'),/失效.*待验证/);
+  assert.match(text('link'),/自定义项状态：待验证/);
+  get('confirm-btn').click();
+  assert.equal(get('status').dataset.tone,'warn');
+  assert.match(text('status'),/用户已确认选择.*待验证/);
+  const lines = text('summary-text').split('\n');
+  assert.equal(lines.length,4);
+  assert.match(lines[0],/待验证.*<b>自定义/);
+  assert.deepEqual(lines.map(s=>s.split('：')[0]),['已确认要求','仍待决定项','允许替代的范围','如何验证']);
+  copyButton.click();
+  assert.equal(clipboard, lines.join('\n'));
+  change(key,'');
+  assert.match(text('status'),/失效/);
+}
+"""
+        source = "const controls=" + json.dumps(controls) + ";\n" + harness + self.combined + exercise
+        result = subprocess.run(["node", "-"], input=source, encoding="utf-8", capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class PagesDemoTests(unittest.TestCase):
@@ -80,12 +262,16 @@ class PagesDemoTests(unittest.TestCase):
 
     def test_tabs_and_targets(self):
         self.assertEqual(self.page.count("<table"), self.page.count('<div class="scroll"><table'))
-        self.assertEqual(self.page.count('role="tab"'), 6)
-        self.assertEqual(self.page.count('role="tabpanel"'), 6)
+        self.assertEqual(self.page.count('role="tab"'), 7)
+        self.assertEqual(self.page.count('role="tabpanel"'), 7)
         tabs = re.findall(r'id="tab-([\w-]+)" role="tab" aria-controls="\1"', self.page)
-        self.assertEqual(tabs, ["normal", "gate", "fault", "revision", "pcb", "evidence"])
+        self.assertEqual(tabs, ["design", "normal", "gate", "fault", "revision", "pcb", "evidence"])
+        self.assertRegex(self.page, r'id="tab-design" role="tab" aria-controls="design"\s+aria-selected="true"')
+        self.assertIn("nav{display:grid;grid-template-columns:repeat(7, 1fr)", self.page)
+        self.assertRegex(self.page, r"(?s)@media\(max-width:600px\).*?nav\{[^}]*repeat\([23], 1fr\)")
         self.assertEqual(re.findall(r'data-jump-tab="([^"]+)"', self.page),
-                         ["tab-gate", "tab-evidence", "tab-normal"])
+                         ["tab-design", "tab-design", "tab-normal", "tab-gate", "tab-evidence", "tab-normal"])
+        self.assertNotIn("innerHTML", self.page)
         self.assertNotRegex(self.page, r"(?i)<[^>]+\son\w+\s*=")
         ids = re.findall(r' id="([^"]+)"', self.page)
         self.assertEqual(len(ids), len(set(ids)))
@@ -114,6 +300,12 @@ class PagesDemoTests(unittest.TestCase):
         self.assertIn('data-anchor="mcp"', intro)
         self.assertIn("开发者进阶 · MCP 与按量 API 接入", self.page)
         self.assertIn("草稿可生成与检查清零均不代表通电放行", intro)
+        self.assertIn('data-jump-tab="tab-design" data-design-entry="open">还没想好做什么', intro)
+        self.assertIn('data-jump-tab="tab-design" data-design-entry="constrained">已有明确想法', intro)
+        self.assertIn('data-jump-tab="tab-normal">已有工程要检查', intro)
+        self.assertIn('本地网页工作台 / CLI <code>analyze</code> / 嘉立创扩展', intro)
+        self.assertIn('enterDesign(jump.dataset.designEntry)', self.page)
+        self.assertIn('const enterDesign =', self.page)
 
     def test_agent_gate_badges_and_decisions(self):
         gate = self.page.split('id="gate"')[1].split("</article>")[0]
@@ -202,7 +394,7 @@ class PagesDemoTests(unittest.TestCase):
         for token in ("OhmWatch", "EPRJ3 Doctor", "Litz", "ReSpin", "JLC-DFM-Agent", "并列第 1", "排第 4", "88 分"):
             self.assertNotIn(token, html.unescape(self.page))
         self.assertNotIn("待下轮文档同步入档", self.page)
-        self.assertIn("v0.3.2 升级版 6 Tab 展台 · 集成 Agent Gate / 证据指纹防伪 / 2A 需求核对 / parse_coverage / CASE-001–013 实时展示", self.page)
+        self.assertIn("v0.3.2 升级版 7 Tab 展台 · 集成方案设计 / Agent Gate / 证据指纹防伪 / 2A 需求核对 / parse_coverage / CASE-001–013 实时展示", self.page)
 
     def test_normal_board_and_five_adapters(self):
         self.assertIn("14/14", self.page)

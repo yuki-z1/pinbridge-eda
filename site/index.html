@@ -48,7 +48,7 @@ span.chip{font:13px/1.5 var(--mono);padding:5px 9px;border-radius:6px;background
 .bar{margin-top:14px;border-bottom:1px solid var(--line)}
 .bar b{float:right}
 .bar i{display:block;height:5px;border-radius:4px;background:var(--green);margin-top:6px}
-nav{display:grid;grid-template-columns:repeat(6, 1fr);margin:18px 0 22px;border-bottom:1px solid var(--line)}
+nav{display:grid;grid-template-columns:repeat(7, 1fr);margin:18px 0 22px;border-bottom:1px solid var(--line)}
 button,a{cursor:pointer;font:inherit;text-decoration:none}
 button,.primary{display:inline-flex;align-items:center;justify-content:center;gap:9px;padding:9px 17px;
  border:1px solid #34485e;color:#d9e8f8;background:#172536;border-radius:7px;font-size:14px;font-weight:600}
@@ -194,7 +194,7 @@ footer .row{margin-top:20px}
  .hero{grid-template-columns:1.1fr 1fr;padding:20px}
  header>div{flex-wrap:wrap;padding:14px 0}
  header .credit{order:3;width:100%;color:#bfd0e3}
- nav button{font-size:14px;padding:8px}
+ nav button{font-size:14px;padding:6px 3px;gap:5px}
  .proofs{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media(max-width:800px){
@@ -243,6 +243,51 @@ footer .row{margin-top:20px}
  .row,.title{flex-wrap:wrap;gap:6px}
  section,.split{gap:12px}
 }
+
+.design-entries button{display:grid;gap:2px;padding:12px;min-width:0;font-size:16px}
+.design-entries small{font:400 13px/1.5 system-ui;color:inherit}
+.design-steps,.design-grid,.design-pair{display:grid;gap:10px;grid-template-columns:repeat(5,minmax(0,1fr))}
+.design-steps{scroll-margin-top:12px}
+.design-steps button{padding:10px 5px;min-width:0}
+.design-steps [aria-current=step]{color:var(--green);border-color:currentColor;background:#11332f}
+.design-state,.design-move{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-top:18px}
+.design-state{color:var(--muted);font-size:14px}
+#design-status{padding:5px 10px;border-radius:6px;background:#172536;color:var(--text)}
+#design-status[data-tone=warn]{background:#412d1a;color:var(--amber)}
+#design-status[data-tone=confirmed]{background:#183731;color:var(--green)}
+#design fieldset{border:none;margin:18px 0 0;padding:0;min-width:0}
+#design legend,.design-custom{font-weight:600;padding:0 0 8px}
+.design-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr))}
+.design-pair{grid-template-columns:repeat(2,minmax(0,1fr))}
+.design-card,.design-impact>div{background:#0c1420;border:1px solid #34485e;border-radius:9px;padding:14px}
+.design-card{display:flex;align-items:start;gap:9px;cursor:pointer}
+.design-card input{margin:4px 0 0;width:17px;height:17px;flex-shrink:0;accent-color:var(--green)}
+.design-card span span,.design-impact span{display:block;color:var(--muted);font-size:14px;margin-top:4px}
+.design-card:has(:checked){border-color:var(--green);background:#11292c}
+.design-card:hover,.design-card:focus-within{border-color:#72c1ff}
+.design-card.recommended strong:after{content:"推荐";display:inline-block;color:var(--green);font-size:13px;
+ background:#19413a;border-radius:4px;margin-left:6px;padding:0 6px}
+.design-custom{display:block;margin-top:18px}
+.design-custom input{display:block;width:100%;margin-top:6px;background:var(--bg);color:inherit;font:400 16px/1.5 system-ui;
+ border:1px solid #34485e;border-radius:7px;padding:9px 12px}
+#design-summary-text{white-space:pre-wrap;overflow-wrap:anywhere}
+.design-cases{min-width:780px;table-layout:fixed}
+.design-cases th:first-child{width:17%}
+.design-cases th:nth-child(2){width:32%}
+.design-cases td{vertical-align:top;padding:12px 8px}
+.design-cases td:nth-child(3){color:var(--amber);font:14px/1.6 var(--mono)}
+.design-move{justify-content:space-between}
+#design-next{margin-left:auto}
+@media(max-width:800px){
+ .design-steps{grid-template-columns:repeat(3,minmax(0,1fr))}
+ .design-pair{grid-template-columns:minmax(0,1fr)}
+}
+@media(max-width:600px){
+ .design-entries,.design-steps{gap:6px}
+ .design-entries button{padding:7px;font-size:15px}
+ .design-steps{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .design-steps button:last-child{grid-column:1/-1}
+}
 </style></head>
 <body>
 <header><div><div class="brand">
@@ -255,6 +300,12 @@ footer .row{margin-top:20px}
 <main><div class="intro">
 <h2>上游 AI 设计与返工，确定性工具查问题、核证据，用户最终拍板。</h2>
 <div class="warning">草稿可生成与检查清零均不代表通电放行。</div>
+<div class="three design-entries" role="group" aria-label="选择起点">
+<button class="primary" data-jump-tab="tab-design" data-design-entry="open">还没想好做什么<small>从三个方向开始选 ↓</small></button>
+<button data-jump-tab="tab-design" data-design-entry="constrained">已有明确想法<small>双人抢答器 · 三天 · 51 开发板 ↓</small></button>
+<button data-jump-tab="tab-normal">已有工程要检查<small>先看正常板体检样例 ↓</small></button>
+</div>
+<p>检查自己的工程，请在本机使用本地网页工作台 / CLI <code>analyze</code> / 嘉立创扩展。</p>
 <div class="four">
 <div><b>PinBridge Core</b>确定性裁判，查真实网表、L4 引脚约束、8+4 项图面与固件一致性。</div>
 <div><b>Agent Gate</b>监督验收证据，用阶段门禁、指纹防伪和需求保持检查拦截功能退化。</div>
@@ -268,8 +319,10 @@ footer .row{margin-top:20px}
 </div>
 <div class="actions"><button class="primary" data-jump-tab="tab-gate">体验 Agent Gate ↓</button>
 <button data-jump-tab="tab-evidence">实证与边界 ↓</button>
-<button data-jump-tab="tab-normal" data-anchor="mcp">开发者进阶 · MCP ↓</button></div></div><nav role="tablist" aria-label="交互样例"><button id="tab-normal" role="tab" aria-controls="normal"
+<button data-jump-tab="tab-normal" data-anchor="mcp">开发者进阶 · MCP ↓</button></div></div><nav role="tablist" aria-label="交互样例"><button id="tab-design" role="tab" aria-controls="design"
 aria-selected="true" tabindex="0">
+<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 16L16 4l4 4L8 20H4z M13 7l4 4M12 20h9"/></svg>方案设计</button><button id="tab-normal" role="tab" aria-controls="normal"
+aria-selected="false" tabindex="-1">
 <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5h14v14H5z M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 9h6v6H9z"/></svg>正常板体检</button><button id="tab-gate" role="tab" aria-controls="gate"
 aria-selected="false" tabindex="-1">
 <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2L3 6v6q1 7 9 10q8-3 9-10V6z M7 12l3 3 7-7"/></svg>Agent Gate</button><button id="tab-fault" role="tab" aria-controls="fault"
@@ -281,8 +334,129 @@ aria-selected="false" tabindex="-1">
 <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h18v18H3zM3 9h6v6h6v6M15 3v6h6M8 8h2v2H8z"/></svg>PCB 定位</button><button id="tab-evidence" role="tab" aria-controls="evidence"
 aria-selected="false" tabindex="-1">
 <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3v18h18M8 16v-5m5 5V5m5 11V8"/></svg>实证与边界</button></nav>
-<section role="tabpanel" id="normal" aria-labelledby="tab-normal"
-><article class="hero split"><div>
+<section role="tabpanel" id="design" aria-labelledby="tab-design"
+><article id="design-wizard">
+<div class="eyebrow">方案设计 · 静态展台样例</div>
+<h2>双人抢答器 · 从选题到验收</h2>
+<p>步骤 1–4 为纯前端教学交互示例，不联网、不调用大模型。步骤 5 为构建期真实运行 PinBridge Core / T2 <code>agent-gate</code> 的离线验收对照。浏览器中的选择不会运行门禁。</p>
+<div class="design-steps" role="group" aria-label="方案设计步骤，可任意跳转"><button data-design-step="1" aria-controls="design-step-1" aria-current="step">1 选方向</button><button data-design-step="2" aria-controls="design-step-2" aria-current="false">2 选功能</button><button data-design-step="3" aria-controls="design-step-3" aria-current="false">3 选实现方案</button><button data-design-step="4" aria-controls="design-step-4" aria-current="false">4 看确认摘要</button><button data-design-step="5" aria-controls="design-step-5" aria-current="false">5 查看对应验收案例</button></div>
+<div class="design-state" role="status"><strong id="design-status">未确认</strong>
+<span id="design-context"></span></div>
+<div id="design-overview" hidden><p id="design-overview-note"></p>
+<button id="design-return">切回双人抢答器完整示例</button></div>
+<div id="design-step-1">
+<fieldset><legend>选一个演示方向</legend><div class="design-grid"><label class="design-card">
+<input type="radio" name="design-direction" value="quiz"
+ id="design-quiz" data-label="双人抢答器" checked>
+<span><strong>双人抢答器</strong><span>好处 · 先按者亮灯，演示胜负直观</span>
+<span>代价 · 要处理同时按下与抖动</span><span>适用条件 · 想体验完整 5 步</span></span></label><label class="design-card">
+<input type="radio" name="design-direction" value="temp"
+ id="design-temp" data-label="温度报警器">
+<span><strong>温度报警器</strong><span>好处 · 温度越界即告警</span>
+<span>代价 · 要校准阈值与回差</span><span>适用条件 · 有传感器和参考温度计 · 概览</span></span></label><label class="design-card">
+<input type="radio" name="design-direction" value="game"
+ id="design-game" data-label="节奏记忆游戏">
+<span><strong>节奏记忆游戏</strong><span>好处 · 跟着灯光复现节奏</span>
+<span>代价 · 要调节拍和容错窗口</span><span>适用条件 · 能留时间试玩 · 概览</span></span></label></div></fieldset>
+<div class="design-pair"><fieldset><legend>工期</legend><div class="design-grid"><label class="design-card">
+<input type="radio" name="design-deadline" value="short"
+ id="design-short" data-label="只剩三天" checked>
+<span><strong>只剩三天</strong><span>好处 · 聚焦能演示的核心</span>
+<span>代价 · 外购和返工时间紧</span><span>适用条件 · 已有可用器材</span></span></label><label class="design-card">
+<input type="radio" name="design-deadline" value="long"
+ id="design-long" data-label="两周以上">
+<span><strong>两周以上</strong><span>好处 · 可分轮验证</span>
+<span>代价 · 需安排采购和联调</span><span>适用条件 · 有时间试做与复盘</span></span></label></div></fieldset><fieldset><legend>硬件起点</legend><div class="design-grid"><label class="design-card">
+<input type="radio" name="design-hardware" value="board"
+ id="design-board" data-label="已有 51 开发板（含板载显示/按键/蜂鸣器）" checked>
+<span><strong>已有 51 开发板（含板载显示/按键/蜂鸣器）</strong><span>好处 · 少接线</span>
+<span>代价 · 受板载复用限制</span><span>适用条件 · 能拿到板卡原理图</span></span></label><label class="design-card">
+<input type="radio" name="design-hardware" value="pcb"
+ id="design-pcb" data-label="从零自画独立 PCB">
+<span><strong>从零自画独立 PCB</strong><span>好处 · 布局可自定</span>
+<span>代价 · 增加制板与焊接周期</span><span>适用条件 · 需要自制板且有返工余量</span></span></label></div></fieldset></div>
+<label class="design-custom">自定义方向/约束（选填，待验证）
+<input id="design-custom-direction" type="text" maxlength="160" placeholder="写下其他方向/约束，带回原宿主核实"></label>
+</div>
+<div id="design-step-2" hidden>
+<div class="quiz-only"><h3>必选核心 · 两个独立按键 KEY1 / KEY3、先后锁存、主持人复位</h3>
+<p>独立触发便于判定先后，需要处理消抖和同时按下。双人赛制下不可悄悄删掉必留项，如需变更须走步骤 5 的获批变更流程。</p>
+<fieldset><legend>可选功能 · 可多选</legend><div class="design-grid"><label class="design-card">
+<input type="checkbox" name="design-feature" value="beep"
+ id="design-beep" data-label="蜂鸣提示">
+<span><strong>蜂鸣提示</strong><span>好处 · 观众能听到结果</span>
+<span>代价 · 需核对驱动和定时资源</span><span>适用条件 · 现场允许发声</span></span></label><label class="design-card">
+<input type="checkbox" name="design-feature" value="foul"
+ id="design-foul" data-label="提前按键犯规判罚">
+<span><strong>提前按键犯规判罚</strong><span>好处 · 明确抢跑责任</span>
+<span>代价 · 需处理开赛瞬间的按键</span><span>适用条件 · 赛制约定了犯规规则</span></span></label><label class="design-card">
+<input type="checkbox" name="design-feature" value="timer"
+ id="design-timer" data-label="抢答倒计时显示">
+<span><strong>抢答倒计时显示</strong><span>好处 · 剩余时间直观</span>
+<span>代价 · 增加刷新与计时联调</span><span>适用条件 · 显示可读且时间充足</span></span></label></div></fieldset>
+<p class="warning" id="design-risk" role="alert" hidden>只剩三天，抢答倒计时显示可能造成定时器与显示刷新冲突，调试风险高。先验证锁存和复位。</p></div>
+<label class="design-custom">自定义功能（选填，待验证）
+<input id="design-custom-feature" type="text" maxlength="160" placeholder="写下其他功能，带回原宿主核实"></label>
+</div>
+<div id="design-step-3" hidden>
+<div class="quiz-only">
+<p id="design-recommend" class="warning"></p>
+<fieldset><legend>显示方案</legend><div class="design-grid"><label class="design-card">
+<input type="radio" name="design-display" value="digit"
+ id="design-digit" data-label="复用 51 板载数码管" checked>
+<span><strong>复用 51 板载数码管</strong><span>好处 · 可显示编号与秒数</span>
+<span>代价 · 要安排扫描刷新</span><span>适用条件 · 板载资源可用</span></span></label><label class="design-card">
+<input type="radio" name="design-display" value="led"
+ id="design-led" data-label="改用现成 LED 指示灯">
+<span><strong>改用现成 LED 指示灯</strong><span>好处 · 便于直接看胜负</span>
+<span>代价 · 难以显示准确秒数</span><span>适用条件 · 只需区分两位选手</span></span></label><label class="design-card">
+<input type="radio" name="design-display" value="screen"
+ id="design-screen" data-label="外接独立 OLED/LCD 屏幕">
+<span><strong>外接独立 OLED/LCD 屏幕</strong><span>好处 · 能显示文字和倒计时</span>
+<span>代价 · 需接线和适配驱动</span><span>适用条件 · 接口、电平和工期允许</span></span></label></div></fieldset>
+<fieldset><legend>按键方案</legend><div class="design-grid"><label class="design-card">
+<input type="radio" name="design-keys" value="direct"
+ id="design-direct" data-label="保留两路独立 IO 按键" checked>
+<span><strong>保留两路独立 IO 按键</strong><span>好处 · 便于区分触发先后</span>
+<span>代价 · 占用独立输入</span><span>适用条件 · 按原基线验收</span></span></label><label class="design-card">
+<input type="radio" name="design-keys" value="matrix"
+ id="design-matrix" data-label="改用矩阵/复用按键（需重审抢跑判定与基线）">
+<span><strong>改用矩阵/复用按键（需重审抢跑判定与基线）</strong><span>好处 · 可复用布线</span>
+<span>代价 · 扫描会影响时间判定</span><span>适用条件 · 已获批变更后再实施</span></span></label></div></fieldset>
+<h3>方案影响</h3>
+<div class="three design-impact" aria-live="polite">
+<div><b>新增器件变化</b><span id="design-parts"></span></div>
+<div><b>待核项变化</b><span id="design-checks"></span></div>
+<div><b>调试工作变化</b><span id="design-debug"></span></div></div></div>
+<label class="design-custom">自定义实现方案（选填，待验证）
+<input id="design-custom-impl" type="text" maxlength="160" placeholder="写下其他实现方案，带回原宿主核实"></label>
+<p>费用、引脚余量与功耗仅作定性判断，待按具体开发板型号、原厂数据手册、实时供应渠道（渠道/数量口径/日期）与实板核实。</p>
+</div>
+<div id="design-step-4" hidden>
+<h3>选择摘要 · 复制回原宿主继续核实</h3>
+<pre id="design-summary-text" tabindex="0"></pre>
+<p class="warning">用户已确认选择 ≠ 工程已核实符合；若含自定义项仍为待验证。静态展台无匹配离线证据，需回原宿主核实手册与实测。</p>
+<div class="actions"><button id="design-confirm-btn" class="primary">确认当前选择</button>
+<button class="copy" data-copy="design-summary-text">复制 4 行选择摘要</button></div>
+</div>
+<div id="design-step-5" hidden>
+<p class="warning" id="design-link" role="status"></p>
+<strong class="warning">用户确认了选择 ≠ 工程已核实符合；工具通过不授予通电许可。</strong>
+<h3>双独立按键 · 5 组验收对照</h3>
+<p>基线保留 K1/KEY1、K3/KEY3。以下用合成分析快照和示例证据引用演示需求核对，未实测锁存、复位或可选功能。
+第 4 组对比缺证与过期，过期回包来自公开样例 06 的双键工程副本改名之前。结果固定，不代表当前方案已通过。</p>
+<div class="scroll"><table class="design-cases"><thead><tr><th>双键案例</th><th>检查结果与来源</th><th>S2 门禁决策</th><th>如何处理</th></tr></thead><tbody>
+<tr><td>1 · 保留两键</td><td>evidence_ref=示例记录第 3 页 · requirements_evidence=PASS</td><td>READY_FOR_NEXT_STAGE</td><td>已提供必需引用，进入下一阶段</td></tr>
+<tr><td>2 · 删除 K3，未经审批换基线</td><td>REQ_BASELINE_SILENT_REPLACED · REQ_COMPONENT_MISSING · REQ_INTERFACE_MISSING</td><td>FUNCTIONAL_REGRESSION_HOLD</td><td>按原基线复核，恢复必留按键</td></tr>
+<tr><td>3 · KEY1↔KEY3 对调</td><td>p0=0, p1=0 · convergence_transition / net_mapping_swapped · requirements_check / REQ_INTERFACE_SWAPPED</td><td>FUNCTIONAL_REGRESSION_HOLD</td><td>静态问题清零仍需复核映射</td></tr>
+<tr><td>4a · 缺少必需网表外证据</td><td>requirements_evidence=UNAVAILABLE</td><td>BLOCKED_INCOMPLETE</td><td>补齐按键实测记录的引用</td></tr>
+<tr><td>4b · 换用过期回包</td><td>STALE_EVIDENCE</td><td>MUST_FIX_P0</td><td>对当前工程重新取证</td></tr>
+<tr><td>5 · 获批后重验</td><td>UPDATED_WITH_APPROVAL · requirements_evidence=PASS</td><td>READY_FOR_NEXT_STAGE</td><td>原决定：K1/KEY1 在左，K3/KEY3 在右。改动原因：面板转向。新确认记录：同意对调 KEY1 和 KEY3，保留两路独立按键。其余要求继续有效。</td></tr></tbody></table></div><p>SKIPPED · 本组未执行项包括 gpio_mapping、host_syntax、native_drc、native_erc、pcb_consistency、pcb_deep_check、pin_netlist、target_compile、visual_review。不等于整板签核。</p>
+</div>
+<div class="actions design-move"><button id="design-back" hidden>上一步</button>
+<button class="primary" id="design-next">下一步</button></div>
+</article></section><section role="tabpanel" id="normal" aria-labelledby="tab-normal"
+hidden><article class="hero split"><div>
 <div class="eyebrow"><i></i> 网表一致 <span> / 01_normal_stm32_board</span></div>
 <h1>STM32F103C8T6</h1>
 <div class="stats"><div><b>14/14</b>信号脚覆盖</div><div><b>21</b>器件</div>
@@ -1817,7 +1991,7 @@ python scripts/build_pages_demo.py &amp;&amp; Start-Process site/index.html</pre
 <p>v0.3.2 开发快照 · 接口审计、收敛追踪、证据绑定与离线 HTML 签核报告 · topology/、web/services/、firmware/、web/static/app*.js（9 模块）</p>
 <p>6 套公开样例 · 46 个模块 · 1036 项单测 · 离线原理图 SVG 渲染 · pinbridge doctor · Diff 6 桶统计 · L4 规则库覆盖 25 个 MCU 家族/子系</p>
 <p>运行 <code>analyze --compact --json</code> 可查看与 MCP 一致的 <code>l4_summary</code>。引脚复用与耐压请按具体料号复核。</p>
-<p>v0.3.2 升级版 6 Tab 展台 · 集成 Agent Gate / 证据指纹防伪 / 2A 需求核对 / parse_coverage / CASE-001–013 实时展示</p>
+<p>v0.3.2 升级版 7 Tab 展台 · 集成方案设计 / Agent Gate / 证据指纹防伪 / 2A 需求核对 / parse_coverage / CASE-001–013 实时展示</p>
 <p>本页展示公开样例的构建快照，交互全部在浏览器内完成。外部链接需联网。</p></footer>
 <div id="notice" role="status" hidden></div>
 <script>
@@ -1836,30 +2010,34 @@ document.addEventListener('click', event => {
   if (!jump) return;
   const tab = byId(jump.dataset.jumpTab);
   select(tab);
+  if (jump.dataset.designEntry) {
+    enterDesign(jump.dataset.designEntry);
+    return;
+  }
   const target = jump.dataset.anchor ? byId(jump.dataset.anchor) : tab;
   target.focus({preventScroll:true});
   (target === tab ? tab.parentElement : target).scrollIntoView({behavior:'smooth',block:'start'});
 });
 tabs.forEach((tab, i) => {
-  tab.onclick = () => select(tab);
-  tab.onkeydown = event => {
+  tab.addEventListener('click', () => select(tab));
+  tab.addEventListener('keydown', event => {
     const next = {ArrowRight:i+1, ArrowLeft:i-1, Home:0, End:tabs.length-1}[event.key];
     if (next === undefined) return;
     event.preventDefault();
     const target = tabs[(next+tabs.length)%tabs.length];
     select(target);
     target.focus();
-  };
+  });
 });
 for (const group of document.querySelectorAll('.switcher')) {
   const buttons = group.querySelectorAll('[data-view]');
   for (const button of buttons) {
-    button.onclick = () => {
+    button.addEventListener('click', () => {
       for (const item of buttons) {
         item.setAttribute('aria-pressed', item === button);
         byId(item.dataset.view).hidden = item !== button;
       }
-    };
+    });
   }
 }
 for (const view of document.querySelectorAll('.pinout-view')) {
@@ -1876,13 +2054,13 @@ for (const view of document.querySelectorAll('.pinout-view')) {
     }
   }
   for (const pin of pins) {
-    pin.onclick = () => showPin(pin);
-    pin.onkeydown = event => {
+    pin.addEventListener('click', () => showPin(pin));
+    pin.addEventListener('keydown', event => {
       if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault();
         showPin(pin);
       }
-    };
+    });
   }
   showPin(pins.find(pin => ['forbidden', 'warning'].includes(pin.dataset.category)) || pins[0]);
 }
@@ -1899,11 +2077,11 @@ for (const button of document.querySelectorAll('#pcb .pcb button[data-x]')) {
   const hit = document.createElementNS(board.namespaceURI, 'circle');
   hit.setAttribute('r', 76);
   marker.append(hit, label);
-  marker.onclick = () => {
+  marker.addEventListener('click', () => {
     button.click();
     button.focus({preventScroll:true});
     button.scrollIntoView({block:'center'});
-  };
+  });
   board.append(marker);
 }
 let timer;
@@ -1927,6 +2105,153 @@ async function copy(target) {
   timer = setTimeout(() => notice.hidden = true, 2600);
 }
 for (const button of document.querySelectorAll('[data-copy]')) {
-  button.onclick = () => copy(byId(button.dataset.copy));
+  button.addEventListener('click', () => copy(byId(button.dataset.copy)));
 }
+
+const enterDesign = (() => {
+  const root = byId('design-wizard');
+  const steps = [...root.querySelectorAll('[data-design-step]')];
+  const inputs = [...root.querySelectorAll('input')];
+  const selected = name => inputs.filter(i => i.name === 'design-' + name && i.checked);
+  const label = input => input.dataset.label;
+  const put = (id, text) => { byId('design-' + id).textContent = text; };
+  let step = 1;
+  let state = 'pending';
+
+  function impact(board, display, matrix, features) {
+    const parts = [board ? '先复用板载资源' : '需备主控、供电及按键'];
+    const checks = [board ? '板卡原理图与复用关系' : '封装、接口与供应链'];
+    const debug = ['消抖、先后锁存与主持人复位'];
+    function add(part, check, work) {
+      parts.push(part);
+      checks.push(check);
+      debug.push(work);
+    }
+    if (display === 'digit') {
+      add(board ? '已有数码管' : '独立 PCB 需另配数码管与驱动', '位选、段选及驱动能力', '扫描刷新');
+    } else if (display === 'led') {
+      add(board ? '确认现有 LED 可复用' : 'LED 与限流器件', '指示灯极性与限流', '校对亮灯与选手映射');
+    } else {
+      add('外接屏幕及连接件，增加采购费用', '总线、电平与供电余量', '屏幕初始化与刷新');
+    }
+    if (matrix) {
+      add('可能需隔离器件', '与独立按键基线冲突，须获批变更', '重审扫描延迟、同时按下与抢跑判定');
+    } else {
+      add('两路独立按键', '独立 IO 余量与上拉', '分别触发两键');
+    }
+    for (const feature of features) {
+      if (feature.value === 'beep') add(board ? '复用蜂鸣器' : '蜂鸣器与驱动', '功耗和定时资源', '提示音时序');
+      if (feature.value === 'foul') add('判罚逻辑无需额外器件', '抢跑时间窗口', '开赛前后边界测试');
+      if (feature.value === 'timer') add(display === 'led' ? '显示秒数需另配显示器' : '共用显示资源',
+        display === 'led' ? 'LED 无法直接显示秒数，需改选' : '计时与刷新冲突', '校验倒计时精度');
+    }
+    put('parts', parts.join('、'));
+    put('checks', checks.join('、'));
+    put('debug', debug.join('、'));
+    return checks.join('、');
+  }
+
+  function render() {
+    const [direction] = selected('direction');
+    const [deadline] = selected('deadline');
+    const [hardware] = selected('hardware');
+    const [display] = selected('display');
+    const [keys] = selected('keys');
+    const quiz = direction.value === 'quiz';
+    const short = deadline.value === 'short';
+    const board = hardware.value === 'board';
+    const matrix = keys.value === 'matrix';
+    const features = quiz ? selected('feature') : [];
+    const custom = ['direction','feature','impl'].map((key, i) => {
+      const value = byId('design-custom-' + key).value.trim().replace(/[\r\n\u2028\u2029]+/g, ' ');
+      return value && ['方向/约束','功能','实现'][i] + '：' + value;
+    }).filter(Boolean);
+    const extra = custom.length ? ' · 自定义待验证 · ' + custom.join('、') : '';
+    const base = [direction, deadline, hardware].map(label).join(' · ');
+    const core = '两路独立按键 KEY1 / KEY3、先后锁存、主持人复位';
+    const wanted = quiz ? [core, ...features.map(label)].join('、') : '概览，功能待细化';
+    const impl = quiz ? label(display) + '、' + label(keys) : '实现待选';
+    const overview = direction.value === 'temp' ? '先确定报警阈值，再核对传感器量程与校准方法。'
+      : '先选灯光序列长度，再试听节拍并确定判分容差。';
+    byId('design-overview').hidden = quiz;
+    put('overview-note', '概览分支 · ' + overview + '可补充自定义项，完整 5 步以双人抢答器为例。');
+    for (const node of root.querySelectorAll('.quiz-only')) node.hidden = !quiz;
+    put('context', base + (step >= 3 ? ' · ' + wanted : '') + (step >= 4 ? ' · ' + impl : '') + extra);
+    byId('design-risk').hidden = !(short && features.some(i => i.value === 'timer'));
+    const recommend = quiz && short && board;
+    for (const key of ['digit', 'led']) {
+      byId('design-' + key).closest('label').classList.toggle('recommended', recommend);
+    }
+    put('recommend', !board ? '独立 PCB 请补充核对封装、接口与供应链，板载方案需重新选料。'
+      : recommend ? '推荐复用板载资源，跳过外购等待与接线排错。需要显示秒数时优先数码管。'
+      : '先核对现有板卡的显示接口与定时资源，再决定是否外接屏幕。');
+    const checks = quiz ? impact(board, display.value, matrix, features) : overview;
+    const pending = [checks];
+    if (!board && quiz && display.value === 'digit') pending.push('独立 PCB 需重选板载显示方案');
+    if (matrix && quiz) pending.push('矩阵方案仅为变更提议，尚未获批');
+    if (custom.length) pending.push('自定义项待验证');
+    const confirmed = state === 'confirmed';
+    const invalid = state === 'invalid';
+    const status = confirmed ? '用户已确认选择' : invalid
+      ? '选项已变化，之前的确认已失效，请重新确认并复核受影响的下游项' : '未确认';
+    byId('design-status').dataset.tone = invalid || custom.length ? 'warn' : confirmed ? 'confirmed' : 'pending';
+    put('status', status + (custom.length ? ' · 待验证' : ''));
+    put('summary-text', [
+      '已确认要求：' + (confirmed ? '' : '（未确认草案）') + base + ' · ' + wanted + ' · ' + impl + extra,
+      '仍待决定项：' + pending.join('、'),
+      '允许替代的范围：' + (quiz ? '显示方案可在满足所选功能并复核后调整，独立按键变更须先获批并更新基线。'
+        : '待原宿主确认，暂不授权替换。'),
+      '如何验证：回原宿主核对手册、接口与供应，' + (quiz
+        ? '用 agent-gate 核对基线，实板验证' + byId('design-debug').textContent + '。' : overview)
+    ].join('\n'));
+    const link = [invalid ? '选择已变动，需重新确认后再对照基线验收' : status + '，请对照示例复核。'];
+    if (custom.length) link.push('当前含自定义项，下方仅覆盖双独立按键示例验收，自定义项状态：待验证');
+    if (!quiz || matrix) link.push('当前方向或按键方案与示例基线不同，需单独验收。');
+    put('link', link.join(' · '));
+  }
+
+  function changed() {
+    if (state === 'confirmed') state = 'invalid';
+    render();
+  }
+  function go(number) {
+    step = number;
+    for (const button of steps) {
+      const active = Number(button.dataset.designStep) === number;
+      button.setAttribute('aria-current', active ? 'step' : 'false');
+      byId(button.getAttribute('aria-controls')).hidden = !active;
+    }
+    byId('design-back').hidden = number === 1;
+    byId('design-next').hidden = number === steps.length;
+    render();
+    steps[number - 1].focus({preventScroll:true});
+    steps[0].parentElement.scrollIntoView({block:'start'});
+  }
+  for (const input of inputs) input.addEventListener(input.type === 'text' ? 'input' : 'change', changed);
+  for (const button of steps) button.addEventListener('click', () => go(Number(button.dataset.designStep)));
+  byId('design-back').addEventListener('click', () => go(step - 1));
+  byId('design-next').addEventListener('click', () => go(step + 1));
+  byId('design-confirm-btn').addEventListener('click', () => {
+    state = 'confirmed';
+    render();
+  });
+  function preset(keys) {
+    for (const key of keys) {
+      const input = byId('design-' + key);
+      if (!input.checked) {
+        input.checked = true;
+        changed();
+      }
+    }
+  }
+  byId('design-return').addEventListener('click', () => {
+    preset(['quiz']);
+    go(1);
+  });
+  render();
+  return entry => {
+    if (entry === 'constrained') preset(['quiz','short','board']);
+    go(entry === 'constrained' ? 2 : 1);
+  };
+})();
 </script></body></html>

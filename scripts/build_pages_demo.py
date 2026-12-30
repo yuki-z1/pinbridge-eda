@@ -13,8 +13,10 @@ ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples"
 REPO = "https://github.com/yuki-z1/pinbridge-eda"
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "scripts"))
 sys.dont_write_bytecode = True
 
+import pages_design_wizard as design
 from pinbridge_eda import hal_adapters, pcb_layout
 from pinbridge_eda.convergence import _workspace, analyze_convergence, render_convergence_svg
 from pinbridge_eda.diff_engine import diff_projects
@@ -584,7 +586,7 @@ span.chip{font:13px/1.5 var(--mono);padding:5px 9px;border-radius:6px;background
 .bar{margin-top:14px;border-bottom:1px solid var(--line)}
 .bar b{float:right}
 .bar i{display:block;height:5px;border-radius:4px;background:var(--green);margin-top:6px}
-nav{display:grid;grid-template-columns:repeat(6, 1fr);margin:18px 0 22px;border-bottom:1px solid var(--line)}
+nav{display:grid;grid-template-columns:repeat(7, 1fr);margin:18px 0 22px;border-bottom:1px solid var(--line)}
 button,a{cursor:pointer;font:inherit;text-decoration:none}
 button,.primary{display:inline-flex;align-items:center;justify-content:center;gap:9px;padding:9px 17px;
  border:1px solid #34485e;color:#d9e8f8;background:#172536;border-radius:7px;font-size:14px;font-weight:600}
@@ -730,7 +732,7 @@ footer .row{margin-top:20px}
  .hero{grid-template-columns:1.1fr 1fr;padding:20px}
  header>div{flex-wrap:wrap;padding:14px 0}
  header .credit{order:3;width:100%;color:#bfd0e3}
- nav button{font-size:14px;padding:8px}
+ nav button{font-size:14px;padding:6px 3px;gap:5px}
  .proofs{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media(max-width:800px){
@@ -798,30 +800,34 @@ document.addEventListener('click', event => {
   if (!jump) return;
   const tab = byId(jump.dataset.jumpTab);
   select(tab);
+  if (jump.dataset.designEntry) {
+    enterDesign(jump.dataset.designEntry);
+    return;
+  }
   const target = jump.dataset.anchor ? byId(jump.dataset.anchor) : tab;
   target.focus({preventScroll:true});
   (target === tab ? tab.parentElement : target).scrollIntoView({behavior:'smooth',block:'start'});
 });
 tabs.forEach((tab, i) => {
-  tab.onclick = () => select(tab);
-  tab.onkeydown = event => {
+  tab.addEventListener('click', () => select(tab));
+  tab.addEventListener('keydown', event => {
     const next = {ArrowRight:i+1, ArrowLeft:i-1, Home:0, End:tabs.length-1}[event.key];
     if (next === undefined) return;
     event.preventDefault();
     const target = tabs[(next+tabs.length)%tabs.length];
     select(target);
     target.focus();
-  };
+  });
 });
 for (const group of document.querySelectorAll('.switcher')) {
   const buttons = group.querySelectorAll('[data-view]');
   for (const button of buttons) {
-    button.onclick = () => {
+    button.addEventListener('click', () => {
       for (const item of buttons) {
         item.setAttribute('aria-pressed', item === button);
         byId(item.dataset.view).hidden = item !== button;
       }
-    };
+    });
   }
 }
 for (const view of document.querySelectorAll('.pinout-view')) {
@@ -838,13 +844,13 @@ for (const view of document.querySelectorAll('.pinout-view')) {
     }
   }
   for (const pin of pins) {
-    pin.onclick = () => showPin(pin);
-    pin.onkeydown = event => {
+    pin.addEventListener('click', () => showPin(pin));
+    pin.addEventListener('keydown', event => {
       if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault();
         showPin(pin);
       }
-    };
+    });
   }
   showPin(pins.find(pin => ['forbidden', 'warning'].includes(pin.dataset.category)) || pins[0]);
 }
@@ -861,11 +867,11 @@ for (const button of document.querySelectorAll('#pcb .pcb button[data-x]')) {
   const hit = document.createElementNS(board.namespaceURI, 'circle');
   hit.setAttribute('r', 76);
   marker.append(hit, label);
-  marker.onclick = () => {
+  marker.addEventListener('click', () => {
     button.click();
     button.focus({preventScroll:true});
     button.scrollIntoView({block:'center'});
-  };
+  });
   board.append(marker);
 }
 let timer;
@@ -889,7 +895,7 @@ async function copy(target) {
   timer = setTimeout(() => notice.hidden = true, 2600);
 }
 for (const button of document.querySelectorAll('[data-copy]')) {
-  button.onclick = () => copy(byId(button.dataset.copy));
+  button.addEventListener('click', () => copy(byId(button.dataset.copy)));
 }
 """
 
@@ -1170,6 +1176,12 @@ def gate_panel(tmp):
 INTRO = """<div class="intro">
 <h2>上游 AI 设计与返工，确定性工具查问题、核证据，用户最终拍板。</h2>
 <div class="warning">草稿可生成与检查清零均不代表通电放行。</div>
+<div class="three design-entries" role="group" aria-label="选择起点">
+<button class="primary" data-jump-tab="tab-design" data-design-entry="open">还没想好做什么<small>从三个方向开始选 ↓</small></button>
+<button data-jump-tab="tab-design" data-design-entry="constrained">已有明确想法<small>双人抢答器 · 三天 · 51 开发板 ↓</small></button>
+<button data-jump-tab="tab-normal">已有工程要检查<small>先看正常板体检样例 ↓</small></button>
+</div>
+<p>检查自己的工程，请在本机使用本地网页工作台 / CLI <code>analyze</code> / 嘉立创扩展。</p>
 <div class="four">
 <div><b>PinBridge Core</b>确定性裁判，查真实网表、L4 引脚约束、8+4 项图面与固件一致性。</div>
 <div><b>Agent Gate</b>监督验收证据，用阶段门禁、指纹防伪和需求保持检查拦截功能退化。</div>
@@ -1218,6 +1230,8 @@ def page(tmp):
     pcb = inspect_and_render_pcb_layout(project, tmp / "pcb", analysis=analysis)
     pcb_brief = build_repair_brief(analysis, layout_check=pcb)
     tabs = [
+        ("design", "方案设计", "M4 16L16 4l4 4L8 20H4z M13 7l4 4M12 20h9",
+         design.panel(tmp, EXAMPLES, table)),
         ("normal", "正常板体检", "M5 5h14v14H5z M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 9h6v6H9z",
          normal_board(tmp)),
         ("gate", "Agent Gate", "M12 2L3 6v6q1 7 9 10q8-3 9-10V6z M7 12l3 3 7-7", gate_panel(tmp)),
@@ -1242,7 +1256,7 @@ aria-selected="{str(index == 0).lower()}" tabindex="{-1 if index else 0}">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>PinBridge-EDA · 引脚体检与硬件改版交互展台</title>
-<style>{CSS}</style></head>
+<style>{CSS}{design.CSS}</style></head>
 <body>
 <header><div><div class="brand">
 <svg viewBox="0 0 44 44" aria-hidden="true"><rect x="1" y="1" width="42" height="42" rx="10" fill="#63ebc2"/>
@@ -1267,10 +1281,10 @@ aria-selected="{str(index == 0).lower()}" tabindex="{-1 if index else 0}">
 <p>v0.3.2 开发快照 · 接口审计、收敛追踪、证据绑定与离线 HTML 签核报告 · topology/、web/services/、firmware/、web/static/app*.js（9 模块）</p>
 <p>6 套公开样例 · {snapshot[1]} 个模块 · {snapshot[2]} 项单测 · 离线原理图 SVG 渲染 · pinbridge doctor · Diff 6 桶统计 · L4 规则库覆盖 {len(list_supported_l4_profiles())} 个 MCU 家族/子系</p>
 <p>运行 <code>analyze --compact --json</code> 可查看与 MCP 一致的 <code>l4_summary</code>。引脚复用与耐压请按具体料号复核。</p>
-<p>v0.3.2 升级版 6 Tab 展台 · 集成 Agent Gate / 证据指纹防伪 / 2A 需求核对 / parse_coverage / CASE-001–013 实时展示</p>
+<p>v0.3.2 升级版 7 Tab 展台 · 集成方案设计 / Agent Gate / 证据指纹防伪 / 2A 需求核对 / parse_coverage / CASE-001–013 实时展示</p>
 <p>本页展示公开样例的构建快照，交互全部在浏览器内完成。外部链接需联网。</p></footer>
 <div id="notice" role="status" hidden></div>
-<script>{JS}</script></body></html>
+<script>{JS}{design.JS}</script></body></html>
 '''
 
 
