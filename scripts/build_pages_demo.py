@@ -490,13 +490,14 @@ def evidence(readme):
         if line.startswith("| `"):
             cells = [c.replace("`", "").strip() for c in line.split("|")[1:6]]
             b_rows.append(cells)
-    require(len(b_rows) == 8, "Recheck archived host table")
+    require(len(b_rows) == 9, "Recheck archived host table")
     b_models = {row[1] for row in b_rows}
     for expected in (
         "GPT-6.3-Astra (Medium)",
         "Claude Opus 5.5 (Medium)",
         "MiniMax-M4",
         "腾讯混元 4（Tencent Hunyuan 4）",
+        "Grok 4.7",
     ):
         require(expected in b_models, f"Missing expected Path B model: {expected}")
     hardware = ROOT / "docs/hardware_validation"
@@ -527,7 +528,7 @@ def evidence(readme):
 <p><a href="{REPO}/blob/main/benchmarks/results/benchmark_report.md">按量评测报告 ↗</a></p></article>
 <article><samp>2026-12-25 / V3</samp><h2>路径 B · 编程宿主交互验证</h2>
 <p>独立记账，仅列有完整留证的闭卷轮次。不并入路径 A 的厂商数、Pass@1、Token 成本或排名。</p>
-{table(["宿主","模型","01 覆盖与映射","校验与自修复","02 阻断"],b_rows,"bench")}
+{table(["宿主","模型","01 覆盖与映射","校验与自修复","02 / 门禁阻断"],b_rows,"bench")}
 <p>宿主手写草稿经 SDCC 4.5.0 复核。<a href="{REPO}/blob/main/README.md">核对留证范围 ↗</a></p></article>'''
 
 
@@ -902,7 +903,7 @@ aria-selected="{str(index == 0).lower()}" tabindex="{-1 if index else 0}">
 <div class="row"><h2>pinbridge doctor · 零弹窗离线诊断</h2>{copy_button("doctor-cmd","复制命令")}</div>
 <p>在仓库根目录设置 PYTHONPATH=src 后运行。零第三方依赖，仅静态检查可选工具链与 MCP stdio 能力，不拉起 lceda-pro 客户端。</p>
 {code("python -m pinbridge_eda doctor --json","doctor-cmd")}
-<p>v0.3.1 开发快照 · 接口审计、收敛追踪与离线 HTML 签核报告 · topology/、web/services/、firmware/、web/static/app*.js（9 模块）</p>
+<p>v0.3.2 开发快照 · 接口审计、收敛追踪、证据绑定与离线 HTML 签核报告 · topology/、web/services/、firmware/、web/static/app*.js（9 模块）</p>
 <p>6 套公开样例 · {snapshot[1]} 个模块 · {snapshot[2]} 项单测 · 离线原理图 SVG 渲染 · pinbridge doctor · Diff 6 桶统计 · L4 规则库覆盖 {len(list_supported_l4_profiles())} 个 MCU 家族/子系</p>
 <p>运行 <code>analyze --compact --json</code> 可查看与 MCP 一致的 <code>l4_summary</code>。引脚复用与耐压请按具体料号复核。</p>
 <p>本页展示公开样例的构建快照，交互全部在浏览器内完成。外部链接需联网。</p></footer>

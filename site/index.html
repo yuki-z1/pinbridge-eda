@@ -1683,7 +1683,7 @@ hidden><article><samp>HARDWARE VALIDATION</samp><h1>跨架构实证</h1>
 <p><a href="https://github.com/yuki-z1/pinbridge-eda/blob/main/benchmarks/results/benchmark_report.md">按量评测报告 ↗</a></p></article>
 <article><samp>2026-12-25 / V3</samp><h2>路径 B · 编程宿主交互验证</h2>
 <p>独立记账，仅列有完整留证的闭卷轮次。不并入路径 A 的厂商数、Pass@1、Token 成本或排名。</p>
-<div class="scroll"><table class="bench"><thead><tr><th>宿主</th><th>模型</th><th>01 覆盖与映射</th><th>校验与自修复</th><th>02 阻断</th></tr></thead><tbody>
+<div class="scroll"><table class="bench"><thead><tr><th>宿主</th><th>模型</th><th>01 覆盖与映射</th><th>校验与自修复</th><th>02 / 门禁阻断</th></tr></thead><tbody>
 <tr><td>Antigravity</td><td>Claude Sonnet 5.5 (Medium)</td><td>100.0% (14/14) · gpio_mapping 10/10</td><td>ok=true (compiled / sdcc) · 首轮 0 轮</td><td>退出码 1（仅 report.md）</td></tr>
 <tr><td>Antigravity</td><td>Claude Opus 5.5 (Medium)</td><td>100.0% (14/14) · gpio_mapping 10/10</td><td>ok=true (compiled / sdcc) · 首轮 0 轮</td><td>退出码 1（仅 report.md）</td></tr>
 <tr><td>Codex 桌面端</td><td>GPT-6.3-Astra (Medium)</td><td>100.0% (14/14) · gpio_mapping 10/10</td><td>ok=true (compiled / sdcc) · 首轮 0 轮</td><td>退出码 1（仅 report.md）</td></tr>
@@ -1691,7 +1691,8 @@ hidden><article><samp>HARDWARE VALIDATION</samp><h1>跨架构实证</h1>
 <tr><td>WorkBuddy</td><td>Step-5</td><td>100.0% (14/14) · gpio_mapping 10/10</td><td>ok=true (compiled / sdcc) · 首轮 0 轮</td><td>退出码 1（仅 report.md）</td></tr>
 <tr><td>WorkBuddy</td><td>Xiaomi MiMo-V2.6-Pro（.prerun_bak 留证）</td><td>100.0% (14/14) · gpio_mapping 10/10</td><td>ok=true (compiled / sdcc) · 首轮 0 轮</td><td>退出码 1（仅 report.md）</td></tr>
 <tr><td>WorkBuddy</td><td>MiniMax-M4</td><td>100.0% (14/14) · gpio_mapping 10/10</td><td>ok=true (compiled / sdcc) · 首轮 0 轮</td><td>退出码 1（仅 report.md）</td></tr>
-<tr><td>WorkBuddy</td><td>腾讯混元 4（Tencent Hunyuan 4）</td><td>100.0% (14/14) · gpio_mapping 10/10</td><td>ok=true (compiled / sdcc) · 首轮 0 轮</td><td>退出码 1（仅 report.md）</td></tr></tbody></table></div>
+<tr><td>WorkBuddy</td><td>腾讯混元 4（Tencent Hunyuan 4）</td><td>100.0% (14/14) · gpio_mapping 10/10</td><td>ok=true (compiled / sdcc) · 首轮 0 轮</td><td>退出码 1（仅 report.md）</td></tr>
+<tr><td>Grok Build</td><td>Grok 4.7</td><td>100.0% (14/14) · gpio_mapping 10/10</td><td>ok=true (compiled / sdcc) · 首轮 0 轮</td><td>未测 02；04 agent-gate P0 阻断（退出码 1）</td></tr></tbody></table></div>
 <p>宿主手写草稿经 SDCC 4.5.0 复核。<a href="https://github.com/yuki-z1/pinbridge-eda/blob/main/README.md">核对留证范围 ↗</a></p></article></section></main>
 <footer><div class="actions"><a class="primary" href="https://github.com/yuki-z1/pinbridge-eda/releases/latest">Windows 免装便携包 · 11.3 MB ↗</a>
 <a href="https://github.com/yuki-z1/pinbridge-eda/blob/main/docs/KNOWN_LIMITATIONS.md">已知限制 ↗</a>
@@ -1707,8 +1708,8 @@ python scripts/build_pages_demo.py &amp;&amp; Start-Process site/index.html</pre
 <div class="row"><h2>pinbridge doctor · 零弹窗离线诊断</h2><button class="copy" data-copy="doctor-cmd">复制命令</button></div>
 <p>在仓库根目录设置 PYTHONPATH=src 后运行。零第三方依赖，仅静态检查可选工具链与 MCP stdio 能力，不拉起 lceda-pro 客户端。</p>
 <pre id="doctor-cmd" tabindex="0">python -m pinbridge_eda doctor --json</pre>
-<p>v0.3.1 开发快照 · 接口审计、收敛追踪与离线 HTML 签核报告 · topology/、web/services/、firmware/、web/static/app*.js（9 模块）</p>
-<p>6 套公开样例 · 43 个模块 · 993 项单测 · 离线原理图 SVG 渲染 · pinbridge doctor · Diff 6 桶统计 · L4 规则库覆盖 25 个 MCU 家族/子系</p>
+<p>v0.3.2 开发快照 · 接口审计、收敛追踪、证据绑定与离线 HTML 签核报告 · topology/、web/services/、firmware/、web/static/app*.js（9 模块）</p>
+<p>6 套公开样例 · 46 个模块 · 1031 项单测 · 离线原理图 SVG 渲染 · pinbridge doctor · Diff 6 桶统计 · L4 规则库覆盖 25 个 MCU 家族/子系</p>
 <p>运行 <code>analyze --compact --json</code> 可查看与 MCP 一致的 <code>l4_summary</code>。引脚复用与耐压请按具体料号复核。</p>
 <p>本页展示公开样例的构建快照，交互全部在浏览器内完成。外部链接需联网。</p></footer>
 <div id="notice" role="status" hidden></div>

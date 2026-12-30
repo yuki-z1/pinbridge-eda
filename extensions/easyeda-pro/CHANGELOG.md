@@ -1,5 +1,12 @@
 # 更新日志
 
+## 0.3.2
+
+- 扩展、工作台、CLI 与 MCP 版本同步至 `0.3.2`。
+- 配套核心更新。CASE-013 用 `check-evidence` 或 `agent-gate --evidence-report` 将报告指纹与工程绑定，发现 `STALE_EVIDENCE` 须重跑检查。`parse_coverage` 分两层统计 34 种主记录类型与 20 种已知忽略的非电气元数据。2A 原始需求清单由 `req-init` 起草，确认后用 `--requirements` 检查功能保持。永久故障回归库覆盖 `CASE-001` 至 `CASE-013` 共 13 项。
+- Grok 反馈的 4 条 P1 修补涵盖以下情形。存在 `SKIPPED` 时须列明未执行项，不得宣称整板签核。工程含 PCB 但省略 `--pcb-view-dir` 时，查看 `skipped_checks` 警告。`BLOCKED_INCOMPLETE` 报告的待办与阻断理由保持一致。`native_drc` 为 `FAIL` 时，决策理由明确记录失败。
+- 验证范围为 46 个模块共 1031 项单测（验收目标 `1031/1031`）。路径 A 按量 API 实测 6 家 9/9。路径 B 编程宿主独立留证 9 款，新增 `Grok Build` / `Grok 4.7`，不并入路径 A。
+
 ## 0.3.1
 
 - 扩展、工作台、CLI 与 MCP 版本同步至 `0.3.1`。配套核心将封装及板级第 12 层无网络 `FILL` 圆孔和闭合槽孔纳入 `PCB_NPTH_COPPER_INTRUSION` 孔边铜距检查（默认阈值 `4.5 mil` 未放宽；TRIO `04` 实测识别 9 孔命中 3 处穿孔 P0，TRIO `05` 9 孔 0 误报；30 入口只读校准为 `8 SKIPPED + 22 PASS + 0 HIT`，共 220 孔，最小孔边铜距 `5.96 mil`）。仍不覆盖铺铜轮廓（`pours`）及三维紧固件。

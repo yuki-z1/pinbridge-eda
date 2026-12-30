@@ -208,10 +208,10 @@ class PagesDemoTests(unittest.TestCase):
         footer = self.page.split("<footer>")[1].split("</footer>")[0]
         for token in ("pinbridge doctor", "零弹窗", "不拉起 lceda-pro", "MCP stdio",
                       "topology/", "web/services/", "firmware/", "web/static/app*.js", "9 模块",
-                      "43 个模块", "6 套公开样例", "离线原理图 SVG 渲染", "L4"):
+                      "46 个模块", "6 套公开样例", "离线原理图 SVG 渲染", "L4"):
             self.assertIn(token, footer)
-        self.assertIn("993 项单测", footer)
-        self.assertIn("v0.3.1", footer)
+        self.assertIn("1031 项单测", footer)
+        self.assertIn("v0.3.2", footer)
         self.assertIn("25 个 MCU 家族/子系", footer)
         self.assertNotRegex(footer, r"\b(?:708|732|757)\b")
 
@@ -293,12 +293,13 @@ class PagesDemoTests(unittest.TestCase):
                       "2026-12-25", "路径 A", "6 厂商 · 9/9", "路径 B", "独立记账"):
             self.assertIn(token, self.page)
         bodies = re.findall(r'<table class="bench">.*?<tbody>(.*?)</tbody>', self.page, re.S)
-        self.assertEqual([b.count("<tr>") for b in bodies], [9, 8])
+        self.assertEqual([b.count("<tr>") for b in bodies], [9, 9])
         for model in (
             "GPT-6.3-Astra (Medium)",
             "Claude Opus 5.5 (Medium)",
             "MiniMax-M4",
             "腾讯混元 4（Tencent Hunyuan 4）",
+            "Grok 4.7",
         ):
             self.assertIn(model, bodies[1])
         self.assertNotIn("<td>GPT-6</td>", bodies[1])

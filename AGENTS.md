@@ -67,19 +67,20 @@ Core（确定性裁判）执行离线规则。Agent 中间层由 `src/pinbridge_
 
 ### 6.1 Python 运行环境与标准测试命令
 - **Python 运行环境**：零第三方依赖（见 [pyproject.toml](pyproject.toml)，`dependencies = []`、`requires-python >= 3.10`）；测试统一使用标准库 `unittest`（未依赖 `pytest`），直接通过 `python`（Linux/macOS 可用 `python3`）配合 `PYTHONPATH` 运行。
-- 在主仓库或 Worktree 根目录执行**全量单测**。当前 43 个模块共 993 项单测，验收要求 **`993/993`**。Pages 展台构建时从 README 速览表读取全量回归计数。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
+- 在主仓库或 Worktree 根目录执行**全量单测**。当前 46 个模块共 1031 项单测，验收要求 **`1031/1031`**。Pages 展台构建时从 README 速览表读取全量回归计数。Windows 便携包测试需要 PowerShell 允许调用 `Parser.ParseFile`。
   ```powershell
   $env:PYTHONPATH = "$PWD\src"
   python -m unittest discover -s tests -p "test_*.py" -v
   ```
 - **公开样例基线**：仓库内置 **6 套公开样例**（01–03 进入 Benchmark 离线基线，04 演示 PCB 2D 渲染与排版初筛，05/06 验证跨芯片 CH32V203 与 ESP32 L4 约束及 HAL 输出保护）。
 - **定向回归测试**（因 `tests/` 目录无 `__init__.py`，统一通过 `discover -s tests -p "<文件名>"` 运行）：
+  - 宿主门禁 `test_agent_workflow.py`（27 项）、`test_cli.py`（28 项）、`test_evidence_and_coverage.py`（证据与解析覆盖率 9 项）、`test_requirements_guard.py`（需求清单守卫 7 项）、`test_fault_case_registry.py`（CASE-001 至 CASE-013 永久故障回归 13 项）。
   - 公开样例与 Benchmark 回归：`python -m unittest discover -s tests -p "test_examples_and_benchmark.py" -v`
   - CLI 参数与输出契约回归：`python -m unittest discover -s tests -p "test_cli.py" -v`
-  - 画板返工单三端与链接保护用 `python -m unittest discover -s tests -p "test_repair_brief.py" -v`（30 项），打包契约与桥接壳用 `test_packaging_and_bridge_shell.py`（6 项）。
+  - 画板返工单三端与链接保护用 `python -m unittest discover -s tests -p "test_repair_brief.py" -v`（33 项），打包契约与桥接壳用 `test_packaging_and_bridge_shell.py`（6 项）。
   - 扩展广场用 `python -m unittest discover -s tests -p "test_extension_package.py" -v`（46 项），覆盖扩展清单、512×512 图标、菜单导出、`createEasyEdaHostAdapter` 官方公开 API 适配、`/iframe/index.html` 零 CDN 面板、回环限制、高亮回退、原生 DRC 降级和 12 项白名单离线打包。
   - 晶体管低侧与高侧驱动用 `python -m unittest discover -s tests -p "test_polarity_lowside_drive.py" -v`（14 项），覆盖互补对管描述、控制脚识别、端接冲突、LED 回归与 STC51 HAL 关断电平。
-  - 目标交叉编译用 `test_target_compile.py`（9 项离线模拟），CLI 与 MCP 分别为 26 项和 9 项。
+  - 目标交叉编译用 `test_target_compile.py`（9 项离线模拟），CLI 与 MCP 分别为 28 项和 9 项。
   - PCB 深度体检与返工单分级用 `python -m unittest discover -s tests -p "test_pcb_deep_rules.py" -v`（89 项）。
   - 原理图图面用 `python -m unittest discover -s tests -p "test_sch_layout_rules.py" -v`（35 项），覆盖图框解析、标题栏守卫、网络标签保守文字展开矩形互叠/压器件与连环团簇合并、外侧背离放行与竖排旋转、距离阈值、6 套公开样例、返工单与工作台定位。
   - 原理图 SVG 用 `python -m unittest discover -s tests -p "test_sch_render.py" -v`（25 项），覆盖图元与变换、多页与归档、疑点裁剪、安全守卫和三端契约。
@@ -115,8 +116,9 @@ Core（确定性裁判）执行离线规则。Agent 中间层由 `src/pinbridge_
   - `src/pinbridge_eda/pcb_deep_rules.py` 在 `deep_check` 默认独立报告 **8 项**深度体检：异网间距（支持 `clearance_mil` 参数化，默认 `4.5 mil`，P0）、同网断路飞线（P0）、钻孔与焊环红线 `PCB_DRILL_RING_RISK`（破环 P0、小孔/窄焊环 P1，跳过 NPTH 与 `SLOT` 槽孔对齐假破环）、显式 NPTH 孔边铜距（P0/P1）、板边距离与电源线宽（P1），以及传入原理图分析后加查的主控去耦与晶振距离（P1）。CLI（`--clearance-mil`）、MCP（`clearance_mil`）与 Web（`/api/analyze`、`/api/layout-check`、`/api/pcb/view`）均已透传。样例 04 加入 PCB 后返工单为 `blocked`（P0 1 项、P1 2 项）。
   - `src/pinbridge_eda/pcb_layout.py`：mil 几何解析（`extract_pcb_layout`）、同面重叠/丝印压焊盘/同面丝印文字互叠检测（`check_pcb_layout`）、离线 2D SVG 总览与局部裁剪渲染（`render_pcb_views`、`inspect_and_render_pcb_layout`）
 - **CLI 入口与工作台**：
+  - `evidence.py` 负责工程指纹与证据核对，`requirements.py` 负责需求基线与功能保持检查。解析器通过 `parse_coverage` 分列主记录与已知忽略元数据。
   - `agent_workflow.py` 负责 `agent-gate` 五态归并、功能退化暂停、预算与震荡熔断、P1 留痕。离线定向回归用 `python -m unittest discover -s tests -p "test_agent_workflow.py"`。
-  - `src/pinbridge_eda/cli.py` & `src/pinbridge_eda/__main__.py` 提供统一子命令入口（`doctor` / `probe` / `pcb-view` / `sch-view` / `review-pack` / `convergence` / `report` / `analyze` / `generate` / `verify` / `diff` / `highlight` / `bench` / `web` / `mcp`）
+  - `src/pinbridge_eda/cli.py` & `src/pinbridge_eda/__main__.py` 提供统一子命令入口（`agent-gate` / `check-evidence` / `req-init` / `doctor` / `probe` / `pcb-view` / `sch-view` / `review-pack` / `convergence` / `report` / `analyze` / `generate` / `verify` / `diff` / `highlight` / `bench` / `web` / `mcp`）
   - `src/pinbridge_eda/web/`：`server.py`、`service.py`（兼容门面）、`services/`（Wave 1 模块化工作台服务子包：`environment.py` / `models_store.py` / `analysis_pcb.py` / `firmware_pipeline.py` / `export_diff_bridge.py` / `_facade_deps.py`）、`storage.py` 及 `static/` 零依赖本地网页工作台
   - 工作台前端零构建，共 9 个脚本模块，`web/static/` 下的经典脚本平铺存放，每个文件少于 1,000 行。`index.html` 依次加载 `app_core.js`、`app_svg.js`、`app_check.js`、`app_code.js`、`app_diff_layout.js`、`app_models.js`、`app_actions.js`、`app_report.js` 和启动入口 `app.js`。各脚本用独立 IIFE 封装，通过 `window.PinBridgeUI`（`PB`）共享状态和函数。
 - **轻量化交付外壳**：
@@ -157,11 +159,15 @@ Core（确定性裁判）执行离线规则。Agent 中间层由 `src/pinbridge_
 - **收敛复核**。`convergence` 将跳过 PCB 检查后消失的问题列入 `unverified`，不计为已解决。已执行的深检被跳过，或放宽间距、电源线宽、信号线宽阈值后原告警未按原标准复核时，即使末轮为零也不判收敛。恢复检查并按原标准或更严标准清零后可重新收敛。
 - **色标与拼写**。`NET_TYPO_SUSPECT` 仅在 `_`、`-` 等分隔边界上恰有一段不同、该段两侧均为 `{R, G, B, W, Y}` 中的单字母且两网各连至少 2 脚时豁免色标变体。保留 `LED_CTRL`/`LED_CRTL`、`LED_RED`/`LED_RDE`、`LED_ON`/`LED_NO` 和单脚悬空的 `LED_R`/`LED_G` 告警。
 
-**验证范围**。宿主机回归包含 43 个模块共 993 项单测（验收目标 `993/993`）。路径 A 按量 API 实测 6 家，首轮 9/9。路径 B 的 Agent 宿主实测 8 款独立留证，不并入路径 A。内置适配模板覆盖 11 家，CLI `bench --list-providers` 列出 12 个提供方 ID。
+**验证范围**。宿主机回归包含 46 个模块共 1031 项单测（验收目标 `1031/1031`）。路径 A 按量 API 实测 6 家，首轮 9/9。路径 B 的 Agent 宿主实测 9 款独立留证，不并入路径 A。内置适配模板覆盖 11 家，CLI `bench --list-providers` 列出 12 个提供方 ID。
 
 四端零门槛交付（GitHub / PyPI / 零 CDN 在线展台 / 嘉立创扩展广场）+ Windows 免装便携包 + 演示视频。
 
-## 离线验收证据与需求核对
+## v0.3.2 维护与报告规则
+
+Grok 反馈的 4 条 P1 修补涵盖以下情形。存在 `SKIPPED` 时须列明未执行项，不得宣称整板签核。工程含 PCB 但省略 `--pcb-view-dir` 时，查看 `skipped_checks` 警告。`BLOCKED_INCOMPLETE` 报告的待办与阻断理由保持一致。`native_drc` 为 `FAIL` 时，决策理由明确记录失败。
+
+### 离线验收证据与需求核对
 
 - 用 `req-init board --out outputs/requirements.json --json` 生成需求草案。人工确认必留器件、供电轨和接口后保留基线。人工与实物项初始为 `pending`，核实后可改为 `verified`。给 `agent-gate` 或 `convergence` 加 `--requirements outputs/requirements.json` 核对当前轮或末轮。
 - CASE-013 用 `check-evidence board --report outputs/analysis.json --json` 校验旧报告，或给 `agent-gate` 加 `--evidence-report outputs/analysis.json`。指纹过期（`STALE_EVIDENCE`）需重跑检查，缺指纹需补证。紧凑报告只能核对摘要与文件数。

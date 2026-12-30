@@ -12,11 +12,19 @@
 
 样例 01 当前 V3 强门禁按量评测从原始 `.esch2` 到紧凑模型 Prompt 为 `77,437 → 3,742 chars`，缩减 `95.2%`（2026-12-12 历史基线 `2,784 chars / 96.4%` 已归档至 [benchmarks/results/archive_20261212_pre_v3_report.md](../benchmarks/results/archive_20261212_pre_v3_report.md)）。CLI `--compact --json` 含元信息，须另按相同单位比较字符数或字节数。
 
-43 个模块共 993 项单测，全量验收目标为 **`993/993`**（0 failure / 0 error）。Pages 展台页脚与 README 同步显示全量计数。
+46 个模块共 1031 项单测，全量验收目标为 **`1031/1031`**（0 failure / 0 error）。Pages 展台页脚与 README 同步显示全量计数。
 
-套件覆盖接口规则 35 项、五态摘要 7 项、收敛 31 项、宿主门禁 23 项与 HTML 报告 11 项、固件生成与校验 57 项及结构守卫 4 项、核心层红队回归 53 项（棒 7：`test_v3_redteam_regressions.py`）、拓扑引擎 48 项及结构守卫 1 项、跨芯片校验边界 39 项、接口与服务层红队回归 37 项（棒 9：`test_v3_redteam_surface_regressions.py`）、L4 硬件引脚约束 38 项、网页工作台 58 项、服务结构 4 项与前端结构 8 项、PCB 布局、真实边界与深度体检 30+14+89 项、对抗与 V3 Fuzz 回归 21+9 项、CLI 与 `doctor` 26+2 项、目标编译 9 项（`test_target_compile.py`）、语义 Diff 20 项、`.eprj3` 解析 21 项、独立 HAL 适配 16 项、连接预演 20 项、原理图图面 35 项、离线原理图 SVG 渲染 25 项（`test_sch_render.py`）、晶体管开关极性与 STC51 关断电平 14 项（`test_polarity_lowside_drive.py`）、Pages 展台 23 项、引脚确认持久化 12 项、客户端桥接与探针 11+11 项、样例与评测 11 项、真实开源大板离线合成回归 10 项（棒 11：`test_real_board_regressions.py`）、MCP 9 项、跨芯片样例 3 项、画板返工单与链接保护 30 项、一键多模态双图审板包 16 项（`test_review_pack.py`）、打包与桥接壳 6 项及扩展广场适配器、内置面板与离线打包 46 项。
+套件覆盖接口规则 35 项、五态摘要 7 项、收敛 31 项、宿主门禁 27 项与 HTML 报告 11 项、固件生成与校验 57 项及结构守卫 4 项、核心层红队回归 53 项（棒 7：`test_v3_redteam_regressions.py`）、拓扑引擎 48 项及结构守卫 1 项、跨芯片校验边界 39 项、接口与服务层红队回归 37 项（棒 9：`test_v3_redteam_surface_regressions.py`）、L4 硬件引脚约束 38 项、网页工作台 58 项、服务结构 4 项与前端结构 8 项、PCB 布局、真实边界与深度体检 30+14+89 项、对抗与 V3 Fuzz 回归 21+9 项、CLI 与 `doctor` 28+2 项、目标编译 9 项（`test_target_compile.py`）、语义 Diff 20 项、`.eprj3` 解析 21 项、独立 HAL 适配 16 项、连接预演 20 项、原理图图面 35 项、离线原理图 SVG 渲染 25 项（`test_sch_render.py`）、晶体管开关极性与 STC51 关断电平 14 项（`test_polarity_lowside_drive.py`）、Pages 展台 23 项、引脚确认持久化 12 项、客户端桥接与探针 11+11 项、样例与评测 11 项、真实开源大板离线合成回归 10 项（棒 11：`test_real_board_regressions.py`）、MCP 9 项、跨芯片样例 3 项、画板返工单与链接保护 33 项、一键多模态双图审板包 16 项（`test_review_pack.py`）、打包与桥接壳 6 项及扩展广场适配器、内置面板与离线打包 46 项。
 
 工作台前端由 7 个平铺功能脚本和最后加载的 `app.js` 组成。`test_web_frontend_structure.py` 检查脚本顺序、文件行数、DOM 钩子、`window.PinBridgeUI` 导出和打包范围。CI 对每个脚本执行 `node --check`，发布流程逐项核对 wheel 与安装目录中的静态资源。
+
+### v0.3.2 验收范围
+
+CASE-013 用 `check-evidence` 或 `agent-gate --evidence-report` 将报告指纹与工程绑定，发现 `STALE_EVIDENCE` 须重跑检查。`parse_coverage` 分两层统计 34 种主记录类型与 20 种已知忽略的非电气元数据。2A 原始需求清单由 `req-init` 起草，确认后用 `--requirements` 检查功能保持。永久故障回归库覆盖 `CASE-001` 至 `CASE-013` 共 13 项。门禁须阻断过期证据和已确认需求的退化。
+
+新增 `test_evidence_and_coverage.py`（证据与解析覆盖率 9 项）、`test_requirements_guard.py`（需求清单守卫 7 项）、`test_fault_case_registry.py`（CASE-001 至 CASE-013 永久故障回归 13 项）。
+
+Grok 反馈的 4 条 P1 修补涵盖以下情形。存在 `SKIPPED` 时须列明未执行项，不得宣称整板签核。工程含 PCB 但省略 `--pcb-view-dir` 时，查看 `skipped_checks` 警告。`BLOCKED_INCOMPLETE` 报告的待办与阻断理由保持一致。`native_drc` 为 `FAIL` 时，决策理由明确记录失败。
 
 ### v0.3.1 验收范围
 
@@ -27,7 +35,7 @@
 - **收敛复核**。`convergence` 将跳过 PCB 检查后消失的问题列入 `unverified`，不计为已解决。已执行的深检被跳过，或放宽间距、电源线宽、信号线宽阈值后原告警未按原标准复核时，即使末轮为零也不判收敛。恢复检查并按原标准或更严标准清零后可重新收敛。
 - **色标与拼写**。`NET_TYPO_SUSPECT` 仅在 `_`、`-` 等分隔边界上恰有一段不同、该段两侧均为 `{R, G, B, W, Y}` 中的单字母且两网各连至少 2 脚时豁免色标变体。保留 `LED_CTRL`/`LED_CRTL`、`LED_RED`/`LED_RDE`、`LED_ON`/`LED_NO` 和单脚悬空的 `LED_R`/`LED_G` 告警。
 
-**验证范围**。宿主机回归包含 43 个模块共 993 项单测（验收目标 `993/993`）。路径 A 按量 API 实测 6 家，首轮 9/9。路径 B 的 Agent 宿主实测 8 款独立留证，不并入路径 A。内置适配模板覆盖 11 家，CLI `bench --list-providers` 列出 12 个提供方 ID。
+**验证范围**。宿主机回归包含 46 个模块共 1031 项单测（验收目标 `1031/1031`）。路径 A 按量 API 实测 6 家，首轮 9/9。路径 B 的 Agent 宿主实测 9 款独立留证，不并入路径 A。内置适配模板覆盖 11 家，CLI `bench --list-providers` 列出 12 个提供方 ID。
 
 四端零门槛交付（GitHub / PyPI / 零 CDN 在线展台 / 嘉立创扩展广场）+ Windows 免装便携包 + 演示视频。
 
@@ -60,7 +68,7 @@ Core 提供确定性检查与收敛比较。Agent 中间层通过 `pinbridge age
 | `LED_R`、`LED_G`、`LED_B` 两两比较，每网至少 2 脚 | 正常色标不触发 `NET_TYPO_SUSPECT`。 |
 | `LED_CTRL` ↔ `LED_CRTL`、`LED_RED` ↔ `LED_RDE`、`LED_ON` ↔ `LED_NO`，或 `LED_R` ↔ `LED_G` 中一网仅接一脚 | 保留 `NET_TYPO_SUSPECT`，逐网核对端点。 |
 
-## v0.3.1 必查项
+## v0.3.2 必查项
 
 [嘉立创扩展广场 · PinBridge-EDA](https://jlc-ext.com/item/eda_wlpvltbk/pinbridge-eda-bridge) · [B 站 v0.3.0 实机演示 · BV1Cu2KzWENK](https://www.bilibili.com/video/BV1Cu2KzWENK/) · [v0.2.0 演示留档 · BV1zkSjzpEHZ](https://www.bilibili.com/video/BV1zkSjzpEHZ/)
 
@@ -80,7 +88,7 @@ Core 提供确定性检查与收敛比较。Agent 中间层通过 `pinbridge age
 | **G2** | `lceda-pro` CLI 实时连接、网表拓扑与假连接体检 | 20% | 成功探测 CLI、提取在线网表与 `SCH_Drc.check`，恢复精确原理图网表、识别主控引脚拓扑；检出大小写/近似拼写假连接且对对称通道 0 误触发告警 | `topology/` 模块化子包（保留兼容门面 `topology_engine.py`）、`pinbridge doctor` 零弹窗离线体检、`eda_bridge.py`、`cli_probe.py`、`tests/test_topology_engine.py`（48 项）、`tests/test_topology_structure.py`（1 项）与 `docs/cli_verification.json`（在线 Protel2 网表 + DRC + 离线四层板全通） | ✅ 离线与在线实测全通 |
 | **G3** | 引脚头文件与自检代码生成 + 网表一致性校验 | 25% | 准确识别外设驱动极性，生成 `board_pins.h` 与 Bring-up 自检代码；核对头文件对解析网表的信号脚覆盖率并检查自检源文件的宿主编译结果；无 MCU 板优雅跳过固件生成 | `firmware/` 模块化子包（保留兼容门面 `firmware_gen.py`）、`web/services/` 服务模块化子包、5 套独立 HAL（`hal_adapters.py`）、25 个具名 L4 家族（`l4_pin_constraints.py`，外加 `generic_pin_name_only` 回退）、零依赖双帧 stdio MCP（`mcp_server.py`）、`verifier.py`、`tests/test_firmware_gen_and_verifier.py`（57 项）及四层板实测（20/20 信号引脚 `100%` 覆盖、`sdcc` 编译通过） | ✅ 核心生成与门禁已完成 |
 | **G4** | 改版语义 Diff 固件同步、统一 CLI 与编辑器实时高亮 | 20% | 过滤坐标/ticket/匿名网络噪音提取 V1→V2 引脚与 BOM 变更并生成 `.patch`；注册统一 `pinbridge` CLI 并实测调用 `SCH_SelectControl` 实时高亮 | `diff_engine.py`、`cli.py`、`tests/test_diff_engine.py`、`tests/test_cli.py` 及 `docs/cli_verification.json`（真机 `doCrossProbeSelect`/`doSelectPrimitives` 实测通过） | ✅ 引擎、CLI 与真机高亮已完成 |
-| **G5** | 多厂商全球大模型横向实测与四端交付 | 15% | 同一套测试用例横向实测申报的多家全球模型厂商（重点对比旗舰 vs 平价模型通过率，确保 ≥ 6 家全量通过）；公开 `examples/` 样例集、完善中文 `README`、`AGENTS.md`、`SKILL.md`、零依赖工作台与演示视频 | [benchmarks/results/benchmark_report.md](../benchmarks/results/benchmark_report.md)、[benchmark_summary.json](../benchmarks/results/benchmark_summary.json) 与 `benchmarks/results/traces/*_trace.json`（**2026-12-25 V3 强门禁路径 A**：实测 `6` 家研发厂商 / `9` 个模型首轮 Pass@1 `100%` + 自检源文件宿主 `sdcc` 编译 `100%` 通过，`examples/01` 紧凑 Prompt `77,437 → 3,742 chars`、缩减 `95.2%`；2026-12-12 历史基线 `2,784 chars / 96.4%` 已归档至 [archive_20261212_pre_v3_report.md](../benchmarks/results/archive_20261212_pre_v3_report.md)）；**路径 B**：8 款编程宿主模型独立目录闭卷留证全员首轮 0 返工 + `sdcc` 编译通过（与路径 A 严格分账）；v0.2.0 演示留档（03:50）[`BV1zkSjzpEHZ`](https://www.bilibili.com/video/BV1zkSjzpEHZ/)；零 CDN 在线交互展台（https://yuki-z1.github.io/pinbridge-eda/）；11.3 MB Windows 免装便携包（`packaging/`）与双系统 GitHub Actions CI（`.github/workflows/ci.yml`）；`examples/` + `AGENTS.md` + `SKILL.md` + `web/` + 43 个模块共 993 项单测 | ✅ 已完成（路径 A 6 厂商 + 路径 B 8 宿主分账留证 + v0.3.0 实机演示 + 在线展台 + 16+1 块宽松许可大板压测账本，当前套件验收见上文） |
+| **G5** | 多厂商全球大模型横向实测与四端交付 | 15% | 同一套测试用例横向实测申报的多家全球模型厂商（重点对比旗舰 vs 平价模型通过率，确保 ≥ 6 家全量通过）；公开 `examples/` 样例集、完善中文 `README`、`AGENTS.md`、`SKILL.md`、零依赖工作台与演示视频 | [benchmarks/results/benchmark_report.md](../benchmarks/results/benchmark_report.md)、[benchmark_summary.json](../benchmarks/results/benchmark_summary.json) 与 `benchmarks/results/traces/*_trace.json`（**2026-12-25 V3 强门禁路径 A**：实测 `6` 家研发厂商 / `9` 个模型首轮 Pass@1 `100%` + 自检源文件宿主 `sdcc` 编译 `100%` 通过，`examples/01` 紧凑 Prompt `77,437 → 3,742 chars`、缩减 `95.2%`；2026-12-12 历史基线 `2,784 chars / 96.4%` 已归档至 [archive_20261212_pre_v3_report.md](../benchmarks/results/archive_20261212_pre_v3_report.md)）；**路径 B**：9 款编程宿主模型独立目录闭卷留证全员首轮 0 返工 + `sdcc` 编译通过（与路径 A 严格分账）；v0.2.0 演示留档（03:50）[`BV1zkSjzpEHZ`](https://www.bilibili.com/video/BV1zkSjzpEHZ/)；零 CDN 在线交互展台（https://yuki-z1.github.io/pinbridge-eda/）；11.3 MB Windows 免装便携包（`packaging/`）与双系统 GitHub Actions CI（`.github/workflows/ci.yml`）；`examples/` + `AGENTS.md` + `SKILL.md` + `web/` + 46 个模块共 1031 项单测 | ✅ 已完成（路径 A 6 厂商 + 路径 B 9 宿主分账留证 + v0.3.0 实机演示 + 在线展台 + 16+1 块宽松许可大板压测账本，当前套件验收见上文） |
 
 ### G1–G5 复核索引
 
@@ -91,7 +99,7 @@ Core 提供确定性检查与收敛比较。Agent 中间层通过 `pinbridge age
 | G1 | `python -m unittest discover -s tests -p "test_eprj3_parser.py"` | 21 项通过。解析与容错断言见 `tests/test_eprj3_parser.py`。 |
 | G2 | `python -m unittest discover -s tests -p "test_topology_engine.py"` | 48 项通过。配套 `test_topology_structure.py`（1 项）、`test_eda_bridge.py`（11 项）与 `test_cli_probe.py`（11 项）；在线网表与 DRC 存证见 [cli_verification.json](cli_verification.json)。 |
 | G3 | `python -m unittest discover -s tests -p "test_firmware_gen_and_verifier.py"` | 57 项通过。样例 `examples/01_normal_stm32_board` 的头文件预期覆盖 14/14；配套 `test_firmware_gen_structure.py`（4 项）、`test_pin_overrides.py`（12 项）、`test_hal_adapters.py`（16 项）、`test_l4_pin_constraints.py`（38 项）、`test_verifier_cross_chip_edges.py`（39 项）、`test_cross_chip_examples.py`（3 项）与 `test_mcp_server.py`（9 项）。 |
-| G4 | `python -m unittest discover -s tests -p "test_cli.py"` | 26 项通过。配套 `test_cli_doctor.py`（2 项）与 `test_diff_engine.py`（20 项）；V2 会话不匹配时 `live_highlight.skipped=true` 且保留离线差异，真机高亮记录见 [cli_verification.json](cli_verification.json)。 |
+| G4 | `python -m unittest discover -s tests -p "test_cli.py"` | 28 项通过。配套 `test_cli_doctor.py`（2 项）与 `test_diff_engine.py`（20 项）；V2 会话不匹配时 `live_highlight.skipped=true` 且保留离线差异，真机高亮记录见 [cli_verification.json](cli_verification.json)。 |
 | G5 | `python -m unittest discover -s tests -p "test_examples_and_benchmark.py"` | 11 项通过。配套 `test_web_server.py`（58 项）、`test_web_service_structure.py`（4 项）、`test_web_frontend_structure.py`（8 项）、`test_pages_demo.py`（23 项）、`test_sch_layout_rules.py`（35 项）、`test_packaging_and_bridge_shell.py`（6 项）、`test_pcb_layout.py`（30 项）、`test_pcb_epcb2_realworld_edges.py`（14 项）、`test_adversarial_edge_cases.py`（21 项）与 `test_v3_fuzz_regressions.py`（9 项）；路径 A 6 家厂商 / 9 项模型 2026-12-25 V3 强门禁存证见 [benchmark_summary.json](../benchmarks/results/benchmark_summary.json)（2026-12-12 历史基线归档见 [archive_20261212_pre_v3_report.md](../benchmarks/results/archive_20261212_pre_v3_report.md)）。 |
 
 ### 嘉立创 EDA 专业版扩展
@@ -147,7 +155,7 @@ P0 必须修复，P1 由设计者或上游画板 Agent 评估。改图后重跑�
 | **输入** | `.eprj3` 工程目录（单/多页原理图与可选 PCB）、`.epro2`/`.epru` 压缩包，或 V1/V2 对比工程 | `tests/test_eprj3_parser.py`、`tests/test_examples_and_benchmark.py` |
 | **EDA 操作** | 离线 `.eprj3` 拓扑解析与体检；显式 `analyze --live` 联动 `lceda-pro` 在联网表、`SCH_Drc` 与画布高亮 | `docs/cli_verification.json`、`tests/test_eda_bridge.py` |
 | **输出** | 离线 CLI 正常生成 `board_pins.h`、`bringup_test.c`、`report.md`（可选 `--hal generic|stc51|stm32|ch32|esp32` 输出 5 套物理分离的 `pinbridge_hal.h` 与对应 `hal/*.c`）；另提供零依赖双帧 stdio MCP Server（`pinbridge mcp`）与 `pinbridge doctor` 零弹窗离线体检。调用模型生成另含实际调用轨迹 `llm_trace.json`。Web 工作台导出按所选功能含 `verify_trace.log`。故障阻断仅出 `report.md`。PCB 图面检查输出整板及按问题裁剪的局部 SVG 与 JSON。Diff 输出 `diff_report.md` 与可选 `board_pins.patch`。 | `tests/test_web_server.py`、`tests/test_cli.py` |
-| **验收方法** | `@pinbridge` 100% 网表逐行核验 + 本机 `sdcc`/`gcc`/`clang` 编译（无编译器则静态语法检查）+ `STM32F103C8T6` 外部 `STM32CubeF1` L5 交叉编译链接实证 + `CH32V203C8T6` 外部 `openwch/ch32v20x` L5 RISC-V 交叉编译链接实证 + `ESP32-C3`/经典 `ESP32` `L5-compile` 目标对象实编实证 + `STC89C52RC` L6 本地脱敏样板实机串口闭环实证（严格分账记账） | 43 个模块，目标 `993/993` |
+| **验收方法** | `@pinbridge` 100% 网表逐行核验 + 本机 `sdcc`/`gcc`/`clang` 编译（无编译器则静态语法检查）+ `STM32F103C8T6` 外部 `STM32CubeF1` L5 交叉编译链接实证 + `CH32V203C8T6` 外部 `openwch/ch32v20x` L5 RISC-V 交叉编译链接实证 + `ESP32-C3`/经典 `ESP32` `L5-compile` 目标对象实编实证 + `STC89C52RC` L6 本地脱敏样板实机串口闭环实证（严格分账记账） | 46 个模块，目标 `1031/1031` |
 
 在仓库根目录任选一种环境复现。
 
@@ -247,7 +255,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -p "test_*.py" -v
    - `generate "<temp>/passive_demo" --out "<temp>/out_passive"` 输出：`提示: 未检测到主控 MCU，已保留网表与 BOM 体检结果并自动跳过固件生成；如为冷门主控可通过 --mcu <位号> 手动指定。` 并生成完整连续编号的网表/BOM `report.md`。
 3. **无 C 编译器 / 无嘉立创客户端离线降级**：
    - 工作台 `/api/status` 返回 `c_compiler_available: false, lceda_available: false` 并以可关闭温和提示指路 `setup_tools\一键安装_C编译器_SDCC.bat`；`check_c_syntax` 自动切换静态语法核对并返回 `ok: true, compiler_checked: false`。
-4. **多模型实测存证（G5 已完成）**：已使用 `benchmarks/run_benchmark.py` 对 `examples/01_normal_stm32_board` 执行 **2026-12-25 V3 强门禁路径 A** 统一按量跑分（原始 `.esch2` `77,437` chars → 紧凑拓扑 Prompt `3,742` chars，体积直降 `95.2%`），覆盖阿里云（通义千问）、月之暗面（Kimi）、智谱AI（GLM）、MiniMax（稀宇科技）、DeepSeek（深度求索）与 Google（Gemini）共 **6 家研发厂商 / 9 项已实测模型**（含 `flagship` 6 项、`economy` 3 项），全员首轮 Pass@1 `100%` 且 `sdcc` 编译 `100%` 通过（历史基线说明：2026-12-12 存证 `2,784 chars / 96.4%` 已单独归档至 [archive_20261212_pre_v3_report.md](../benchmarks/results/archive_20261212_pre_v3_report.md)）；脱敏结果与轨迹见 [benchmark_report.md](../benchmarks/results/benchmark_report.md)、[benchmark_summary.json](../benchmarks/results/benchmark_summary.json) 及 `benchmarks/results/traces/*_trace.json`。另设 **路径 B** 编程宿主独立留证（2026-12-25 V3 强门禁同口径下 8 款宿主模型独立子目录闭卷留证、全员首轮 0 返工 + `sdcc` 编译通过，详见 [README.md 路径 B 实测表](../README.md#路径-b2026-12-25-v3-强门禁同口径多宿主闭卷实测表独立记账不计入路径-a)），与路径 A 严格分账、绝不混算。
+4. **多模型实测存证（G5 已完成）**：已使用 `benchmarks/run_benchmark.py` 对 `examples/01_normal_stm32_board` 执行 **2026-12-25 V3 强门禁路径 A** 统一按量跑分（原始 `.esch2` `77,437` chars → 紧凑拓扑 Prompt `3,742` chars，体积直降 `95.2%`），覆盖阿里云（通义千问）、月之暗面（Kimi）、智谱AI（GLM）、MiniMax（稀宇科技）、DeepSeek（深度求索）与 Google（Gemini）共 **6 家研发厂商 / 9 项已实测模型**（含 `flagship` 6 项、`economy` 3 项），全员首轮 Pass@1 `100%` 且 `sdcc` 编译 `100%` 通过（历史基线说明：2026-12-12 存证 `2,784 chars / 96.4%` 已单独归档至 [archive_20261212_pre_v3_report.md](../benchmarks/results/archive_20261212_pre_v3_report.md)）；脱敏结果与轨迹见 [benchmark_report.md](../benchmarks/results/benchmark_report.md)、[benchmark_summary.json](../benchmarks/results/benchmark_summary.json) 及 `benchmarks/results/traces/*_trace.json`。另设 **路径 B** 编程宿主独立留证（截至 2026-12-30，9 款宿主模型独立子目录闭卷留证、全员首轮 0 返工 + `sdcc` 编译通过，详见 [README.md 路径 B 实测表](../README.md#路径-b2026-12-25-v3-强门禁同口径多宿主闭卷实测表独立记账不计入路径-a)），与路径 A 严格分账、绝不混算。
 
 ## 五、原包、原理图与 PCB 图面验收
 

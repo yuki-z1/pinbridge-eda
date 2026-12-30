@@ -168,10 +168,10 @@ Codex、Antigravity、Claude Code 在授权宿主内按下表执行。下文四�
 
 1. **S0 隔离会话与关闭验证**。记录已有编辑器会话和工程版本。在授权副本上操作，为本次任务分配工程外独立目录，逐轮复用。先验证能打开、关闭自建会话并确认列表中已消失。不得关闭用户原会话，无法确认隔离时停手。
 2. **S1 先验器件**。逐项核对立创 C 码、型号、封装、符号引脚与原厂脚表，确认电源、专用脚、极性及电平。证据不足时标注待确认，禁止凭相似型号补脚。
-3. **S2 原理图落栅格与双检**。检查线端吸附、结点与标签，保存并重新读回网表。导出原生 ERC 原始 JSON，执行 `pinbridge agent-gate --stage S2_SCH --project board --run-dir outputs/run --native-report outputs/erc.json --json`，同时核对 Core 诊断和 ERC。
-4. **S3 先过布局再布线**。复核板框、接口方向、去耦距离、重叠和丝印，执行 `pinbridge agent-gate --stage S3_LAYOUT --project board --run-dir outputs/run --json`。禁止带着未解决的门禁阻断转入布线，布局阶段遇到预期飞线阻断须交人工判断。
-5. **S4 布线与验收**。自动及手动布线均须显式设置线宽（mil >= 5），按板厂规则和载流要求提高下限。将实际板规写入 profile，导出本轮原生 DRC，强制执行 `pinbridge agent-gate --stage S4_PCB --project board --run-dir outputs/run --profile outputs/rules.json --native-report outputs/drc.json --json`。必须读回本轮落盘结果。
-6. **S5 固件双安检与签核**。有主控时先执行下文的 `verify` 双安检，再执行 `pinbridge agent-gate --stage S5_FINAL --project board --run-dir outputs/run --header outputs/board_pins.h --source outputs/bringup_test.c --json`。保留适用板规与原生报告参数，要求目标编译时追加 `--target-compile`。无主控工程省略固件参数并说明。直接读取 `workflow_state.json`、`workflow_report.md` 和对应轮次，列出决策、未执行项、已接受风险及理由。关闭自建会话并再次检查会话列表。
+3. **S2 原理图落栅格与双检**。检查线端吸附、结点与标签，保存并重新读回网表。导出原生 ERC 原始 JSON，执行 `pinbridge agent-gate board --stage S2_SCH --run-dir outputs/run --native-report outputs/erc.json --json`，同时核对 Core 诊断和 ERC。
+4. **S3 先过布局再布线**。复核板框、接口方向、去耦距离、重叠和丝印，执行 `pinbridge agent-gate board --stage S3_LAYOUT --run-dir outputs/run --json`。禁止带着未解决的门禁阻断转入布线，布局阶段遇到预期飞线阻断须交人工判断。
+5. **S4 布线与验收**。自动及手动布线均须显式设置线宽（mil >= 5），按板厂规则和载流要求提高下限。将实际板规写入 profile，导出本轮原生 DRC，强制执行 `pinbridge agent-gate board --stage S4_PCB --run-dir outputs/run --profile outputs/rules.json --native-report outputs/drc.json --json`。必须读回本轮落盘结果。
+6. **S5 固件双安检与签核**。有主控时先执行下文的 `verify` 双安检，再执行 `pinbridge agent-gate board --stage S5_FINAL --run-dir outputs/run --header outputs/board_pins.h --source outputs/bringup_test.c --json`。保留适用板规与原生报告参数，要求目标编译时追加 `--target-compile`。无主控工程省略固件参数并说明。直接读取 `workflow_state.json`、`workflow_report.md` 和对应轮次，列出决策、未执行项、已接受风险及理由。关闭自建会话并再次检查会话列表。
 
 **硬禁令**。宿主 AI 禁止手写原生 ERC/DRC 解析脚本、手改账本、越过 `agent-gate` 决策码宣布通过或声称“全部检查通过”。原生回包必须原样提供，无法取得时用 `require_native_check: true` 保留缺口。不得用上一轮结果代替本轮检查。
 
@@ -190,14 +190,14 @@ Codex、Antigravity、Claude Code 在授权宿主内按下表执行。下文四�
 
 ---
 
-## v0.3.1 接口审计与返工复核
+## v0.3.2 接口审计与返工复核
 
 `analyze` 的 P1 风险提前说明覆盖 Type-C 端接 `USBC_CC_RESISTOR_ISSUE`、I²C 上拉 `I2C_PULLUP_MISSING`、晶振负载 `XTAL_LOAD_CAP_ISSUE` 和稳压器去耦 `REGULATOR_DECOUPLING_MISSING`。先看 `targets` 与 `fix_hint_zh`，核实模块自带器件、协议芯片和手册要求。旧诊断会去重，CC 短接或共用提示仍需单独核查。
 
 - 按改版顺序运行 `pinbridge convergence v1 v2 --label 初版 --label 复查 --out outputs/revisions --json`。至少提供两个工程或分析 JSON。省略 `--out` 时只打印，省略 `--json` 时显示 Markdown。核对各轮新增与解决项，避免总数相同掩盖回归。
 - 运行 `pinbridge report project --out outputs/signoff.html --json` 导出单文件离线报告，可用 `--board`、`--mcu` 指定板与主控。两条命令均支持 `--min-power-mil`、`--min-signal-mil`、`--clearance-mil`。产物放在工程目录外。签核前仍需人工看图、核对手册并运行原生 ERC/DRC。
 
-## 统一 CLI 命令速查（`pinbridge` 或 `python -m pinbridge_eda`）
+## v0.3.2 统一 CLI 命令速查（`pinbridge` 或 `python -m pinbridge_eda`）
 
 `analyze --compact --json` 按实际字段 `component_count`、`net_count`、`schematic_count`、`pcb_count`、`mcu`、`diagnostics` 与 `power_on_review` 读取。需要排查重叠、丝印压焊盘、同面丝印文字互叠或查看局部图时使用 `pcb-view`。
 
@@ -205,6 +205,9 @@ Codex、Antigravity、Claude Code 在授权宿主内按下表执行。下文四�
 
 | 场景 | 标准命令 | 说明 |
 | :--- | :--- | :--- |
+| 需求草案 | `pinbridge req-init board --out outputs/requirements.json --json` | 人工确认后用 `--requirements` 核对 |
+| 证据复核 | `pinbridge check-evidence board --report outputs/analysis.json --json` | 过期须重跑 |
+| 阶段门禁 | `pinbridge agent-gate board --stage S2_SCH --run-dir outputs/run --native-report outputs/erc.json --json` | 可追加 `--evidence-report` |
 | PCB 图面初筛 | `pcb-view "<dir>" --out-dir outputs/pcb_demo --json` | 输出总览与局部 SVG，可用 --board 选板 |
 | 供电与图面审查 | `analyze "<dir>" --review --pcb-view-dir outputs/pcb_review --json` | 返回 layout_check 坐标告警与视图路径 |
 | 精简查板（AI 写代码首选） | `analyze "<dir_or_epro2>" --compact --json` | 支持 `.eprj3` 目录与 `.epro2` 文件；~7–12 KB，省略全量清单与 `layout_preview` |
@@ -251,7 +254,11 @@ Codex、Antigravity、Claude Code 在授权宿主内按下表执行。下文四�
 - `pcb-view project --out-dir outputs/pcb --clearance-mil 4.5 --min-power-mil 8 --min-signal-mil 6 --json`。间距范围 0.5–50 mil，线宽范围 0.5–100 mil，默认电源 8、信号关闭。`analyze --pcb-view-dir outputs/pcb` 同样支持这三项。
 - `verify project --header outputs/board_pins.h --source outputs/bringup_test.c --target-compile --json` 可用 `--hal` 指定目标，提供 `--hal-source` 时优先编译该文件。单独记录 `target_compile.status`，缺工具链或 SDK 时不得声称已完成目标编译。编译失败停止交付。
 
-## v0.3.1 结果判读与交付说明
+## v0.3.2 结果判读与交付说明
+
+Grok 反馈的 4 条 P1 修补涵盖以下情形。存在 `SKIPPED` 时须列明未执行项，不得宣称整板签核。工程含 PCB 但省略 `--pcb-view-dir` 时，查看 `skipped_checks` 警告。`BLOCKED_INCOMPLETE` 报告的待办与阻断理由保持一致。`native_drc` 为 `FAIL` 时，决策理由明确记录失败。
+
+`STALE_EVIDENCE` 必须重跑。`parse_coverage` 区分主记录与已知忽略元数据，识别不代表参与电气计算。
 
 - **孔边铜距**。第 8 项 PCB 深度体检 `PCB_NPTH_COPPER_INTRUSION` 测量走线、铜焊盘和过孔到显式 NPTH 圆孔或旋转槽孔边的最小距离。距离 `<= 0` 记 P0，正距离 `< clearance_mil` 记 P1。封装内及板级 `layerId=12` 的无网络 FILL 圆孔与闭合槽孔也纳入检查，按实例原点、镜像和旋转换算位置。无网 PTH 仍是金属化孔。检查不覆盖铺铜区域轮廓（`pours`）、独立未知 `HOLE` 图元及螺丝头、垫圈、外壳的三维干涉。
   默认间距仍为 `4.5 mil`（未放宽）。TRIO `04` 实测识别 9 孔并命中 3 处穿孔 P0（`J1` `e55`/`e56` `VBUS`、`K2` `e11` `GND`），TRIO `05` 识别 9 孔且 0 误报。30 入口只读校准为 `8 SKIPPED + 22 PASS + 0 HIT`，共识别 220 个 NPTH 孔（PAD 135 + 层 12 FILL 85），最小孔边铜距 `5.96 mil`。
@@ -260,7 +267,7 @@ Codex、Antigravity、Claude Code 在授权宿主内按下表执行。下文四�
 - **收敛复核**。`convergence` 将跳过 PCB 检查后消失的问题列入 `unverified`，不计为已解决。已执行的深检被跳过，或放宽间距、电源线宽、信号线宽阈值后原告警未按原标准复核时，即使末轮为零也不判收敛。恢复检查并按原标准或更严标准清零后可重新收敛。
 - **色标与拼写**。`NET_TYPO_SUSPECT` 仅在 `_`、`-` 等分隔边界上恰有一段不同、该段两侧均为 `{R, G, B, W, Y}` 中的单字母且两网各连至少 2 脚时豁免色标变体。保留 `LED_CTRL`/`LED_CRTL`、`LED_RED`/`LED_RDE`、`LED_ON`/`LED_NO` 和单脚悬空的 `LED_R`/`LED_G` 告警。
 
-**验证范围**。宿主机回归包含 43 个模块共 993 项单测（验收目标 `993/993`）。路径 A 按量 API 实测 6 家，首轮 9/9。路径 B 的 Agent 宿主实测 8 款独立留证，不并入路径 A。内置适配模板覆盖 11 家，CLI `bench --list-providers` 列出 12 个提供方 ID。
+**验证范围**。宿主机回归包含 46 个模块共 1031 项单测（验收目标 `1031/1031`）。路径 A 按量 API 实测 6 家，首轮 9/9。路径 B 的 Agent 宿主实测 9 款独立留证，不并入路径 A。内置适配模板覆盖 11 家，CLI `bench --list-providers` 列出 12 个提供方 ID。
 
 四端零门槛交付（GitHub / PyPI / 零 CDN 在线展台 / 嘉立创扩展广场）+ Windows 免装便携包 + 演示视频。
 

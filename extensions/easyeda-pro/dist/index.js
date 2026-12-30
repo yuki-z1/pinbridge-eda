@@ -6,7 +6,7 @@ var edaEsbuildExportName = (function () {
   const EXTENSION_METADATA = Object.freeze({
     name: "pinbridge-eda-bridge",
     displayName: "PinBridge-EDA 嵌入式硬件验收与代码桥接",
-    version: "0.3.1",
+    version: "0.3.2",
     publisher: "yuki-z1",
     license: "MIT",
     description: "个人开源参赛作品，非嘉立创 / EasyEDA 官方出品",
