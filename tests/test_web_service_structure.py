@@ -14,6 +14,7 @@ from pinbridge_eda.web import service, services
 from pinbridge_eda.web.services import environment
 
 _IMPLEMENTATIONS = {
+    "gate_supervision": ("gate_overview", "gate_requirements", "gate_verify_evidence", "gate_run_stage"),
     "environment": (
         "MAX_PROJECT_FILES", "MAX_PROJECT_BYTES", "_SAFE_SLUG_RE", "_VER_RE", "_repo_root",
         "_slugify", "validate_project_path", "_example_catalog", "_friendly_display_name",

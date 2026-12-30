@@ -161,6 +161,7 @@ from .services.export_diff_bridge import (
     run_highlight,
 )
 
+from .services.gate_supervision import gate_overview, gate_requirements, gate_verify_evidence, gate_run_stage
 from .services.report_convergence import (
     record_analysis_snapshot, clear_session_snapshots, get_session_convergence, export_html_report_for_web,
 )
@@ -175,6 +176,7 @@ def __getattr__(name: str) -> Any:
 
 # 沿用原模块星号导入的公开范围，私有符号仍可按名称显式导入。
 __all__ = [
+    "gate_overview", "gate_requirements", "gate_verify_evidence", "gate_run_stage",
     "record_analysis_snapshot", "clear_session_snapshots", "get_session_convergence", "export_html_report_for_web",
     "annotations", "atexit", "difflib", "hashlib", "io", "json", "os", "re", "secrets", "shutil",
     "subprocess", "tempfile", "threading", "sys", "time", "urllib", "zipfile", "Path", "Any",

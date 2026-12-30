@@ -18,7 +18,7 @@
 
 ## 命令速查
 
-12 家厂商、17 个预设条目，部分厂商提供双档对照。`analyze --live` 需显式触发并连接活跃编辑器会话。若需在线检查，先执行该命令，`generate` 无 `--live` 参数。DeepSeek 按量调用前在本地环境设置 `DEEPSEEK_API_KEY`，不要将密钥写入仓库。
+内置适配模板覆盖 11 家，CLI 列出 12 个提供方 ID。`analyze --live` 需显式触发并连接活跃编辑器会话。若需在线检查，先执行该命令，`generate` 无 `--live` 参数。DeepSeek 按量调用前在本地环境设置 `DEEPSEEK_API_KEY`，不要将密钥写入仓库。
 
 ```powershell
 $env:PYTHONPATH = "src"
@@ -99,4 +99,4 @@ python benchmarks/run_benchmark.py --config benchmarks/models_matrix.example.jso
 - 已完成 6 家研发厂商（阿里云通义千问、月之暗面 Kimi、智谱 AI GLM、MiniMax、DeepSeek、Google Gemini）共 9 个已实测模型（6 旗舰 + 3 平价/轻量）在 **2026-12-25 V3 强门禁**下的统一按量跑分，紧凑 Prompt 压缩口径 `77,437 → 3,742 chars`（缩减 `95.2%`），全员首轮 `Pass@1` `100%` 且 `sdcc` 编译 `100%` 通过。
 - **历史基线归档说明**：早期 2026-12-12 存证（`2,784 chars / 96.4%`）已单独归档至 [results/archive_20261212_pre_v3_report.md](results/archive_20261212_pre_v3_report.md) 以保持可追溯。
 - 完整对比表、结构化汇总与脱敏轨迹见：[results/benchmark_report.md](results/benchmark_report.md)、[results/benchmark_summary.json](results/benchmark_summary.json) 与 `results/traces/*_trace.json`。
-- **路径 B 编程宿主独立留证（严格分账）**：在 2026-12-25 V3 强门禁同口径下，另完成 8 款编程宿主模型的独立子目录闭卷留证，全员首轮 0 返工且通过 `sdcc` 编译；路径 A 与路径 B 双轨合计覆盖 11 家主流研发厂商，但严格分账，绝不将路径 B 并入路径 A 的厂商数、Pass@1、Token 成本或排行榜（完整明细见 [README.md 路径 B 实测表](../README.md#路径-b2026-12-25-v3-强门禁同口径多宿主闭卷实测表独立记账不计入路径-a)）。
+- **路径 B 编程宿主独立留证**。v0.3.2 汇总了 9 款宿主模型的独立记录。前 8 款有独立子目录存证。Grok Build / Grok 4.7 的独立报告记录了样例 01 首轮通过及样例 04 门禁阻断，未测样例 02。路径 B 不计入路径 A 的 6 家厂商、首轮 9/9、Token 成本或排行榜。详见 [README 路径 B 实测表](../README.md)。

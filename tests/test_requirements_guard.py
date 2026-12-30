@@ -42,11 +42,56 @@ class RequirementTests(unittest.TestCase):
         self.assertEqual(len(self.req["required_components"]), 2)
         self.assertEqual(len(self.req["required_interfaces"]), 2)
         result = self.check()
+        self.assertEqual(result["impact_summary"], dict(
+            has_impact=False, affected_designators=[], lines_zh=[],
+            counts_by_category=dict(mcu=0, component_missing=0, component_param_changed=0,
+                                    power_rail=0, interface=0)))
         self.assertEqual(len(result["pending_manual"]), 2)
         self.assertEqual(len(result["pending_hardware"]), 1)
         for item in self.req["manual_verify_items"]:
             item["status"] = "verified"
         self.assertEqual(evaluate_requirements(self.req, self.data)["status"], "PASS")
+
+    def test_legacy_and_nullable_parameters(self):
+        self.assertEqual(self.req["schema_version"], "1.0")
+        self.data["components"][0].update(value="10k", lcsc="C12345")
+        for row in self.req["required_components"]:
+            for key in ("value", "lcsc_part"):
+                self.assertEqual(row.pop(key), "")
+        with _workspace() as tmp:
+            path = tmp / "requirements.json"
+            path.write_text(json.dumps(self.req), "utf8")
+            self.assertEqual(load_requirements(path), self.req)
+            self.assertFalse(evaluate_requirements(path, self.data)["has_regression"])
+        for key in ("value", "lcsc_part"):
+            row = self.req["required_components"][0]
+            for bad in (False, 0, [], {}):
+                row[key] = bad
+                with self.subTest(key=key, bad=bad), self.assertRaisesRegex(ValueError, key):
+                    load_requirements(self.req)
+            row[key] = None
+        self.check()
+
+    def test_component_parameters(self):
+        part = self.data["components"][0]
+        part.update(value=" 10k ", lcsc_part=" C12345 ", lcsc="C2", supplier_part="C3")
+        self.req = extract_requirements_draft(self.data)
+        row = self.req["required_components"][0]
+        self.assertEqual((row["value"], row["lcsc_part"]), ("10k", "C12345"))
+        part.update(value="  10K ", lcsc_part=" ", lcsc=" c12345 ")
+        self.check()
+        part.update(value="4.7k", lcsc=None, supplier_part="C99999", name="Other")
+        result = self.check("REQ_COMPONENT_VALUE_CHANGED", "REQ_COMPONENT_LCSC_CHANGED",
+                            "REQ_COMPONENT_SPEC_CHANGED")
+        messages = [item["message"] for item in result["regressed"]]
+        self.assertIn("器件 K1 阻值/参数值变化：10k → 4.7k", messages)
+        self.assertIn("器件 K1 立创料号变化：C12345 → C99999", messages)
+        self.assertEqual(result["counts"]["verified"], 6)
+        impact = result["impact_summary"]
+        self.assertEqual(impact["counts_by_category"]["component_param_changed"], 3)
+        self.assertEqual(impact["affected_designators"], ["K1"])
+        part.update(name="Switch", value=None, supplier_part=None)
+        self.check("REQ_COMPONENT_VALUE_CHANGED", "REQ_COMPONENT_LCSC_CHANGED")
 
     def test_invalid(self):
         for key, field, bad in (
@@ -70,8 +115,15 @@ class RequirementTests(unittest.TestCase):
         self.data["components"][0]["footprint"] = "T"
         self.data["power_summary"]["power_rails"].pop()
         self.data["mcu"]["name"] = "Other"
-        self.check("REQ_MCU_CHANGED", "REQ_COMPONENT_MISSING", "REQ_COMPONENT_SPEC_CHANGED",
-                   "REQ_POWER_RAIL_MISSING")
+        self.pins[0]["peers"] = []
+        result = self.check("REQ_MCU_CHANGED", "REQ_COMPONENT_MISSING", "REQ_COMPONENT_SPEC_CHANGED",
+                            "REQ_POWER_RAIL_MISSING", "REQ_INTERFACE_ENDPOINT_LOST")
+        impact = result["impact_summary"]
+        self.assertIs(impact["has_impact"], True)
+        self.assertEqual(impact["counts_by_category"], dict(
+            mcu=1, component_missing=1, component_param_changed=1, power_rail=1, interface=1))
+        self.assertEqual(impact["affected_designators"], ["K1", "K3", "U1"])
+        self.assertEqual(len(impact["lines_zh"]), 5)
 
     def test_interfaces(self):
         a, b = self.pins[:2]
@@ -96,7 +148,10 @@ class RequirementTests(unittest.TestCase):
             draft = write_requirements_draft(project, out)
             self.assertNotIn(b"\r", out.read_bytes())
             self.assertEqual(load_requirements(out), draft)
-            self.assertFalse(evaluate_requirements(out, project)["has_regression"])
+            result = evaluate_requirements(out, project)
+            self.assertFalse(result["has_regression"])
+            self.assertEqual(result["counts"]["verified"], 38)
+            self.assertFalse(result["impact_summary"]["has_impact"])
             with self.assertRaises(PermissionError):
                 write_requirements_draft(project, project / "sub/blocked.json")
             archive = tmp / "demo.epro2"

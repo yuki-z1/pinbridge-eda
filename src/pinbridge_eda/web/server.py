@@ -213,7 +213,27 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         route = parsed.path
         try:
             body = self._read_json_body()
-            if route == "/api/pick-project":
+            if route.startswith("/api/gate/"):
+                handler = {
+                    "/api/gate/overview": service.gate_overview,
+                    "/api/gate/requirements": service.gate_requirements,
+                    "/api/gate/verify-evidence": service.gate_verify_evidence,
+                    "/api/gate/run-stage": service.gate_run_stage,
+                }.get(route)
+                if handler is None:
+                    self._send_json(404, {"ok": False, "error": "未知门禁接口"})
+                    return
+                try:
+                    result = handler(**body)
+                except (ValueError, FileNotFoundError, TypeError, RecursionError, Epro2FormatError):
+                    self._send_json(400, {"ok": False, "error": "请检查工程、已存清单、报告 JSON 与门禁参数"})
+                except PermissionError:
+                    self._send_json(422, {"ok": False, "error": "请检查工程外存储目录与访问权限"})
+                except Exception:
+                    self._send_json(500, {"ok": False, "error": "离线门禁执行失败"})
+                else:
+                    self._send_json(200, result)
+            elif route == "/api/pick-project":
                 res = service.pick_project_dialog(mode=str(body.get("mode") or "dir"))
                 self._send_json(HTTPStatus.OK, res)
             elif route == "/api/analyze":

@@ -89,3 +89,13 @@
 - `POST /api/export-html-report` 接收 `project_path`、可选 `mcu_designator`、`board` 及线宽和间距参数，按磁盘工程重新分析，下载 UTF-8 的 `text/html` 附件。
 - `GET /api/convergence?project_path=...` 或 `POST /api/convergence` 按 `project_path` 返回进程内最近 12 次成功体检。少于两轮时返回 `ok=true`、`available=false`、`snapshot_count` 和 `message`。足够时返回 `available=true` 及 `snapshots`、`transitions`、`summary`、`converged`、`markdown`、内联 `svg`。
 - POST 也可传 `snapshots` 路径数组（至少两项）单独比较。两个 POST 接口均接受 `min_power_mil`、`min_signal_mil` 和 `clearance_mil`。历史记录不按新阈值重算。
+
+## 第六栏「需求与监督」
+
+`data-page="gate"` 对应 #p-gate。#gateProject、#gateMessage 与 #gatePanel 管理工程、提示和交互状态。
+以下均为 POST JSON，限 2 MB，必传 project_path。成功响应含 ok、disclaimer_zh。错误返回 400、422 或 500 与 ok=false、error。除验真外可选 board、mcu_designator。清单与轮次按规范工程路径 SHA-256 前 16 位隔离，存于应用数据目录。
+
+- `/api/gate/overview` 返回 project_name、project_fingerprint、parse_coverage、status_options、check_statuses、all_requested_checks_passed、saved_requirements、requirements_eval、prompt_templates。#gateChecks、#gateCoverage 显示五态和覆盖率。#gateTemplate、#gatePrompt、#gateCopy 切换并复制三段提示词。
+- `/api/gate/requirements` 接受 action 为 init、save、evaluate 或 reset。save 必传 requirements 对象，evaluate 缺省读已存清单。返回 saved、requirements、evaluation，保留可选 impact_summary。#gateInit、#gateSave、#gateReset 操作 #gateBaseline、#gateManual 与 #gateEvaluation。
+- `/api/gate/verify-evidence` 接受 report_json 对象或 JSON 文本。#gateReport、#gateFile、#gateVerify 与 #gateEvidence 对应输入和结果。返回 status、expected_digest、actual_digest、changed_files、added_files、removed_files、message_zh。MATCH 映射为 VALID，失效或缺指纹时 HTTP 200 且 ok=false。
+- `/api/gate/run-stage` 接受 stage（S2_SCH、S4_PCB、S5_FINAL），可选 native_report_json、evidence_report_json、use_saved_requirements、min_power_mil、min_signal_mil、clearance_mil。#gateStage、#gateNative、#gateUseSaved、#gateRun 和 #gateDecision 对应阶段试跑。返回 stage、round_index、decision、decision_reasons、check_statuses、all_requested_checks_passed、effective_p0_count、effective_p1_count（待确认 P1）、requirements_check、evidence_binding、skipped_checks、pending_actions。离线决策不授予通电许可。

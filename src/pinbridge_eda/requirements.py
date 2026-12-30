@@ -11,6 +11,10 @@ from .topology.polarity_analyzer import _is_ignored_reserved_component
 from .topology_engine import analyze_project
 
 _VERSION = "1.0"
+_PARAMETERS = {
+    "value": ("REQ_COMPONENT_VALUE_CHANGED", "阻值/参数值"),
+    "lcsc_part": ("REQ_COMPONENT_LCSC_CHANGED", "立创料号"),
+}
 _MANUAL = (
     ("manual_review", "核验原厂手册电平与器件规格"),
     ("manual_review", "复核原生 ERC/DRC、焊盘与图面"),
@@ -67,6 +71,10 @@ def load_requirements(requirements_or_path) -> dict:
             raise ValueError(f"缺少需求列表：{key}")
         for row in data[key]:
             _fields(row, fields)
+            if key == "required_components":
+                for field in _PARAMETERS:
+                    if row.get(field) is not None and not isinstance(row[field], str):
+                        raise ValueError(f"需求文字字段无效：{field}")
             if row["id"] in ids:
                 raise ValueError("需求编号重复")
             ids.add(row["id"])
@@ -105,7 +113,10 @@ def _draft(data):
         if not ref or part.get("reserved") or part.get("dnp") or _is_ignored_reserved_component(part, ""):
             ignored.add(ref)
             continue
+        suppliers = (_clean(part.get(k)).strip() for k in ("lcsc_part", "lcsc", "supplier_part"))
         components.append(dict(id="component-" + ref, designator=ref, name=_clean(part.get("name")),
+                               value=_clean(part.get("value")).strip(),
+                               lcsc_part=next(filter(bool, suppliers), ""),
                                footprint=_clean(part.get("footprint")),
                                category=_clean(part.get("category") or part.get("kind") or "OTHER")))
     rails = (data.get("power_summary") or {}).get("power_rails")
@@ -148,7 +159,7 @@ def _interfaces(baseline, current, record):
         pin, net = r["mcu_pin"], r["net"]
         p = pins.get(pin)
         if not p or len(sources[p["net"]]) > 1:
-            record(r["id"], f"{pin} 脚 {net} 缺失或合并", "REQ_INTERFACE_MISSING")
+            record(r["id"], f"{pin} 脚 {net} 缺失或合并", "REQ_INTERFACE_MISSING", r["peer_designators"])
             continue
         peers, now = set(r["peer_designators"]), set(p["peer_designators"])
         lost = peers - now
@@ -159,9 +170,9 @@ def _interfaces(baseline, current, record):
             (p["net"] != net and q["net"] == net) or
             (lost and peers == set(q["peer_designators"]))) for q in current)
         if swapped:
-            record(r["id"], f"{pin} 脚 {net} 映射互换", "REQ_INTERFACE_SWAPPED")
+            record(r["id"], f"{pin} 脚 {net} 映射互换", "REQ_INTERFACE_SWAPPED", peers | now)
         elif lost:
-            record(r["id"], f"{pin} 脚 {net} 丢失 {'、'.join(sorted(lost))}", "REQ_INTERFACE_ENDPOINT_LOST")
+            record(r["id"], f"{pin} 脚 {net} 丢失 {'、'.join(sorted(lost))}", "REQ_INTERFACE_ENDPOINT_LOST", lost)
         else:
             note = f" 改名为 {p['net']}，端点保持" if net != p["net"] else ""
             record(r["id"], f"{pin} 脚 {net}{note}")
@@ -175,25 +186,56 @@ def evaluate_requirements(requirements_or_path, analysis_or_project, *, board=No
     current = _draft(raw_data)
     verified, regressed = [], []
 
-    def record(key, message, code=None):
+    categories = dict(mcu=0, component_missing=0, component_param_changed=0, power_rail=0, interface=0)
+    affected = set()
+    lines = []
+
+    def record(key, message, code=None, refs=()):
         item = dict(id=_clean(key), message=_clean(message))
         if code:
             regressed.append(dict(item, code=code))
+            if code == "REQ_MCU_CHANGED":
+                category, suffix = "mcu", "变更或缺失"
+            elif code == "REQ_COMPONENT_MISSING":
+                category, suffix = "component_missing", "缺失"
+            elif code.startswith("REQ_COMPONENT_"):
+                category = "component_param_changed"
+                suffix = "名称或封装变化" if code == "REQ_COMPONENT_SPEC_CHANGED" else ""
+            elif code == "REQ_POWER_RAIL_MISSING":
+                category, suffix = "power_rail", "缺失"
+            else:
+                category, suffix = "interface", ""
+                if req["mcu"]:
+                    affected.add(_clean(req["mcu"]["designator"]))
+            categories[category] += 1
+            affected.update(_clean(ref) for ref in refs)
+            lines.append(item["message"] + suffix)
         else:
             verified.append(item)
 
     if req["mcu"]:
         changed = any(req["mcu"][k] != (current["mcu"] or {}).get(k) for k in ("designator", "name"))
-        record("mcu", "主控 " + req["mcu"]["designator"], "REQ_MCU_CHANGED" if changed else None)
+        record("mcu", "主控 " + req["mcu"]["designator"], "REQ_MCU_CHANGED" if changed else None,
+               [chip["designator"] for chip in (req["mcu"], current["mcu"]) if chip])
     parts = {p["designator"]: p for p in current["required_components"]}
     for r in req["required_components"]:
         part = parts.get(r["designator"])
-        code = None
+        ref = _clean(r["designator"])
+        label = "器件 " + ref
         if not part:
-            code = "REQ_COMPONENT_MISSING"
-        elif any(part[k] != r[k] for k in ("name", "footprint")):
-            code = "REQ_COMPONENT_SPEC_CHANGED"
-        record(r["id"], "器件 " + r["designator"], code)
+            record(r["id"], label, "REQ_COMPONENT_MISSING", [ref])
+            continue
+        changes = []
+        if any(part[k] != r[k] for k in ("name", "footprint")):
+            changes.append(("REQ_COMPONENT_SPEC_CHANGED", label))
+        for field, (code, description) in _PARAMETERS.items():
+            before, after = _clean(r.get(field)).strip(), part[field]
+            if before and before.casefold().split() != after.casefold().split():
+                changes.append((code, f"{label} {description}变化：{before} → {after or '未提供'}"))
+        for code, message in changes:
+            record(r["id"], message, code, [ref])
+        if not changes:
+            record(r["id"], label)
     for net in req["required_power_rails"]:
         record("rail-" + net, "供电轨 " + net,
                "REQ_POWER_RAIL_MISSING" if net not in current["required_power_rails"] else None)
@@ -209,6 +251,8 @@ def evaluate_requirements(requirements_or_path, analysis_or_project, *, board=No
     summary = (f"已验 {len(verified)}，退化 {len(regressed)}，待人工 {counts['pending_manual']}，"
                f"待实物 {counts['pending_hardware']}")
     return dict(schema_version=_VERSION, status=status, has_regression=bool(regressed), **groups,
+                impact_summary=dict(has_impact=bool(regressed), counts_by_category=categories,
+                                    affected_designators=sorted(affected - {""}), lines_zh=lines),
                 counts=counts, summary_zh=summary, disclaimer_zh="需求核对不能替代人工复核与实板验证。")
 
 
