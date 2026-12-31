@@ -84,7 +84,7 @@ description: >-
 
 ### 四条对话式选型纪律
 
-1. **单决定小步比较**。每轮只围绕一个有实际后果的决定，给出 2～3 个可比较选项。逐项说明推荐理由、缺点、额外成本或调试量、适用条件。对新手先讲演示效果、能否按时做完等实际影响，具体参数和依据按需展开。宿主有原生选择卡就用选择卡，否则用编号，接受自然语言回复。
+1. **单决定小步比较**。每轮只围绕一个有实际后果的决定，给出 2～3 个可比较选项。逐项说明推荐理由、缺点、额外成本或调试量、适用条件。对新手先讲演示效果、能否按时做完等实际影响，具体参数和依据按需展开。宿主有原生选择卡就用选择卡，否则用编号，接受自然语言回复。为免弹窗遮住正文表格，原生选择卡的每个单行选项都要用几个字说清利弊或适用场景，已有明确约束时优先只问 2～3 个对结果影响最大的分歧项，常规低风险细项可合成一组推荐默认值，一次确认。
 2. **授权与回改确认**。用户说“你看着做”时可给推荐组合，方向与关键取舍仍须用户确认。已明确的选择直接沿用，日常细节按授权处理。凡要改掉已确认的功能、预算或器件，先说明影响，得到用户重新确认后再改。
 3. **参数与供应诚实核验**。锁定具体型号前，核对原厂数据手册、封装、接口资源和必要的供应信息。价格与库存必须注明渠道、数量口径和日期。缺资料时标明「候选，待核实」，不得编造参数、价格或页码。历史截图仅作交互灵感，不作核验依据。
 4. **简短「选择摘要」与局部重检**。每次决定后更新以下四项，允许用户随时回改。上游选项变更后仅重新检查受影响的下游选择。例如换显示模块时重核接口占用、费用和显示测试，保留无关的抢答规则和交期。
@@ -320,14 +320,14 @@ Codex、Antigravity、Claude Code 在授权宿主内按下表执行。下文四�
 
 ---
 
-## v0.3.2 接口审计与返工复核
+## v0.4.0 接口审计与返工复核
 
 `analyze` 的 P1 风险提前说明覆盖 Type-C 端接 `USBC_CC_RESISTOR_ISSUE`、I²C 上拉 `I2C_PULLUP_MISSING`、晶振负载 `XTAL_LOAD_CAP_ISSUE` 和稳压器去耦 `REGULATOR_DECOUPLING_MISSING`。先看 `targets` 与 `fix_hint_zh`，核实模块自带器件、协议芯片和手册要求。旧诊断会去重，CC 短接或共用提示仍需单独核查。
 
 - 按改版顺序运行 `pinbridge convergence v1 v2 --label 初版 --label 复查 --out outputs/revisions --json`。至少提供两个工程或分析 JSON。省略 `--out` 时只打印，省略 `--json` 时显示 Markdown。核对各轮新增与解决项，避免总数相同掩盖回归。
 - 运行 `pinbridge report project --out outputs/signoff.html --json` 导出单文件离线报告，可用 `--board`、`--mcu` 指定板与主控。两条命令均支持 `--min-power-mil`、`--min-signal-mil`、`--clearance-mil`。产物放在工程目录外。签核前仍需人工看图、核对手册并运行原生 ERC/DRC。
 
-## v0.3.2 统一 CLI 命令速查（`pinbridge` 或 `python -m pinbridge_eda`）
+## v0.4.0 统一 CLI 命令速查（`pinbridge` 或 `python -m pinbridge_eda`）
 
 `analyze --compact --json` 按实际字段 `component_count`、`net_count`、`schematic_count`、`pcb_count`、`mcu`、`diagnostics` 与 `power_on_review` 读取。需要排查重叠、丝印压焊盘、同面丝印文字互叠或查看局部图时使用 `pcb-view`。
 
@@ -384,7 +384,7 @@ Codex、Antigravity、Claude Code 在授权宿主内按下表执行。下文四�
 - `pcb-view project --out-dir outputs/pcb --clearance-mil 4.5 --min-power-mil 8 --min-signal-mil 6 --json`。间距范围 0.5–50 mil，线宽范围 0.5–100 mil，默认电源 8、信号关闭。`analyze --pcb-view-dir outputs/pcb` 同样支持这三项。
 - `verify project --header outputs/board_pins.h --source outputs/bringup_test.c --target-compile --json` 可用 `--hal` 指定目标，提供 `--hal-source` 时优先编译该文件。单独记录 `target_compile.status`，缺工具链或 SDK 时不得声称已完成目标编译。编译失败停止交付。
 
-## v0.3.2 结果判读与交付说明
+## v0.4.0 结果判读与交付说明
 
 Grok 反馈的 4 条 P1 修补涵盖以下情形。存在 `SKIPPED` 时须列明未执行项，不得宣称整板签核。工程含 PCB 但省略 `--pcb-view-dir` 时，查看 `skipped_checks` 警告。`BLOCKED_INCOMPLETE` 报告的待办与阻断理由保持一致。`native_drc` 为 `FAIL` 时，决策理由明确记录失败。
 
@@ -397,7 +397,7 @@ Grok 反馈的 4 条 P1 修补涵盖以下情形。存在 `SKIPPED` 时须列明
 - **收敛复核**。`convergence` 将跳过 PCB 检查后消失的问题列入 `unverified`，不计为已解决。已执行的深检被跳过，或放宽间距、电源线宽、信号线宽阈值后原告警未按原标准复核时，即使末轮为零也不判收敛。恢复检查并按原标准或更严标准清零后可重新收敛。
 - **色标与拼写**。`NET_TYPO_SUSPECT` 仅在 `_`、`-` 等分隔边界上恰有一段不同、该段两侧均为 `{R, G, B, W, Y}` 中的单字母且两网各连至少 2 脚时豁免色标变体。保留 `LED_CTRL`/`LED_CRTL`、`LED_RED`/`LED_RDE`、`LED_ON`/`LED_NO` 和单脚悬空的 `LED_R`/`LED_G` 告警。
 
-**验证范围**。宿主机回归包含 46 个模块共 1036 项单测（验收目标 `1036/1036`）。路径 A 按量 API 实测 6 家，首轮 9/9。路径 B 的 Agent 宿主实测 9 款独立留证，不并入路径 A。内置适配模板覆盖 11 家，CLI `bench --list-providers` 列出 12 个提供方 ID。
+**验证范围**。宿主机回归包含 47 个模块共 1091 项单测（验收目标 `1091/1091`）。路径 A 按量 API 实测 6 家，首轮 9/9。路径 B 的 Agent 宿主实测 9 款独立留证，不并入路径 A。内置适配模板覆盖 11 家，CLI `bench --list-providers` 列出 12 个提供方 ID。
 
 四端零门槛交付（GitHub / PyPI / 零 CDN 在线展台 / 嘉立创扩展广场）+ Windows 免装便携包 + 演示视频。
 

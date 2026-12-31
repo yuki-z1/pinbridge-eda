@@ -448,7 +448,7 @@ class PagesDemoTests(unittest.TestCase):
         for token in ("OhmWatch", "EPRJ3 Doctor", "Litz", "ReSpin", "JLC-DFM-Agent", "并列第 1", "排第 4", "88 分"):
             self.assertNotIn(token, html.unescape(self.page))
         self.assertNotIn("待下轮文档同步入档", self.page)
-        self.assertIn("v0.3.2 升级版 7 Tab 展台 · 集成方案设计 / Agent Gate / 证据指纹防伪 / 2A 需求核对 / parse_coverage / CASE-001–013 实时展示", self.page)
+        self.assertIn("v0.4.0 升级版 7 Tab 展台 · 集成方案设计 / Agent Gate / 证据指纹防伪 / 2A 需求核对 / parse_coverage / CASE-001–013 实时展示", self.page)
 
     def test_normal_board_and_five_adapters(self):
         self.assertIn("14/14", self.page)
@@ -564,11 +564,11 @@ class PagesDemoTests(unittest.TestCase):
         self.assertIn('data-copy="doctor-cmd"', self.page)
         footer = self.page.split("<footer>")[1].split("</footer>")[0]
         for token in ("pinbridge doctor", "零弹窗", "不拉起 lceda-pro", "MCP stdio",
-                      "topology/", "web/services/", "firmware/", "web/static/app*.js", "9 模块",
-                      "46 个模块", "6 套公开样例", "离线原理图 SVG 渲染", "L4"):
+                      "topology/", "web/services/", "firmware/", "web/static/app*.js", "10 模块",
+                      "47 个模块", "6 套公开样例", "离线原理图 SVG 渲染", "L4"):
             self.assertIn(token, footer)
-        self.assertIn("1036 项单测", footer)
-        self.assertIn("v0.3.2", footer)
+        self.assertIn("1091 项单测", footer)
+        self.assertIn("v0.4.0", footer)
         self.assertIn("证据绑定", footer)
         self.assertIn("25 个 MCU 家族/子系", footer)
         self.assertNotRegex(footer, r"\b(?:708|732|757)\b")

@@ -9,7 +9,7 @@
 ### 1. 全局骨架与顶部栏
 | 钩子 (`id` / `data-role`) | 作用 |
 | :--- | :--- |
-| `#nav` / `[data-role="main-nav"]` | 左侧 5 栏导航容器，子按钮通过 `data-page="check\|code\|diff\|layout\|model"` 切页 |
+| `#nav` / `[data-role="main-nav"]` | 左侧 6 栏导航容器，子按钮通过 `data-page="check\|code\|diff\|layout\|model\|gate"` 切页 |
 | `#themeBtn` / `[data-role="theme-toggle"]` | 浅/暗双主题切换按钮 |
 | `#serviceStatus` / `[data-role="service-status"]` | 左下角本地服务就绪状态位 |
 | `[data-role="readonly-notice"]` | 本地只读不上传声明 |
@@ -19,7 +19,7 @@
 | `#modelChip` / `#modelChipName` | 当前生效模型轻展示（点击跳转 `model` 页） |
 | `#btnRun` / `#runBar` | 「一键体检」主按钮及 4 步进度条 |
 
-### 2. 五大功能页面容器
+### 2. 六个功能页面容器
 | 页面 | 核心功能钩子 |
 | :--- | :--- |
 | `p-check`（电路体检） | `#compilerHint`（缺失 C 编译器温和提示）、`#hero`（主结论卡 + `#btnMcu` 换主控）、`#orphanCard`（空壳/缺文件真实引导卡）、`#diagList`（诊断卡）、`#canvasBox`（真实坐标 SVG 定位预览 + `#cvReset`）、`#btnSync`（同步到嘉立创画布）、`#savingCard`（SMT 省钱摘要） |
@@ -27,6 +27,7 @@
 | `p-diff`（改版对比） | `#selV1` / `#selV2`、`#btnRunDiff`、`#btnHlAll`、`#cmpKpis`、`#chgList`、`#diffCanvas`、`#diffSeg`、`#diffBox` |
 | `p-layout`（图面体检） | `#laySeg`（`sch`/`pcb` 切换）、`#laySwitch`（启用开关）、`#layBox`（含 `crop_image_url` / `crop_svg` 槽位与 `[data-croplocate]`） |
 | `p-model`（模型设置） | `#cfgList`、`#formCard`、`#formSeg`、`#pProvider` / `#pKey` / `#pGuard`、`#cId` / `#cBase` / `#cProto` / `#cKey` / `#cGuard`、`#btnSave` |
+| `p-gate`（需求与监督） | `#gateProject`、`#gateMessage`、`#gatePanel`、`#gateChecks`、`#gateCoverage`、`#gateBaseline`、`#gateEvaluation`、`#gateEvidence`、`#gateDecision`、`#gateCopy` |
 | 工程路径弹窗 | `#pathModal`、`#pathInput`、`#btnPickDir`、`#btnPickFile`、`#pathOk` |
 
 ---

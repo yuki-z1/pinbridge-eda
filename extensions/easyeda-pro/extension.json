@@ -3,7 +3,7 @@
   "uuid": "e3cee4c5aae758f0bf32b792005c3621",
   "displayName": "PinBridge-EDA 嵌入式硬件验收与代码桥接",
   "description": "个人开源参赛作品（非嘉立创 / EasyEDA 官方出品），通过本地回环桥接工作台提供工程体检、返工单复制、冲突器件高亮与代码草稿入口。",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "publisher": "yuki-z1",
   "engines": { "eda": "^3.2.0" },
   "license": "MIT",

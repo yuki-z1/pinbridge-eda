@@ -159,16 +159,17 @@ CLI、MCP 与工作台沿用原有 Python 导入路径。工作台由 `web/serve
 
 > 基于当前图纸网表的逻辑连接预演 · 非物理/SPICE 仿真，不替代人工上电核验
 
-#### v0.3.2 接口审计、收敛与报告
+#### v0.4.0 接口审计、收敛与报告
 
 - `topology/project_analysis.py` 在原有诊断后调用 `topology/interface_rules.py`。按网络去重 I²C 上拉、按位号去重 Type-C 端接，保留 CC 短接或共用提示。与晶振负载、稳压器去耦一起进入 P1 和通电审查输入。
 - `convergence.py` 逐轮分析工程或读入已保存的分析 JSON。按等级、规则、目标与图页或板面匹配，保留重复项次数。CLI 原子写出各个文件。展台用相同的 SVG 渲染器展示内置的 TRIO 四轮计数。
 - `html_report.py` 在临时目录组装原理图、PCB、引脚图、BOM 与返工单，生成单文件 HTML。CLI 写入前检查目标路径，Web 通过附件响应返回 UTF-8 字节。
 - `web/server.py` 在体检成功后交给 `web/services/report_convergence.py` 记录快照。锁内按规范化路径保留最近 12 轮，锁外计算差异和绘图。独立快照比较不写会话。前端 `web/static/app_report.js` 使用 `/api/convergence` 和 `/api/export-html-report`，MCP 维持 6 工具、3 Prompt。
+- `web/services/gate_supervision.py` 按工程隔离清单和轮次，提供监督概览、需求评估、证据指纹核对与阶段试跑。面板支持 S2_SCH、S4_PCB 和 S5_FINAL，S3_LAYOUT 由 CLI 执行。
 
 #### 零构建工作台前端 · `web/static/`
 
-[`index.html`](../src/pinbridge_eda/web/static/index.html) 在页面底部按表中顺序加载经典脚本。9 个文件平铺在同一目录，均少于 1,000 行，随 `static/*` 打包。
+[`index.html`](../src/pinbridge_eda/web/static/index.html) 在页面底部按表中顺序加载经典脚本。10 个文件平铺在同一目录，均少于 1,000 行，随 `static/*` 打包。
 
 | 脚本 | 职责 |
 | --- | --- |
@@ -180,9 +181,10 @@ CLI、MCP 与工作台沿用原有 Python 导入路径。工作台由 `web/serve
 | `app_models.js` | 管理模型配置表单、发现、搜索与选择 |
 | `app_actions.js` | 处理 HAL 切换、生成、取消、计时、复制和导出 |
 | `app_report.js` | 绑定报告下载和刷新按钮，防止异步响应覆盖新工程的收敛轨迹 |
+| `app_gate.js` | 展示检查状态和解析覆盖，编辑需求、复核影响、核对证据、运行门禁并复制宿主提示词 |
 | `app.js` | 加载工程，协调体检、导航、状态刷新与画布同步，绑定事件并启动工作台 |
 
-各文件用独立 IIFE 接收共享对象 `PB`。模块加载时仅引用核心工具和共享状态，跨模块函数在使用时通过 `PB` 查找。`bindEvents()` 依次调用电路体检、代码、改版与图面、模型设置的事件绑定函数。页面钩子与 JSON 字段见 [UI 契约](../src/pinbridge_eda/web/static/UI_CONTRACT.md)。
+各文件用独立 IIFE 接收共享对象 `PB`。模块加载时仅引用核心工具和共享状态，跨模块函数在使用时通过 `PB` 查找。`bindEvents()` 依次调用电路体检、代码、改版与图面、模型设置的事件绑定函数。入口随后调用 `PB.bindReportEvents()` 和 `PB.bindGateEvents()`。页面钩子与 JSON 字段见 [UI 契约](../src/pinbridge_eda/web/static/UI_CONTRACT.md)。
 
 ### 4.3 固件生成 · `firmware/`
 
@@ -220,7 +222,7 @@ L4 覆盖 25 个具名家族，STM32F103 优先匹配 `stm32f1`，STM32L431 等�
 3. [`site/index.html`](../site/index.html) 内联 CSS、JavaScript 和 SVG。标签切换、局部图查看与复制均在浏览器内完成，无外部 CDN 或运行时 API 请求。页面只展示构建快照，不能分析访客工程。
 4. [CI](../.github/workflows/ci.yml) 使用 `--output`（等价于 `--output-dir`）指定临时目录，将新生成的 `index.html` 与仓库文件逐字节比较。样例或构建逻辑改变时需同步重建。CI 不负责发布。
 
-Pages 展台构建时从 README 速览表读取全量回归计数。v0.3.2 基线为 46 个模块共 1036 项单测，验收目标为 `1036/1036`。实测结果见[验收表](acceptance_matrix.md)。编译、链接与实板验证的适用范围见[已知限制](KNOWN_LIMITATIONS.md)。
+Pages 展台构建时从 README 速览表读取全量回归计数。v0.4.0 基线为 47 个模块共 1091 项单测，验收目标为 `1091/1091`。实测结果见[验收表](acceptance_matrix.md)。编译、链接与实板验证的适用范围见[已知限制](KNOWN_LIMITATIONS.md)。
 
 
 ## chunked 离线回归与真机边界
@@ -233,9 +235,9 @@ Pages 展台构建时从 README 速览表读取全量回归计数。v0.3.2 基�
 
 `verify --target-compile` 按 `--hal` 或主控型号选工具链，优先编译 `--hal-source`，否则编译 `--source`。单独查看 `target_compile.status`。缺工具链或 SDK 头文件不阻断宿主校验，编译错误会阻断。目标对象编译通过仍需核对芯片配置、链接和实板行为。
 
-## v0.3.2 规则与报告接口
+## v0.4.0 规则与报告接口
 
-- **证据核对**。`check-evidence` 对照工程指纹识别过期报告。`parse_coverage` 分列 34 种主记录和 20 种已知忽略的非电气元数据。记录识别率不能证明电气安全。
+- **证据核对**。`check-evidence` 对照工程指纹识别过期报告。`parse_coverage` 分列 34 种主记录和 21 种已知忽略的非电气元数据。记录识别率不能证明电气安全。
 - **需求保持**。`req-init` 生成的 1.0 清单在器件名称和封装之外，可用非空 `value` 和 `lcsc_part` 锁定参数值与立创料号。旧清单缺失这两个字段时沿用原规则。核对结果的 `impact_summary` 按退化记录分类计数，列出排序去重的受影响位号和中文说明。同一器件的多项变化分别计数，未变化的器件只计一次已验。
 
 - **孔边铜距**。第 8 项 PCB 深度体检 `PCB_NPTH_COPPER_INTRUSION` 测量走线、铜焊盘和过孔到显式 NPTH 圆孔或旋转槽孔边的最小距离。距离 `<= 0` 记 P0，正距离 `< clearance_mil` 记 P1。封装内及板级 `layerId=12` 的无网络 FILL 圆孔与闭合槽孔也纳入检查，按实例原点、镜像和旋转换算位置。无网 PTH 仍是金属化孔。检查不覆盖铺铜区域轮廓（`pours`）、独立未知 `HOLE` 图元及螺丝头、垫圈、外壳的三维干涉。
