@@ -346,6 +346,9 @@ code{font-family:var(--mono);font-size:12.5px;background:var(--surface-2);border
 .col{min-width:0;}
 .diag{background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);padding:16px 18px;position:relative;}
 .diag + .diag{margin-top:12px;}
+.pcb-alert.bad{color:var(--bad);background:var(--bad-soft);border-color:var(--bad-line)}
+.pcb-alert.warn{color:var(--warn);background:var(--warn-soft);border-color:var(--warn-line)}
+.pcb-alert .btn{margin-top:10px}
 .diag:hover{border-color:var(--line-strong);box-shadow:var(--shadow-2);}
 .diag.active{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink),var(--shadow-2);}
 .diag.peer{background:var(--surface-2);border-color:var(--line-strong);}
@@ -475,16 +478,28 @@ table.tbl td.mono{font-family:var(--mono);color:var(--text);}
 .pcb-pass{background:var(--ok-soft);color:var(--ok);border-color:var(--ok-line);}
 .pcb-toolbar{justify-content:space-between;margin-bottom:12px;}
 #pcbViewSeg button:disabled{opacity:.5;cursor:not-allowed;}
-#pcbZoomLabel{font:13px var(--mono);min-width:4ch;text-align:center;}
+#pcbZoomLabel,[data-lay-pcb-label]{font:13px var(--mono);min-width:4ch;text-align:center;}
+.pcb-zoom{gap:6px;min-width:0}
 .pcb-body-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(270px,31%);gap:16px;align-items:start;}
 .pcb-stage{min-width:0;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--surface-2);}
 [data-theme="dark"] .pcb-stage{border-color:#64748B;}
 .pcb-stage-scroll{
   background:#0F172A;color:#F1F5F9;overflow:auto;height:clamp(300px,52vh,620px);
-  display:flex;overscroll-behavior:contain;
+  display:flex;
 }
-.pcb-image-wrap,.pcb-preview .pcb-svg-img{flex:none;margin:auto;width:100%;}
-.pcb-svg-img{display:block;width:100%;height:auto;}
+.pcb-image-wrap{flex:none;margin:auto;width:100%;cursor:grab}
+.pcb-svg-img{display:block;width:100%;height:auto;user-select:none;-webkit-user-drag:none}
+.pcb-image-wrap.is-fit{display:flex;align-items:center;justify-content:center;height:100%;cursor:default}
+.pcb-image-wrap.is-fit .pcb-svg-img{max-width:100%;max-height:100%;object-fit:contain;width:auto;height:auto}
+.pcb-stage-scroll.is-dragging,.is-dragging .pcb-image-wrap{cursor:grabbing}
+:is(#pcbPanelContent,.sch-preview-panel,.pcb-preview):fullscreen{
+  display:flex;flex-direction:column;background:var(--card);padding:14px;margin:0;border:0;overflow:auto
+}
+:fullscreen .pcb-body-grid{display:flex;flex:1;min-height:0}
+:fullscreen .pcb-issue-list{display:none}
+:fullscreen .pcb-stage{display:flex;flex-direction:column;flex:1;min-height:0;height:100%}
+:fullscreen .pcb-stage-scroll{flex:1;min-height:0;height:auto}
+:fullscreen .sch-sheet-bar{max-height:20vh;overflow:auto}
 .pcb-caption{justify-content:space-between;font-size:12px;color:var(--text-2);padding:10px 12px;overflow-wrap:anywhere;}
 .pcb-preview{margin-bottom:16px;}
 .pcb-issue-list{max-height:calc(clamp(300px,52vh,620px) + 40px);overflow:auto;font-size:13px;padding:2px 5px 2px 2px;}
@@ -992,7 +1007,7 @@ pre.code .warn{color:var(--warn);font-weight:600;}
   .shell{flex-direction:column;}
   .side{width:100%;flex:0 0 auto;height:auto;position:static;border-right:0;border-bottom:1px solid var(--line);padding:14px;}
   .brand{padding-bottom:12px;}
-  .nav{flex-direction:row;overflow-x:auto;}
+  .nav{flex-direction:row;flex-wrap:wrap;}
   .nav-item{white-space:nowrap;width:auto;}
   .side-foot{margin-top:10px;padding-top:10px;border-top:1px solid var(--line-soft);}
   .top{padding:14px 16px 8px;flex-wrap:wrap;}
@@ -1087,6 +1102,13 @@ pre.code .warn{color:var(--warn);font-weight:600;}
 #gatePanel{margin:0;padding:0;border:0;min-width:0;display:grid;gap:16px;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
 #gatePanel article{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px;min-width:0}
 #gatePanel h2{font-size:16px;margin:0 0 12px}
+.gate-guide{margin:0 0 12px;font-weight:600;line-height:1.7}
+#p-gate{overflow-wrap:anywhere}
+#gatePanel .gate-row>*{min-width:0}
+.gate-check-row{display:grid;grid-template-columns:6.5em minmax(0,1fr);align-items:baseline;font-size:13px}
+.gate-check-row .gate-badge{justify-self:start}
+.gate-check-row div{display:flex;flex-wrap:wrap;gap:4px 14px}
+#gateCoverage small{display:block;margin-top:4px;color:var(--text-3);font-size:12px}
 .gate-note,#gateMessage:not(:empty){background:var(--warn-soft);color:var(--warn);padding:10px 14px;border-radius:10px;margin-bottom:12px}
 .gate-row{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:12px 0}
 #gatePanel :is(select,textarea,pre){background:var(--surface-2);color:var(--text);border:1px solid var(--line);border-radius:9px;padding:9px;max-width:100%;font-size:13px}
@@ -1094,7 +1116,7 @@ pre.code .warn{color:var(--warn);font-weight:600;}
 #gatePanel :is(p,pre){white-space:pre-wrap;margin:10px 0;color:var(--text-2)}
 #gatePanel pre{max-height:260px;overflow:auto}
 #gatePanel button.btn{white-space:nowrap}
-#gateEvidence p{font-family:var(--mono);font-size:12.5px;word-break:break-all}
+#gateEvidence pre{word-break:break-all}
 .gate-impact{padding:8px 12px;border-radius:8px;background:var(--ok-soft);color:var(--ok)!important;font-size:12.5px}
 .gate-impact.has-impact{background:var(--bad-soft);color:var(--bad)!important}
 #gatePanel summary{cursor:pointer;padding:6px 0;border-top:1px solid var(--line-soft)}

@@ -138,6 +138,10 @@ function change(key, value) {
     def test_design_conflicts_block_confirmation(self):
         self._exercise_design(r"""
 function expectDraft() {
+  assert.equal(get('confirm-btn').classList['is-blocked'],true);
+  assert.equal(get('confirm-btn').getAttribute('aria-disabled'),'true');
+  assert.equal(text('confirm-btn'),'存在冲突，暂不可确认');
+  assert.equal(get('confirm-btn').disabled,undefined);
   get('confirm-btn').click();
   assert.notEqual(get('status').dataset.tone,'confirmed');
   assert.doesNotMatch(text('status'),/用户已确认选择/);
@@ -167,6 +171,9 @@ assert.match(expectDraft()[0],/复用 51 板载数码管/);
 change('direct');
 get('next').click();
 assert.equal(get('conflicts').hidden,true);
+assert.equal(get('confirm-btn').classList['is-blocked'],false);
+assert.equal(get('confirm-btn').getAttribute('aria-disabled'),'false');
+assert.equal(text('confirm-btn'),'确认当前选择');
 assert.notEqual(get('status').dataset.tone,'confirmed');
 get('confirm-btn').click();
 assert.equal(text('status'),'用户已确认选择');
@@ -356,6 +363,7 @@ class PagesDemoTests(unittest.TestCase):
         self.assertIn("草稿可生成与检查清零均不代表通电放行", intro)
         self.assertIn('data-jump-tab="tab-design" data-design-entry="open">还没想好做什么', intro)
         self.assertIn('data-jump-tab="tab-design" data-design-entry="constrained">已有明确想法', intro)
+        self.assertIn("交互示范：双人抢答器 · 5 步冲突体验 ↓", intro)
         self.assertIn('data-jump-tab="tab-normal">已有工程要检查', intro)
         self.assertIn('本地网页工作台 / CLI <code>analyze</code> / 嘉立创扩展', intro)
         self.assertIn('enterDesign(jump.dataset.designEntry)', self.page)

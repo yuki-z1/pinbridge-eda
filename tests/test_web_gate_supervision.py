@@ -181,6 +181,14 @@ class GateTests(unittest.TestCase):
         self.assertLess(html.index("./app_gate.js"), html.index("./app.js"))
         script = (STATIC / "app_gate.js").read_text("utf-8")
         self.assertNotIn("innerHTML", script)
+        for stage, label in (("S2_SCH", "原理图阶段检查"), ("S4_PCB", "PCB 布线阶段检查"),
+                             ("S5_FINAL", "整板终审检查")):
+            self.assertIn(f'<option value="{stage}">{label}（{stage}）</option>', html)
+        for label in ("先看总览", "锁定核心需求（防改版删改）", "核对旧体检报告是否过期"):
+            self.assertIn(label, html)
+        for label in ("原理图网表检查", "主控引脚防坑检查", "PCB 物理间距与安全深检",
+                      "已识别图纸核心图元", "已跳过", "请暂停复核", "报告已过期"):
+            self.assertIn(label, script)
         for hook in ("gateChecks", "gateManual", "gateFile", "gateCopy"):
             self.assertIn('id="' + hook + '"', html)
         self.assertIn("PB.bindGateEvents();", (STATIC / "app.js").read_text("utf-8"))

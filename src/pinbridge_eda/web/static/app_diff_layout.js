@@ -286,9 +286,10 @@
   function resetPcbView() {
     S.pcbViewMode = "overview";
     S.pcbSelectedIssueIdx = null;
-    S.pcbZoom = 1;
+    resetViewer("pcb");
+    resetViewer("layPcb");
     S.schSheetIdx = 0;
-    S.schZoom = 1;
+    resetViewer("sch");
     S.schViewToken = null;
     PB.renderPcbLayoutPanel();
   }
@@ -381,11 +382,12 @@
       '<button type="button" data-pcb-view="overview" class="' + (crop ? "" : "active") + '">整板总览</button>' +
       '<button type="button" data-pcb-view="crop" class="' + (crop ? "active" : "") + '"' +
       (first ? "" : " disabled") + '>局部异常视口</button></div>' +
-      '<div class="pcb-zoom"><button class="btn ghost sm" type="button" id="btnPcbZoomOut" aria-label="缩小">−</button>' +
+      '<div class="pcb-zoom"><button class="btn ghost sm" type="button" id="btnPcbZoomOut" data-pcb-zoom="out" aria-label="缩小">−</button>' +
       '<span id="pcbZoomLabel" aria-live="polite"></span>' +
-      '<button class="btn ghost sm" type="button" id="btnPcbZoomIn" aria-label="放大">+</button>' +
-      '<button class="btn ghost sm" type="button" id="btnPcbZoomReset">复位</button></div></div>' +
-      '<div class="pcb-body-grid"><div class="pcb-stage"><div class="pcb-stage-scroll" tabindex="0">' +
+      '<button class="btn ghost sm" type="button" id="btnPcbZoomIn" data-pcb-zoom="in" aria-label="放大">+</button>' +
+      '<button class="btn ghost sm" type="button" id="btnPcbZoomReset" data-pcb-zoom="reset">适应窗口</button>' +
+      viewerActions("pcb", url) + '</div></div>' +
+      '<div class="pcb-body-grid"><div class="pcb-stage"><div class="pcb-stage-scroll" data-viewer="pcb" tabindex="0">' +
       (url ? '<div class="pcb-image-wrap"><img id="pcbSvgImg" class="pcb-svg-img" src="' + esc(url) +
         '" alt="' + esc(title) + '"></div>' : "暂未生成此视图") +
       '</div><div class="pcb-caption"><b>' + esc(title) + '</b><span>焊盘 ' + esc(stats.pads) +
@@ -394,17 +396,95 @@
       '<div class="pcb-issue-list" id="pcbIssueList"><b>' + summary + '</b>' +
       (total ? issues.map(pcbIssueCard).join("") :
         '<div class="pcb-pass">未发现同面器件重叠或丝印压焊盘异常</div>') + '</div></div>';
-    updatePcbZoom();
+    updateViewer("pcb");
   }
 
-  function updatePcbZoom() {
-    var image = $("pcbSvgImg");
-    var width = (S.pcbZoom * 100) + "%";
-    if (image) image.parentNode.style.width = width;
-    $("pcbZoomLabel").textContent = width;
-    $("btnPcbZoomOut").disabled = !image || S.pcbZoom <= 0.5;
-    $("btnPcbZoomIn").disabled = !image || S.pcbZoom >= 3;
-    $("btnPcbZoomReset").disabled = !image;
+  function viewerActions(kind, url) {
+    if (!url) return "";
+    return '<button type="button" class="btn ghost sm" data-' + kind + '-zoom="open">新窗口看大图</button>' +
+      '<button type="button" class="btn ghost sm" data-viewer-full data-' + kind + '-zoom="full">全屏查看</button>';
+  }
+
+  function resetViewer(kind) {
+    S[kind + "Fit"] = true;
+    S[kind + "Zoom"] = 1;
+  }
+
+  function viewerNodes(kind) {
+    if (kind === "layPcb") {
+      const find = selector => $("layBox").querySelector(selector);
+      return {img: find("[data-lay-pcb-img]"), label: find("[data-lay-pcb-label]"),
+        out: find('[data-lay-pcb-zoom="out"]'), zoomIn: find('[data-lay-pcb-zoom="in"]'),
+        reset: find('[data-lay-pcb-zoom="reset"]')};
+    }
+    const prefix = kind === "sch" ? "btnSchZoom" : "btnPcbZoom";
+    return {img: $(kind + "SvgImg"), label: $(kind + "ZoomLabel"),
+      out: $(prefix + "Out"), zoomIn: $(prefix + "In"), reset: $(prefix + "Reset")};
+  }
+
+  function updateViewer(kind) {
+    const {img, label, out, zoomIn, reset} = viewerNodes(kind);
+    const zoom = S[kind + "Zoom"], fit = S[kind + "Fit"];
+    const width = Math.round(zoom * 100) + "%";
+    if (img && img.parentNode) {
+      img.parentNode.classList.toggle("is-fit", fit);
+      img.parentNode.style.width = width;
+    }
+    if (label) label.textContent = fit ? "适应" : width;
+    if (out) out.disabled = !img || zoom <= 0.2;
+    if (zoomIn) zoomIn.disabled = !img || zoom >= 3;
+    if (reset) reset.disabled = !img;
+  }
+
+  function viewerAction(kind, action) {
+    const img = viewerNodes(kind).img;
+    if (!img) return;
+    if (action === "open" || action === "full") {
+      const openImage = () => window.open(img.src, "_blank", "noopener");
+      const panel = img.closest("#pcbPanelContent, #schPreviewPanel, .pcb-preview");
+      if (action === "open" || !panel.requestFullscreen || document.fullscreenEnabled === false) return openImage();
+      if (document.fullscreenElement === panel) return document.exitFullscreen();
+      try { Promise.resolve(panel.requestFullscreen()).catch(openImage); } catch { openImage(); }
+      return;
+    }
+    if (action === "reset") {
+      resetViewer(kind);
+      img.closest(".pcb-stage-scroll").scrollTo(0, 0);
+    } else {
+      const percent = Math.round(S[kind + "Zoom"] * 100);
+      const next = action === "in" ? (percent === 20 ? 25 : percent + 25) : percent - 25;
+      S[kind + "Zoom"] = Math.max(20, Math.min(300, next)) / 100;
+      S[kind + "Fit"] = false;
+    }
+    updateViewer(kind);
+  }
+
+  function bindViewerGestures(root) {
+    let drag = null;
+    root.addEventListener("wheel", function (e) {
+      const stage = e.target.closest("[data-viewer]");
+      if (!stage || !e.ctrlKey || !e.deltaY) return;
+      e.preventDefault();
+      viewerAction(stage.dataset.viewer, e.deltaY < 0 ? "in" : "out");
+    }, {passive: false});
+    root.addEventListener("pointerdown", function (e) {
+      const stage = e.target.closest("[data-viewer]");
+      if (!stage || e.button !== 0 || e.pointerType === "touch" || S[stage.dataset.viewer + "Fit"]) return;
+      if (stage.scrollWidth <= stage.clientWidth && stage.scrollHeight <= stage.clientHeight) return;
+      e.preventDefault();
+      stage.setPointerCapture(e.pointerId);
+      drag = {stage, id: e.pointerId, x: e.clientX + stage.scrollLeft, y: e.clientY + stage.scrollTop};
+      stage.classList.add("is-dragging");
+    });
+    root.addEventListener("pointermove", function (e) {
+      if (drag && drag.id === e.pointerId) drag.stage.scrollTo(drag.x - e.clientX, drag.y - e.clientY);
+    });
+    function endDrag(e) {
+      if (!drag || drag.id !== e.pointerId) return;
+      drag.stage.classList.remove("is-dragging");
+      drag = null;
+    }
+    ["pointerup", "pointercancel", "lostpointercapture"].forEach(type => root.addEventListener(type, endDrag));
   }
 
   function handlePcbAction(e) {
@@ -413,10 +493,7 @@
     var idx = button.getAttribute("data-pcb-issue-idx");
     var view = button.getAttribute("data-pcb-view");
     if (idx === null && !view) {
-      var reset = button.id === "btnPcbZoomReset";
-      S.pcbZoom = reset ? 1 : Math.max(0.5, Math.min(3, S.pcbZoom + (button.id === "btnPcbZoomIn" ? 0.25 : -0.25)));
-      updatePcbZoom();
-      if (reset) $("pcbPanelContent").querySelector(".pcb-stage-scroll").scrollTo(0, 0);
+      if (button.dataset.pcbZoom) viewerAction("pcb", button.dataset.pcbZoom);
       return;
     }
     var scroll = $("pcbIssueList").scrollTop;
@@ -424,13 +501,10 @@
       view = S.pcbSelectedIssueIdx === Number(idx) ? "overview" : "crop";
       S.pcbSelectedIssueIdx = Number(idx);
     }
-    if (view === "overview") PB.resetPcbView();
-    else {
-      if (idx === null) S.pcbSelectedIssueIdx = null;
-      S.pcbViewMode = "crop";
-      S.pcbZoom = 1;
-      PB.renderPcbLayoutPanel();
-    }
+    if (view === "overview" || idx === null) S.pcbSelectedIssueIdx = null;
+    S.pcbViewMode = view;
+    resetViewer("pcb");
+    PB.renderPcbLayoutPanel();
     $("pcbIssueList").scrollTop = scroll;
     var selector = idx !== null ? '[data-pcb-issue-idx="' + Number(idx) + '"]' : '[data-pcb-view="' + view + '"]';
     $("pcbPanelContent").querySelector(selector).focus({ preventScroll: true });
@@ -465,8 +539,9 @@
       '<div class="pcb-zoom"><button class="btn ghost sm" type="button" id="btnSchZoomOut" data-sch-zoom="out" aria-label="缩小">−</button>' +
       '<span id="schZoomLabel" class="sch-zoom-label" aria-live="polite"></span>' +
       '<button class="btn ghost sm" type="button" id="btnSchZoomIn" data-sch-zoom="in" aria-label="放大">+</button>' +
-      '<button class="btn ghost sm" type="button" id="btnSchZoomReset" data-sch-zoom="reset">复位</button></div></div>' +
-      '<div class="pcb-stage sch-stage"><div class="pcb-stage-scroll sch-stage-scroll" tabindex="0">' +
+      '<button class="btn ghost sm" type="button" id="btnSchZoomReset" data-sch-zoom="reset">适应窗口</button>' +
+      viewerActions("sch", sheet.overview_url) + '</div></div>' +
+      '<div class="pcb-stage sch-stage"><div class="pcb-stage-scroll sch-stage-scroll" data-viewer="sch" tabindex="0">' +
       (sheet.overview_url ? '<div class="pcb-image-wrap sch-image-wrap"><img id="schSvgImg" class="pcb-svg-img sch-svg-img" src="' +
         esc(sheet.overview_url) + '" alt="' + title + ' 原理图总览"></div>' : "本页暂无总览图") +
       '</div><div class="pcb-caption sch-caption"><b>' + title + '</b><span>' + parts + ' · 引脚 ' +
@@ -474,13 +549,7 @@
   }
 
   function updateSchZoom() {
-    var img = $("schSvgImg"), label = $("schZoomLabel"), width = (S.schZoom * 100) + "%";
-    var out = $("btnSchZoomOut"), zoomIn = $("btnSchZoomIn"), reset = $("btnSchZoomReset");
-    if (img && img.parentNode && img.parentNode.style) img.parentNode.style.width = width;
-    if (label) label.textContent = width;
-    if (out) out.disabled = !img || S.schZoom <= 0.5;
-    if (zoomIn) zoomIn.disabled = !img || S.schZoom >= 3;
-    if (reset) reset.disabled = !img;
+    updateViewer("sch");
   }
 
   function cropSlotHtml(it) {
@@ -534,9 +603,15 @@
     if (S.layKind === "pcb") {
       preview += PB.renderVisionNoticeBanner(S.layData.layout_check);
       if (layout.overview_url) {
-        preview += '<div class="pcb-stage pcb-preview"><div class="pcb-stage-scroll">' +
-          '<img class="pcb-svg-img" src="' + esc(layout.overview_url) + '" alt="PCB 整板总览">' +
-          '</div><div class="pcb-caption">整板总览</div></div>';
+        preview += '<section class="card pcb-preview" data-lay-pcb-panel><div class="pcb-toolbar"><b>整板总览</b>' +
+          '<div class="pcb-zoom"><button type="button" class="btn ghost sm" data-lay-pcb-zoom="out" aria-label="缩小">−</button>' +
+          '<span data-lay-pcb-label aria-live="polite"></span>' +
+          '<button type="button" class="btn ghost sm" data-lay-pcb-zoom="in" aria-label="放大">+</button>' +
+          '<button type="button" class="btn ghost sm" data-lay-pcb-zoom="reset">适应窗口</button>' +
+          viewerActions("lay-pcb", layout.overview_url) + '</div></div>' +
+          '<div class="pcb-stage"><div class="pcb-stage-scroll" data-viewer="layPcb" tabindex="0">' +
+          '<div class="pcb-image-wrap"><img data-lay-pcb-img class="pcb-svg-img" src="' +
+          esc(layout.overview_url) + '" alt="PCB 整板总览"></div></div></div></section>';
       }
     }
     var schView = S.layKind === "sch" && S.layData.sch_view;
@@ -544,7 +619,7 @@
     if (schView && schView.session_token !== S.schViewToken) {
       S.schViewToken = schView.session_token;
       S.schSheetIdx = 0;
-      S.schZoom = 1;
+      resetViewer("sch");
     }
     if (sheets.length) {
       S.schSheetIdx = Math.max(0, Math.min(sheets.length - 1, S.schSheetIdx));
@@ -569,6 +644,7 @@
     box.innerHTML = preview + (cards ? '<div class="lay-grid">' + cards + '</div>' :
       '<div class="empty"><b>暂无扫描项</b>' + esc(S.layData.message || "") + "</div>");
     if (sheets.length) updateSchZoom();
+    if (S.layKind === "pcb" && layout.overview_url) updateViewer("layPcb");
   }
 
   function bindDiffLayoutEvents() {
@@ -577,6 +653,13 @@
       PB.renderPcbLayoutPanel();
     });
     $("pcbPanelContent").addEventListener("click", handlePcbAction);
+    bindViewerGestures($("pcbPanelContent"));
+    bindViewerGestures($("layBox"));
+    document.addEventListener("fullscreenchange", function () {
+      document.querySelectorAll("[data-viewer-full]").forEach(function (btn) {
+        btn.textContent = document.fullscreenElement && document.fullscreenElement.contains(btn) ? "退出全屏" : "全屏查看";
+      });
+    });
     document.addEventListener("click", function (e) {
       if (e.target.closest("[data-pcb-go-model]")) PB.goPage("model");
     });
@@ -661,7 +744,7 @@
       var sheet = e.target.closest("[data-sch-sheet]");
       if (sheet) {
         S.schSheetIdx = Number(sheet.getAttribute("data-sch-sheet"));
-        S.schZoom = 1;
+        resetViewer("sch");
         PB.renderLayoutPage();
         var current = layBox.querySelector && layBox.querySelector('[data-sch-sheet="' + S.schSheetIdx + '"]');
         if (current && current.focus) current.focus({ preventScroll: true });
@@ -669,15 +752,10 @@
       }
       var zoom = e.target.closest("[data-sch-zoom]");
       if (zoom) {
-        var action = zoom.getAttribute("data-sch-zoom");
-        S.schZoom = action === "reset" ? 1 : Math.max(0.5, Math.min(3, S.schZoom + (action === "in" ? 0.25 : -0.25)));
-        updateSchZoom();
-        if (action === "reset") {
-          var stage = layBox.querySelector && layBox.querySelector(".sch-stage-scroll");
-          if (stage && stage.scrollTo) stage.scrollTo(0, 0);
-        }
-        return;
+        return viewerAction("sch", zoom.getAttribute("data-sch-zoom"));
       }
+      var pcbZoom = e.target.closest("[data-lay-pcb-zoom]");
+      if (pcbZoom) return viewerAction("layPcb", pcbZoom.getAttribute("data-lay-pcb-zoom"));
       var shot = e.target.closest("[data-shot]");
       if (shot) {
         var id = shot.getAttribute("data-shot");

@@ -53,6 +53,27 @@
     };
   }
 
+  function pcbRiskCounts(data) {
+    var layout = data.layout_check;
+    if (!layout || !layout.has_pcb || layout.pcb_skipped || data.analysis.pcb_skipped) return [0, 0];
+    var brief = data.repair_brief || {};
+    var deep = layout.deep_check || {};
+    var issues = (layout.issues || []).concat(deep.enabled === false ? [] : deep.issues || []);
+    function count(key, rows, blocking) {
+      // 返工单还包含原理图与引脚约束，条目有来源时只统计 PCB。
+      if (Array.isArray(rows)) return rows.filter(function (it) {
+        return !it.source || /^pcb(?:_|$)/.test(it.source);
+      }).length;
+      if (Number.isInteger(brief[key])) return brief[key];
+      if (Number.isInteger(layout[key])) return layout[key];
+      if (layout.issue_counts && Number.isInteger(layout.issue_counts[key])) return layout.issue_counts[key];
+      return issues.filter(function (it) {
+        return blocking ? it.severity === "error" : it.severity === "warning";
+      }).length;
+    }
+    return [count("p0_count", brief.p0_blockers, true), count("p1_count", brief.p1_warnings, false)];
+  }
+
   function renderCheckPage() {
     var incomplete = PB.isIncompleteProject();
     $("p-check").classList.toggle("orphan-mode", incomplete);
@@ -102,6 +123,13 @@
       : (warnN ? '<span class="chip warn">阻断 0 条 · 建议 ' + warnN + " 条</span>"
         : '<span class="chip ok">未发现电路风险</span>');
     var pcbChip = ana.pcb_skipped ? '<span class="chip">无 .epcb2 · 已跳过 PCB 检查</span>' : "";
+    var [p0, p1] = pcbRiskCounts(data);
+    var pcbAlert = badN === 0 && warnN === 0 && (p0 > 0 || p1 > 0);
+    if (pcbAlert) {
+      iChip = '<span class="chip ok">原理图网表 0 告警</span>';
+      pcbChip = (p0 ? '<span class="chip bad">PCB 阻断' : '<span class="chip warn">PCB 风险') +
+        " P0 " + p0 + " 项 · P1 " + p1 + " 项</span>";
+    }
 
     var cands = ana.mcu_candidates || [];
     var editRow = "";
@@ -144,11 +172,19 @@
     };
 
     // 2. 诊断列表
-    $("diagCount").textContent = "阻断 " + badN + " 条 · 建议 " + warnN + " 条";
-    if (!cards.length) {
-      $("diagList").innerHTML = '<div class="empty"><b>没有发现问题</b>当前工程原理图拓扑与网表检查全部通过。</div>';
-    } else {
-      $("diagList").innerHTML = cards.map(function (it) {
+    $("diagCount").textContent = pcbAlert ? "原理图 0 条 · PCB P0 " + p0 + " 项 / P1 " + p1 + " 项" :
+      "阻断 " + badN + " 条 · 建议 " + warnN + " 条";
+    var diagnostics = "";
+    if (pcbAlert) {
+      diagnostics = '<article class="diag pcb-alert ' + (p0 ? "bad" : "warn") +
+        '"><strong>原理图网表无异常，但 PCB 检出 ' + p0 + ' 项 P0 阻断 / ' + p1 +
+        ' 项 P1 风险</strong><p>请前往左侧「图面体检」查看定位图。</p>' +
+        '<button type="button" class="btn ghost sm" data-open-pcb>查看 PCB 图面</button></article>';
+    } else if (!cards.length) {
+      diagnostics = '<div class="empty"><b>没有发现问题</b>当前工程原理图拓扑与网表检查全部通过。</div>';
+    }
+    if (cards.length) {
+      diagnostics += cards.map(function (it) {
         var chip = it.severity === "bad" ? '<span class="chip bad">阻断</span>'
           : (it.severity === "info" ? '<span class="chip">提示</span>' : '<span class="chip warn">建议</span>');
         var active = S.locateId === it.id ? " active" : "";
@@ -162,6 +198,8 @@
           "</div></article>";
       }).join("");
     }
+
+    $("diagList").innerHTML = diagnostics;
 
     // 3. 右栏真实坐标画布定位预览
     PB.renderCheckCanvasArea();
@@ -514,9 +552,12 @@
       var suffix = avail.canAutoSync ? "" : "（工作台画布预览）";
       $("canvasTip").textContent = "已定位：" + S.locatePart + (curCard ? " · " + curCard.title : " · 器件高亮") + suffix;
     } else {
+      var [pcbP0, pcbP1] = pcbRiskCounts(data);
       $("canvasTip").textContent = cards.length
         ? "点左边诊断的「定位」，或点击画布中的异常器件，即可在预览中聚焦。"
-        : "当前工程未发现电路异常，无需定位或高亮故障器件。";
+        : ((pcbP0 > 0 || pcbP1 > 0)
+          ? "原理图网表无异常；PCB 风险请前往左侧「图面体检」查看定位图。"
+          : "当前工程未发现电路异常，无需定位或高亮故障器件。");
     }
     var preview = ana.layout_preview || { components: [], wires: [], bounds: {} };
     if (!(preview.components || []).length) {
@@ -679,6 +720,7 @@
 
     // 诊断 ↔ 画布预览双向联动
     $("diagList").addEventListener("click", function (e) {
+      if (e.target.closest("[data-open-pcb]")) return openPcbLayout();
       var b = e.target.closest("[data-locate]");
       if (!b) return;
       var nextId = b.getAttribute("data-locate");
@@ -768,6 +810,14 @@
       }
       PB.syncToEda({ components: [S.locatePart] }, S.projectPath, { button: $("btnSync") });
     });
+  }
+
+  function openPcbLayout() {
+    S.layKind = "pcb";
+    $("laySeg").querySelectorAll("button").forEach(function (b) {
+      b.classList.toggle("active", b.dataset.kind === S.layKind);
+    });
+    PB.goPage("layout");
   }
 
   PB.renderRepairBrief = renderRepairBrief;

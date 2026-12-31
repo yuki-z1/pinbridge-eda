@@ -1178,7 +1178,7 @@ INTRO = """<div class="intro">
 <div class="warning">草稿可生成与检查清零均不代表通电放行。</div>
 <div class="three design-entries" role="group" aria-label="选择起点">
 <button class="primary" data-jump-tab="tab-design" data-design-entry="open">还没想好做什么<small>从三个方向开始选 ↓</small></button>
-<button data-jump-tab="tab-design" data-design-entry="constrained">已有明确想法<small>双人抢答器 · 三天 · 51 开发板 ↓</small></button>
+<button data-jump-tab="tab-design" data-design-entry="constrained">已有明确想法<small>交互示范：双人抢答器 · 5 步冲突体验 ↓</small></button>
 <button data-jump-tab="tab-normal">已有工程要检查<small>先看正常板体检样例 ↓</small></button>
 </div>
 <p>检查自己的工程，请在本机使用本地网页工作台 / CLI <code>analyze</code> / 嘉立创扩展。</p>

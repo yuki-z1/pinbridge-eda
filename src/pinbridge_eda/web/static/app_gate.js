@@ -11,17 +11,39 @@
     parent.appendChild(node);
     return node;
   };
-  const badge = (parent, text, state) => {
+  const labels = {
+    schematic_diagnostics: "原理图网表检查", l4_constraints: "主控引脚防坑检查",
+    pcb_consistency: "原理图与 PCB 一致性", pcb_deep_check: "PCB 物理间距与安全深检",
+    visual_review: "AI 实图视觉复核", native_erc: "原生 ERC 检查", native_drc: "原生 DRC 检查",
+    evidence_binding: "旧报告指纹绑定", requirements_check: "核心需求保持检查", requirements_baseline: "已存需求清单核对",
+    requirements_evidence: "人工/实物证据核对", pin_netlist: "引脚网表覆盖",
+    gpio_mapping: "GPIO 映射核对", host_syntax: "宿主语法校验", target_compile: "目标交叉编译",
+    PASS: "通过", FAIL: "未通过", SKIPPED: "已跳过", UNAVAILABLE: "不可用", UNKNOWN: "未知",
+    S2_SCH: "原理图阶段", S4_PCB: "PCB 布线阶段", S5_FINAL: "整板终审",
+    READY_FOR_NEXT_STAGE: "可进入下一阶段", MUST_FIX_P0: "先修复 P0 阻断问题",
+    BLOCKED_INCOMPLETE: "检查未完成，请补齐资料", FUNCTIONAL_REGRESSION_HOLD: "功能可能被删改，请暂停复核",
+    ESCALATE_TO_HUMAN: "请交由人工处理", VALID: "报告与当前工程版本一致",
+    STALE_EVIDENCE: "报告已过期，请重新体检", MISSING_FINGERPRINT: "报告缺少工程指纹，无法核对版本"
+  };
+  const readable = text => text.replace(/\b[A-Za-z0-9_]+\b/g, key =>
+    Object.hasOwn(labels, key) ? labels[key] : key);
+  const badge = (parent, text, state, code = state) => {
     const node = item(parent, "span", text);
     node.className = "gate-badge";
     node.dataset.state = state;
+    node.title = code;
   };
 
   function gateChecks(parent, states, options) {
     for (const state of options || [...new Set(Object.values(states))]) {
       const names = Object.keys(states).filter(k => states[k] === state);
-      badge(parent, state + " · " + names.length, state);
-      if (names.length) item(parent, "div", names.join(" · "));
+      const row = item(parent, "div", "");
+      row.className = "gate-check-row";
+      badge(row, readable(state) + " · " + names.length, state);
+      if (names.length) {
+        const list = item(row, "div", "");
+        for (const key of names) item(list, "span", readable(key)).title = key;
+      }
     }
   }
 
@@ -112,13 +134,14 @@
     show("Checks");
     show("Coverage");
     return gateRequest("overview", {}, data => {
-      show("Project", data.project_name + " · SHA-256 " + data.project_fingerprint.project_digest.slice(0, 12));
+      show("Project", data.project_name + " · 工程指纹 " + data.project_fingerprint.project_digest.slice(0, 12));
       gateChecks(el("Checks"), data.check_statuses, data.status_options);
       const c = data.parse_coverage;
-      show("Coverage", c ? "核心图元记录 " + (c.parsed_records - c.ignored_metadata_count - c.unhandled_record_count)
-        + " · 已知忽略的非电气元数据 " + c.ignored_metadata_count + "\n未知记录 " + c.unhandled_record_count
-        + " · 跳过行 " + c.warning_skipped_lines + " · 未识别内嵌文档 " + c.unrecognized_embedded_docs
-        + " " + c.unhandled_record_types.join("、") : "解析覆盖率未知");
+      show("Coverage", c ? "已识别图纸核心图元 " + (c.parsed_records - c.ignored_metadata_count - c.unhandled_record_count)
+        + " 条 · 未识别 " + c.unhandled_record_count + " 条" : "暂时无法统计图纸识别情况");
+      if (c) item(el("Coverage"), "small", "已忽略非电气元数据 " + c.ignored_metadata_count
+        + " 条 · 跳过 " + c.warning_skipped_lines + " 行 · 未识别内嵌文档 " + c.unrecognized_embedded_docs
+        + " 份 · 未知类型：" + (c.unhandled_record_types.join("、") || "无"));
       if (!dirty) gateRequirements(data.saved_requirements, data.requirements_eval);
       else show("Message", "保留了未保存的勾选，请保存后重新核对。");
       prompts = data.prompt_templates;
@@ -142,11 +165,13 @@
       gateRequest("run-stage", {stage: el("Stage").value, use_saved_requirements: el("UseSaved").checked,
         native_report_json: el("Native").value.trim() || null}, data => {
         const box = el("Decision");
-        badge(box, data.stage + " · " + data.decision, data.decision === "READY_FOR_NEXT_STAGE" ? "PASS" : "FAIL");
-        item(box, "p", "有效 P0 " + data.effective_p0_count + " · 待确认 P1 " + data.effective_p1_count
-          + "\n" + data.decision_reasons.join("\n"));
+        const code = data.stage + " · " + data.decision;
+        badge(box, readable(code), data.decision === "READY_FOR_NEXT_STAGE" ? "PASS" : "FAIL", code);
+        const reasons = data.decision_reasons.join("\n");
+        item(box, "p", "P0 阻断 " + data.effective_p0_count + " 项 · P1 待确认 " + data.effective_p1_count
+          + " 项\n" + readable(reasons)).title = reasons;
         gateChecks(box, data.check_statuses);
-        if (data.pending_actions.length) gateList(box, "待办", data.pending_actions);
+        if (data.pending_actions.length) gateList(box, "待办", data.pending_actions.map(readable));
         if (data.requirements_check) item(box, "p", data.requirements_check.summary_zh);
       });
     };
@@ -168,8 +193,11 @@
       show("Evidence");
       gateRequest("verify-evidence", {report_json: el("Report").value}, data => {
         const box = el("Evidence");
-        badge(box, data.status, data.ok ? "PASS" : "FAIL");
-        item(box, "p", data.message_zh + "\n旧指纹：" + (data.expected_digest || "缺失") + "\n新指纹：" + data.actual_digest);
+        badge(box, readable(data.status), data.ok ? "PASS" : "FAIL", data.status);
+        item(box, "p", readable(data.message_zh)).title = data.message_zh;
+        const detail = item(box, "details", "");
+        item(detail, "summary", "对比工程指纹");
+        item(detail, "pre", "旧报告：" + (data.expected_digest || "缺失") + "\n当前工程：" + data.actual_digest);
         for (const [key, name] of [["changed_files","修改"],["added_files","新增"],["removed_files","删除"]]) {
           gateList(box, name, data[key]);
         }

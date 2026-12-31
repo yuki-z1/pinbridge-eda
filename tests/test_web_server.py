@@ -466,6 +466,7 @@ const assert = require("node:assert/strict");
 const nodes = {}, timers = [], notices = [];
 const element = () => ({
   classList:{toggle(){},add(){},remove(){}}, querySelectorAll(){return [];},
+  querySelector(){return null;},
   addEventListener(type, fn){this[type]=fn;},
   setAttribute(k,v){this[k]=v;}, removeAttribute(k){delete this[k];},
   get outerHTML(){return this.innerHTML;}
@@ -505,15 +506,21 @@ const render = renderLayoutPage;
 renderLayoutPage = () => { renders++; render(); };
 box.querySelector = selector => selector === ".sch-stage-scroll" ?
   {scrollTo:(x,y) => scroll = [x,y]} : {focus:opts => focus = [selector,opts]};
-const wrap = $("schSvgImg").parentNode = {style:{}};
+const wrap = $("schSvgImg").parentNode = {style:{}, classList:{toggle(k,v){this[k]=v;}}};
+$("schSvgImg").closest = () => box.querySelector(".sch-stage-scroll");
+assert.equal(S.schFit, true);
+assert.equal($("schZoomLabel").textContent, "适应");
+assert.match(box.innerHTML, /新窗口看大图.*全屏查看/);
 function zoom(action, percent) {
   const before = renders;
   click("data-sch-zoom", action);
   assert.equal(renders, before);
   assert.equal(S.schZoom, percent / 100);
   assert.equal(wrap.style.width, percent+"%");
-  assert.equal($("schZoomLabel").textContent, percent+"%");
-  assert.equal($("btnSchZoomOut").disabled, percent === 50);
+  assert.equal(S.schFit, action === "reset");
+  assert.equal(wrap.classList["is-fit"], S.schFit);
+  assert.equal($("schZoomLabel").textContent, S.schFit ? "适应" : percent+"%");
+  assert.equal($("btnSchZoomOut").disabled, percent === 20);
   assert.equal($("btnSchZoomIn").disabled, percent === 300);
 }
 zoom("in", 125);
@@ -524,13 +531,30 @@ assert.match(box.innerHTML, /data-sch-sheet="2" aria-pressed="true"/);
 assert.match(box.innerHTML, /第 3\/3 页/);
 assert.deepEqual(focus, ['[data-sch-sheet="2"]', {preventScroll:true}]);
 assert.equal(wrap.style.width, "100%");
+assert.equal(S.schFit, true);
 zoom("out", 75);
 zoom("out", 50);
-zoom("out", 50);
-for (let n=75; n<=300; n+=25) zoom("in", n);
+zoom("out", 25);
+zoom("out", 20);
+zoom("out", 20);
+for (let n=25; n<=300; n+=25) zoom("in", n);
 zoom("in", 300);
 zoom("reset", 100);
 assert.deepEqual(scroll, [0,0]);
+let prevented = 0;
+const stage = {dataset:{viewer:"sch"},scrollWidth:600,clientWidth:300,scrollLeft:10,scrollTop:20,
+  classList:element().classList, setPointerCapture(id){this.capture=id;},scrollTo(x,y){scroll=[x,y];}};
+const event = {target:{closest:() => stage},deltaY:-1,preventDefault(){prevented++;}};
+box.wheel(event);
+assert.deepEqual([prevented,S.schFit], [0,true]);
+box.wheel({...event,ctrlKey:true});
+assert.deepEqual([prevented,S.schZoom,S.schFit], [1,1.25,false]);
+box.pointerdown({...event,button:0,pointerId:1,clientX:60,clientY:80});
+assert.equal(stage.capture,1);
+box.pointermove({pointerId:1,clientX:30,clientY:40});
+assert.deepEqual(scroll,[40,60]);
+box.pointerup({pointerId:1});
+zoom("reset", 100);
 zoom("out", 75);
 view.session_token = "new";
 renderLayoutPage();
@@ -617,7 +641,7 @@ S.layKind = "pcb";
 S.layOn = true;
 const demo = "04_pcb_layout_demo";
 const notice = "轻量合成演示样例（仅用于验证 2D 渲染与排版规则，非客户端原生导出）";
-$("pcbSvgImg").parentNode = {style:{}};
+$("pcbSvgImg").parentNode = {style:{},classList:element().classList};
 function checkDemo(path, name, root, visible) {
   S.projectPath = path;
   S.analyzeData = result(name);
@@ -636,6 +660,60 @@ checkDemo("examples/other", "other", "", false);
 checkDemo("", demo, "", true);
 checkDemo("", "board", "examples/" + demo, true);
 checkDemo("examples/" + demo + "_copy", "board", "", false);
+const layout = S.analyzeData.layout_check;
+bindCheckEvents();
+S.analyzeData.repair_brief = {p0_count:1,p1_count:2};
+renderCheckPage();
+assert.match($("heroChips").innerHTML,/原理图网表 0 告警.*chip bad.*PCB 阻断 P0 1 项 · P1 2 项/);
+assert.equal($("diagCount").textContent,"原理图 0 条 · PCB P0 1 项 / P1 2 项");
+assert.match($("diagList").innerHTML,/PCB 检出 1 项 P0 阻断 \/ 2 项 P1 风险/);
+assert.doesNotMatch($("diagList").innerHTML,/没有发现问题/);
+S.layKind = "sch";
+goPage = page => assert.equal(page,"layout");
+$("diagList").click({target:{closest:key=>key==="[data-open-pcb]"}});
+assert.equal(S.layKind,"pcb");
+S.analyzeData.repair_brief = {p0_blockers:[{source:"l4_constraints"}],p1_warnings:[{source:"pcb_layout"}]};
+renderCheckPage();
+assert.match($("heroChips").innerHTML,/chip warn.*PCB 风险 P0 0 项 · P1 1 项/);
+delete S.analyzeData.repair_brief;
+layout.issues = [{severity:"warning"}];
+layout.deep_check = {issues:[{severity:"error"}]};
+renderCheckPage();
+assert.equal($("diagCount").textContent,"原理图 0 条 · PCB P0 1 项 / P1 1 项");
+S.analyzeData.analysis.pcb_skipped = true;
+renderCheckPage();
+assert.doesNotMatch($("heroChips").innerHTML,/PCB 阻断/);
+S.analyzeData.analysis.pcb_skipped = false;
+layout.deep_check = null;
+layout.issues = [];
+renderCheckPage();
+assert.match($("heroChips").innerHTML,/未发现电路风险/);
+assert.match($("diagList").innerHTML,/没有发现问题/);
+bindDiffLayoutEvents();
+const lay = $("layBox"), home = $("pcbPanelContent"), controls = {};
+lay.querySelector = key => controls[key] ||= element();
+renderLayoutPage();
+assert.match(lay.innerHTML,/data-lay-pcb-zoom="out".*新窗口看大图.*全屏查看.*data-lay-pcb-img/);
+assert.doesNotMatch(lay.innerHTML,/id="pcbSvgImg"/);
+assert.match(home.innerHTML,/id="btnPcbZoomReset".*新窗口看大图.*全屏查看/);
+lay.click({target:{closest:key=>key==="[data-lay-pcb-zoom]"?{getAttribute:()=>"in"}:null}});
+assert.deepEqual([S.layPcbZoom,S.layPcbFit,S.pcbFit],[1.25,false,true]);
+home.click({target:{closest:()=>({dataset:{pcbZoom:"out"},getAttribute:()=>null})}});
+assert.deepEqual([S.layPcbZoom,S.pcbZoom,S.pcbFit],[1.25,0.75,false]);
+let opened, full = 0;
+const panel = {};
+window.open = (...args) => {opened=args;};
+Object.assign($("pcbSvgImg"),{src:"board.svg",closest:()=>panel});
+const action = pcbZoom => home.click({target:{closest:()=>({dataset:{pcbZoom},getAttribute:()=>null})}});
+action("full");
+assert.deepEqual(opened,["board.svg","_blank","noopener"]);
+panel.requestFullscreen = () => {full++;};
+opened=null;
+action("full");
+assert.equal(full,1);
+assert.equal(opened,null);
+action("open");
+assert.deepEqual(opened,["board.svg","_blank","noopener"]);
 """)
 
     def test_workbench_state_in_node(self):

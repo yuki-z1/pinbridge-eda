@@ -542,14 +542,19 @@
       </section>
       <section class="page" id="p-gate" data-page="gate">
         <div class="phead"><h1>需求与监督</h1><p id="gateProject">请先选择工程</p></div>
-        <p class="gate-note">离线门禁、需求核对与指纹一致均不能替代原厂数据手册、原生 ERC/DRC 或上电放行。</p>
+        <p class="gate-guide">先看总览 → 锁定关心的核心器件/接口需求 → 改版后跑门禁防 AI 偷删或改乱</p>
+        <p class="gate-note">即使检查通过，也要核对原厂手册、运行原生 ERC/DRC，并人工确认能否安全上电。</p>
         <div id="gateMessage" role="status"></div>
         <fieldset id="gatePanel" disabled>
           <article>
             <h2>01　检查总览与阶段门禁</h2>
             <div id="gateChecks"></div><p id="gateCoverage"></p>
             <div class="gate-row">
-              <select id="gateStage" aria-label="门禁阶段"><option>S2_SCH</option><option>S4_PCB</option><option>S5_FINAL</option></select>
+              <select id="gateStage" aria-label="门禁阶段">
+                <option value="S2_SCH">原理图阶段检查（S2_SCH）</option>
+                <option value="S4_PCB">PCB 布线阶段检查（S4_PCB）</option>
+                <option value="S5_FINAL">整板终审检查（S5_FINAL）</option>
+              </select>
               <label><input type="checkbox" id="gateUseSaved"> 使用已存需求</label>
               <button class="btn" id="gateRun">运行阶段门禁</button>
             </div>
@@ -557,7 +562,8 @@
             <div id="gateDecision" aria-live="polite"></div>
           </article>
           <article>
-            <h2>02　原始需求清单（2A/2B）</h2>
+            <h2>02　锁定核心需求（防改版删改）</h2>
+            <p>改版前生成清单，只勾选已核实的项目并保存。改版后回到总览，勾选「使用已存需求」再运行门禁。</p>
             <div class="gate-row">
               <button class="btn" id="gateInit">从当前工程生成草案</button>
               <button class="btn" id="gateSave">保存并重新核对</button>
@@ -567,11 +573,11 @@
             <details><summary>查看原始清单</summary><pre id="gateBaseline"></pre></details>
           </article>
           <article>
-            <h2>03　旧报告指纹验真 · CASE-013</h2>
+            <h2>03　核对旧体检报告是否过期</h2>
             <p>仅核对报告所绑定的工程版本，无法证明报告来源或正文真实性。</p>
             <textarea id="gateReport" rows="4" aria-label="旧报告" placeholder="粘贴旧分析报告 JSON，或选择本地文件"></textarea>
             <div class="gate-row"><input id="gateFile" type="file" accept=".json" aria-label="读取旧报告">
-              <button class="btn" id="gateVerify">核对指纹</button></div>
+              <button class="btn" id="gateVerify">核对工程版本</button></div>
             <div id="gateEvidence" aria-live="polite"></div>
           </article>
           <article>

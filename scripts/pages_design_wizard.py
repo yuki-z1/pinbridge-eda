@@ -224,6 +224,7 @@ CSS = """
 #design-status{padding:5px 10px;border-radius:6px;background:#172536;color:var(--text)}
 #design-status[data-tone=warn]{background:#412d1a;color:var(--amber)}
 #design-status[data-tone=confirmed]{background:#183731;color:var(--green)}
+#design-confirm-btn.is-blocked{background:#303843;color:#b1bbc7;border-color:#505965;cursor:not-allowed;box-shadow:none}
 #design fieldset{border:none;margin:18px 0 0;padding:0;min-width:0}
 #design legend,.design-custom{font-weight:600;padding:0 0 8px}
 .design-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr))}
@@ -325,6 +326,10 @@ const enterDesign = (() => {
     }
     if (quiz && matrix) conflicts.push('按键基线冲突：改用矩阵/复用按键与已锁定的两路独立按键（KEY1/KEY3）冲突，且尚未获批更新基线');
     const blocked = conflicts.length > 0;
+    const confirmButton = byId('design-confirm-btn');
+    confirmButton.classList.toggle('is-blocked', blocked);
+    confirmButton.setAttribute('aria-disabled', String(blocked));
+    confirmButton.textContent = blocked ? '存在冲突，暂不可确认' : '确认当前选择';
     const warning = '存在待解决冲突，当前仅可导出未确认草案，请先解决冲突后再确认';
     if (blocked && state === 'confirmed') state = 'invalid';
     if (requestConfirm && !blocked) state = 'confirmed';
